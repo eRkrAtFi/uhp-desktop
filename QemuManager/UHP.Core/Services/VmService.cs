@@ -146,7 +146,7 @@ public class VmService : IVmService, IDisposable
     /// so every currently-known VM's own last-seen state has to be
     /// compared, the same thing MainWindow's own RefreshRunStatesFromExternalEvent
     /// already did before this moved here (Recent Tasks needing to be
-    /// "história v jadre" - Core's own history, not the WPF layer's).</summary>
+    /// "history that lives in Core" - Core's own history, not the WPF layer's).</summary>
     private void DetectUnexpectedStop()
     {
         EnvironmentConfig[] snapshot;

@@ -3,6 +3,19 @@
 Project-specific instructions for Claude Code sessions working in this
 repository (`riscv-emu/`, `QemuManager/`, `vision/`, `docs/`).
 
+## Language
+
+Everything that ends up in the repository - code, comments, commit
+messages, documentation - is in English, even when the request for it
+arrives in Slovak (or any other language): translate any quoted text
+from the request itself rather than carrying it over verbatim. This
+has slipped before (a Slovak phrase in a code comment, another in
+CLAUDE.md/CONTRIBUTING.md's own screenshot rule) - check anything
+quoted from a conversation before it is committed. The one deliberate
+exception: a real, locale-dependent string being documented as a fact
+(e.g. a Windows dialog's own button captions under a non-English
+locale) - quote it as it actually is, do not translate the fact away.
+
 ## Git workflow
 
 - Never commit or push directly to `main`.
@@ -57,6 +70,6 @@ repository (`riscv-emu/`, `QemuManager/`, `vision/`, `docs/`).
 - The actual process: Claude prepares the app (starts it with a demo
   Environment already set up) and tells the user exactly where to save
   the file. The user takes the screenshot themselves, crops and checks
-  it, and only then explicitly says "screenshot schválený" ("screenshot
-  approved"). Only after that does Claude commit that exact file,
-  unmodified - never a screenshot Claude captured itself.
+  it, and only then explicitly says "screenshot approved". Only after
+  that does Claude commit that exact file, unmodified - never a
+  screenshot Claude captured itself.
