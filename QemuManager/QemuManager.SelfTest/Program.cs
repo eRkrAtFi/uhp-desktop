@@ -844,7 +844,7 @@ Console.WriteLine("\n--- CrashLogger (global unhandled-exception logging) ---");
 {
     var marker = $"selftest-crash-marker-{Guid.NewGuid():N}";
     string path;
-    try { throw new InvalidOperationException(marker); } // actually throw/catch it, not just construct it - an Exception that was never thrown has no StackTrace at all, which would make this test pass without ever proving the real "celým stack trace" requirement
+    try { throw new InvalidOperationException(marker); } // actually throw/catch it, not just construct it - an Exception that was never thrown has no StackTrace at all, which would make this test pass without ever proving the real "a full stack trace" requirement
     catch (Exception ex) { path = CrashLogger.LogException(ex, "SelfTest"); }
 
     Console.WriteLine($"LogException returned a path: {!string.IsNullOrEmpty(path)}");

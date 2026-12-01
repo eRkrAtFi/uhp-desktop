@@ -85,6 +85,6 @@ title bar, a badly cropped window edge).
 The actual process: Claude prepares the app (starts it with a demo
 Environment already set up) and says exactly where to save the file.
 The person takes the screenshot themselves, crops and checks it, and
-only then explicitly says "screenshot schválený" ("screenshot
-approved"). Only after that does Claude commit that exact file,
-unmodified - never a screenshot it captured itself.
+only then explicitly says "screenshot approved". Only after that does
+Claude commit that exact file, unmodified - never a screenshot it
+captured itself.

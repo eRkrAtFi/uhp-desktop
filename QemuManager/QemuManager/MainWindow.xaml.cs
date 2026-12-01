@@ -81,7 +81,7 @@ public partial class MainWindow : Window
         // finally completing well after Shut Down's own task already
         // completed) used to be detected and logged right here - moved
         // into VmService itself (see its own DetectUnexpectedStop), since
-        // Recent Tasks is now "história v jadre", Core's own history, not
+        // Recent Tasks is now "history that lives in Core", Core's own history, not
         // something the WPF layer computes. This handler's only job now is
         // refreshing the grid's own Running/Stopped state.
         _vmService.StateChanged += () => Dispatcher.Invoke(RefreshRunStates);
