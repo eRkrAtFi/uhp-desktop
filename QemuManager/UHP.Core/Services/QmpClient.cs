@@ -20,26 +20,37 @@ namespace QemuManager.Services;
 /// </summary>
 public class QmpClient : IAsyncDisposable
 {
-    /// <summary>How long any single QMP round trip (the initial greeting,
-    /// the capabilities handshake, or any later command) is allowed to wait
-    /// for QEMU before giving up - QEMU's own commands normally reply
-    /// near-instantly, so this is "clearly broken," not "a bit slow." Picked
-    /// to match VmProcessManager's existing 8-second ACPI-revert window
-    /// rather than inventing an unrelated number. Without this, a QEMU that
-    /// accepted the TCP connection but then hung (or simply never speaks
-    /// QMP) left every caller - Stop (ACPI), live status polling - awaiting
-    /// a ReadLineAsync that would never complete (ARCHITECTURE_AUDIT.md
-    /// recommendation #4).</summary>
-    private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(8);
+    /// <summary>How long the raw TCP connect plus QEMU's own initial
+    /// greeting are allowed to take before giving up - a fresh connection
+    /// attempt either reaches a listening QEMU almost instantly or it
+    /// does not reach one at all (nothing on the other end plausibly
+    /// takes seconds just to accept a loopback connection and say hello),
+    /// so this is deliberately shorter than <see cref="CommandTimeout"/>.</summary>
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long any one command (the mandatory capabilities
+    /// handshake, or any later command) is allowed to wait for QEMU's
+    /// reply before giving up - QEMU's own commands normally reply
+    /// near-instantly, so this is "clearly broken," not "a bit slow."
+    /// Without this, a QEMU that accepted the TCP connection but then
+    /// hung (or simply never speaks QMP) left every caller - Stop (ACPI),
+    /// live status polling - awaiting a ReadLineAsync that would never
+    /// complete (ARCHITECTURE_AUDIT.md recommendation #4).</summary>
+    private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(10);
 
     private TcpClient? _tcp;
     private NetworkStream? _stream;
     private StreamReader? _reader;
     private StreamWriter? _writer;
 
+    /// <summary>timeout, if given, overrides only the connect + initial-
+    /// greeting phase (<see cref="ConnectTimeout"/>'s own default) - the
+    /// capabilities handshake that follows always uses
+    /// <see cref="CommandTimeout"/>, the same as every later ExecuteAsync
+    /// call.</summary>
     public async Task ConnectAsync(int port, TimeSpan? timeout = null)
     {
-        var effectiveTimeout = timeout ?? DefaultTimeout;
+        var effectiveTimeout = timeout ?? ConnectTimeout;
 
         _tcp = new TcpClient();
         try
@@ -61,20 +72,21 @@ public class QmpClient : IAsyncDisposable
         await ReadLineWithTimeoutAsync(effectiveTimeout);
 
         // The capabilities handshake is mandatory; QEMU rejects every other
-        // command until this succeeds.
-        await ExecuteAsync("qmp_capabilities", timeout: effectiveTimeout);
+        // command until this succeeds - CommandTimeout, not the connect
+        // timeout above, since this is itself a command round trip.
+        await ExecuteAsync("qmp_capabilities", timeout: CommandTimeout);
     }
 
     /// <summary>Sends one QMP command and returns its "return" payload.
     /// Throws if QEMU answers with an "error" object instead, or if it
     /// does not answer at all within <paramref name="timeout"/> (default:
-    /// see <see cref="DefaultTimeout"/>).</summary>
+    /// see <see cref="CommandTimeout"/>).</summary>
     public async Task<JsonElement> ExecuteAsync(string command, object? arguments = null, TimeSpan? timeout = null)
     {
         if (_writer == null || _reader == null)
             throw new InvalidOperationException("QmpClient is not connected.");
 
-        var effectiveTimeout = timeout ?? DefaultTimeout;
+        var effectiveTimeout = timeout ?? CommandTimeout;
         string requestJson = arguments == null
             ? JsonSerializer.Serialize(new { execute = command })
             : JsonSerializer.Serialize(new { execute = command, arguments });

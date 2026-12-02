@@ -458,6 +458,42 @@ Console.WriteLine("\n--- QMP timeout (ARCHITECTURE_AUDIT.md recommendation #4) -
     halfAliveListener.Stop();
 }
 
+Console.WriteLine("\n--- QMP timeout, the VmService-level half (DetectQmpTimeout - a Recent Tasks row on the transition, not every ~2s tick) ---");
+// The raw QmpClient-level timeout above is the mechanism; this is what
+// actually makes a hung QMP channel visible in Recent Tasks rather than
+// only ever showing as a live "unknown" with nothing written down about
+// it - see DetectQmpTimeout's own remarks for why there is no practical
+// way to drive this through a real running VM's own QMP channel on
+// command instead.
+{
+    // Compared by each row's own Id, not by GetRecentTasks().Count - by
+    // this point in a long SelfTest run, Recent Tasks has already
+    // accumulated past its own 200-row cap (see TaskHistoryService.
+    // MaxRecords), so the raw count can no longer move at all and would
+    // make every one of these checks pass or fail for the wrong reason.
+    var qmpTimeoutService = new VmService();
+    var qmpTimeoutVm = new EnvironmentConfig { Name = "selftest-qmp-timeout" };
+
+    var translated = qmpTimeoutService.DetectQmpTimeout(qmpTimeoutVm, "qmp-timeout");
+    Console.WriteLine($"\"qmp-timeout\" is translated to \"unknown\" for StatsReceived's own GuestDetail: {translated == "unknown"} (expected: True, actual: {translated})");
+    var timeoutRow = qmpTimeoutService.GetRecentTasks()[0];
+    Console.WriteLine($"Newest Recent Tasks row is the transition into timeout - Name == \"QMP timeout\", Target == the Environment's Name, Status == Failed: {timeoutRow.Name == "QMP timeout" && timeoutRow.Target == qmpTimeoutVm.Name && timeoutRow.Status == "Failed"} (expected: True)");
+
+    qmpTimeoutService.DetectQmpTimeout(qmpTimeoutVm, "qmp-timeout");
+    var afterRepeatRow = qmpTimeoutService.GetRecentTasks()[0];
+    Console.WriteLine($"A SECOND tick still reporting \"qmp-timeout\" adds no further row (no 2-second-interval spam) - newest row is still the same one: {afterRepeatRow.Id == timeoutRow.Id} (expected: True)");
+
+    var recovered = qmpTimeoutService.DetectQmpTimeout(qmpTimeoutVm, "running");
+    Console.WriteLine($"Once QMP answers again, the real detail passes through unchanged: {recovered == "running"} (expected: True, actual: {recovered})");
+    var recoveryRow = qmpTimeoutService.GetRecentTasks()[0];
+    Console.WriteLine($"A new, different row records the recovery itself, succeeded: {recoveryRow.Id != timeoutRow.Id && recoveryRow.Status == "Succeeded"} (expected: True)");
+
+    var normalVm = new EnvironmentConfig { Name = "selftest-qmp-no-timeout" };
+    var neverTimedOut = qmpTimeoutService.DetectQmpTimeout(normalVm, "running");
+    var afterNoTimeoutRow = qmpTimeoutService.GetRecentTasks()[0];
+    Console.WriteLine($"An Environment that was never timed out gets no row at all for an ordinary tick - newest row is still the recovery one above: {afterNoTimeoutRow.Id == recoveryRow.Id && neverTimedOut == "running"} (expected: True)");
+}
+
 Console.WriteLine("\n--- VNC headless display mode ---");
 // Proves Display == "vnc" actually starts a real VNC server reachable on
 // the reported port, not just that GetVncEndpoint returns a plausible-
@@ -854,6 +890,46 @@ Console.WriteLine("\n--- CrashLogger (global unhandled-exception logging) ---");
     Console.WriteLine($"Logged file contains a real stack trace: {contents.Contains(" at ")}");
     Console.WriteLine($"LogsDir is AppPaths.AppDataDir's own 'logs' subfolder (so it follows portable mode, and this test's own QEMUMANAGER_DATA_DIR override - never the real %APPDATA% even transiently): {CrashLogger.LogsDir == Path.Combine(AppPaths.AppDataDir, "logs")}");
     if (File.Exists(path)) File.Delete(path);
+}
+
+Console.WriteLine("\n--- SingleInstanceGuard (a second launch for the same data folder raises the first instead of starting) ---");
+{
+    var dirA = Path.Combine(Path.GetTempPath(), "selftest-single-instance-a-" + Guid.NewGuid().ToString("N"));
+    var dirB = Path.Combine(Path.GetTempPath(), "selftest-single-instance-b-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dirA);
+    Directory.CreateDirectory(dirB);
+
+    // Two "instances" for the SAME data folder - the second must fail,
+    // and report the first one's own process id (both are this very
+    // process here, same as two real app instances started from the
+    // same build would each report their own real pid).
+    var firstForA = SingleInstanceGuard.TryAcquire(dirA);
+    Console.WriteLine($"First TryAcquire for dirA succeeds: {firstForA.Acquired} (expected: True)");
+    var secondForA = SingleInstanceGuard.TryAcquire(dirA);
+    Console.WriteLine($"Second TryAcquire for the SAME dirA fails: {!secondForA.Acquired} (expected: True)");
+    Console.WriteLine($"  ...and reports the first instance's own pid: {secondForA.OtherInstancePid == Environment.ProcessId} (expected: True, actual: {secondForA.OtherInstancePid})");
+
+    // A different data folder is a fully independent instance - must
+    // succeed on its own, never blocked by dirA's own lock (this is
+    // exactly the portable-copy-in-another-folder / SelfTest-with-its-
+    // own-QEMUMANAGER_DATA_DIR scenario the whole point of scoping by
+    // data folder, not by the app in general, is for).
+    var firstForB = SingleInstanceGuard.TryAcquire(dirB);
+    Console.WriteLine($"A DIFFERENT data folder (dirB) acquires independently while dirA is still held: {firstForB.Acquired} (expected: True)");
+    Console.WriteLine($"MutexNameFor differs between dirA and dirB: {SingleInstanceGuard.MutexNameFor(dirA) != SingleInstanceGuard.MutexNameFor(dirB)} (expected: True)");
+
+    // Releasing the first dirA lock must actually free it - not a
+    // one-shot check that happened to pass once, something a later
+    // "Remove from list"-style regression (see PR #7's own disk
+    // registry history) could silently break again.
+    firstForA.Handle?.Dispose();
+    var thirdForA = SingleInstanceGuard.TryAcquire(dirA);
+    Console.WriteLine($"After the first dirA lock is released, a new TryAcquire for dirA succeeds again: {thirdForA.Acquired} (expected: True)");
+
+    thirdForA.Handle?.Dispose();
+    firstForB.Handle?.Dispose();
+    Directory.Delete(dirA, recursive: true);
+    Directory.Delete(dirB, recursive: true);
 }
 
 Console.WriteLine("\n--- AppPaths.ResolveAppDataDir (portable vs %APPDATA%, marker-based) ---");
