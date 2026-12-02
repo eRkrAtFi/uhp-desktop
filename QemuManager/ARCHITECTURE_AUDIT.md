@@ -31,8 +31,11 @@
 > - §6 (**networking: binary NAT/none choice, no port forwarding/bridge**):
 >   still true - the Networking page (new) is a read-only overview of the
 >   same choice, nothing more.
-> - §8 (**no QMP timeout**): fixed - see `QemuManager/README.md`'s "QMP
->   timeouts" section.
+> - §8 (**no QMP timeout**): fixed - a single 8s timeout initially
+>   (`QemuManager/README.md`'s own "QMP timeouts" section), then split
+>   into a 5s connect / 10s per-command timeout, with a timeout during
+>   routine status polling (not just the explicit Stop path) now
+>   recorded to Recent Tasks too - PR #10.
 > - §9 (**`QemuManager.SelfTest` only covers the QEMU engine**): fixed -
 >   it has covered both engines, plus everything from the pages this
 >   audit predates, since.
