@@ -1529,6 +1529,57 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Workload.Kind swi
     Check(new Workload { Kind = WorkloadKind.LinuxKernel }.SupportsGracefulShutdown, true, "Workload.SupportsGracefulShutdown for LinuxKernel");
 }
 
+Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Firmware.UefiProfile switches on the UEFI code/vars/EfiAppPath fields (roadmap item 4) ---");
+{
+    IVmService uefiSchemaService = new VmService();
+    bool IsVisible(ConfigField f, EnvironmentConfig e) => f.VisibleWhen?.Invoke(e) ?? true;
+    bool IsRequiredNow(ConfigField f, EnvironmentConfig e) =>
+        f.Required || (f.RequiredWhen?.Invoke(e) ?? false);
+
+    var schema = uefiSchemaService.GetConfigSchema("Qemu");
+    var efiAppField = schema.First(f => f.Key == "Workload.EfiAppPath");
+    var codeField = schema.First(f => f.Key == "Firmware.UefiCodePath");
+    var varsField = schema.First(f => f.Key == "Firmware.UefiVarsTemplatePath");
+    var machineTypeField = schema.First(f => f.Key == "Platform.MachineType");
+
+    var uefiEnv = new EnvironmentConfig { EngineId = "Qemu", Firmware = new Firmware { UefiProfile = "OVMF" }, Workload = new Workload { Kind = WorkloadKind.UefiApplication } };
+    var plainEnv = new EnvironmentConfig { EngineId = "Qemu" };
+
+    Console.WriteLine($"UEFI application (.efi) visible for Kind == UefiApplication: {IsVisible(efiAppField, uefiEnv)} (expected: True)");
+    Console.WriteLine($"UEFI application (.efi) hidden otherwise: {!IsVisible(efiAppField, plainEnv)} (expected: True)");
+    Console.WriteLine($"UEFI application (.efi) is NOT required even when visible - empty is valid (falls back to the UEFI Shell): {!IsRequiredNow(efiAppField, uefiEnv)} (expected: True)");
+
+    Console.WriteLine($"UEFI code/vars required once UefiProfile is set: {IsRequiredNow(codeField, uefiEnv) && IsRequiredNow(varsField, uefiEnv)} (expected: True)");
+    Console.WriteLine($"UEFI code/vars NOT required for a plain Environment: {!IsRequiredNow(codeField, plainEnv) && !IsRequiredNow(varsField, plainEnv)} (expected: True)");
+    Console.WriteLine($"Machine type required once UefiProfile is set (on top of DependsOn's own Architecture-based check): {IsRequiredNow(machineTypeField, uefiEnv)} (expected: True)");
+
+    Console.WriteLine($"Workload.SupportsGracefulShutdown for UefiApplication: {!new Workload { Kind = WorkloadKind.UefiApplication }.SupportsGracefulShutdown} (expected: True - i.e. SupportsGracefulShutdown itself is False)");
+
+    // riscv-emu has no x86_64/UEFI support at all - EngineCapabilities.SupportsUefi
+    // is false for it, and its own schema has none of these fields.
+    var riscvSchema = uefiSchemaService.GetConfigSchema("RiscvEmu");
+    Console.WriteLine($"riscv-emu schema has no Firmware.UefiProfile field: {!riscvSchema.Any(f => f.Key == "Firmware.UefiProfile")} (expected: True)");
+
+    // StartAsync itself refuses an incompatible Architecture/MachineType
+    // combination - ConfigField has no mechanism for a hard, cross-field
+    // save-time error (see VmProcessManager.PrepareUefiState's own
+    // remarks), only this start-time one. Needs a real QEMU install
+    // (QemuLocator.SystemBinaryFor's own check runs first) but never
+    // actually launches qemu-system-x86_64.exe - PrepareUefiState's
+    // refusal happens before that.
+    if (QemuLocator.LooksLikeQemuDir(qemuDir))
+    {
+        var wrongMachineType = new EnvironmentConfig
+        {
+            EngineId = "Qemu",
+            Platform = new Platform { Architecture = "x86_64", MachineType = "pc", MemoryMB = 128, CpuCores = 1 },
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = "nonexistent-code.fd", UefiVarsTemplatePath = "nonexistent-vars.fd" },
+        };
+        var uefiMismatchResult = await new VmService().StartAsync(wrongMachineType, new AppSettings { QemuDir = qemuDir });
+        Console.WriteLine($"StartAsync refuses UEFI profile + Machine type != q35: {uefiMismatchResult.Contains("q35")} (actual: {uefiMismatchResult})");
+    }
+}
+
 Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on BOTH engines via IEngine/the schema (no EngineId branching), UART output matches (roadmap item 3, M4) ---");
 {
     var elfPath = Path.Combine(riscvEmuDir, "examples", "baremetal-hello", "hello.elf");
@@ -1625,6 +1676,142 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             }
             Check(uartBannerHits == repeatRuns, true, $"QEMU bare-metal ELF produced full UART output in all {repeatRuns} consecutive runs", $" (actual: {uartBannerHits}/{repeatRuns})");
         }
+    }
+}
+
+Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a virtual FAT disk; NVRAM is provisioned once and survives until explicitly reset; no .efi configured falls back to an actual UEFI Shell (roadmap item 4, M4) ---");
+{
+    // QemuManager/ovmf/ - see fetch-ovmf.ps1, not committed to git
+    // (third-party, fetched on demand - same convention as
+    // riscv-emu/boot/KernelImage). This project's own CWD is
+    // QemuManager/ itself when run the documented way (finish.ps1/
+    // ci.yml's own `dotnet QemuManager.SelfTest/bin/.../*.dll`, run from
+    // QemuManager/ - confirmed directly, unlike a plain `dotnet run`
+    // from this project's own directory, which defaults to one level
+    // deeper and was what this path was first (wrongly) written
+    // against).
+    var ovmfDir = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "ovmf"));
+    var uefiCodePath = Path.Combine(ovmfDir, "code.fd");
+    var uefiVarsTemplatePath = Path.Combine(ovmfDir, "vars.fd");
+    var uefiHelloEfi = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "examples", "uefi-hello", "hello.efi"));
+
+    if (!File.Exists(uefiCodePath) || !File.Exists(uefiVarsTemplatePath))
+    {
+        Console.WriteLine($"{ovmfDir} not fetched - run QemuManager/fetch-ovmf.ps1 first. Skipping (CI may not have this either - see vision/NEXT.md).");
+    }
+    else if (!File.Exists(uefiHelloEfi))
+    {
+        Console.WriteLine($"{uefiHelloEfi} not built - run `make` in examples/uefi-hello first. Skipping.");
+    }
+    else if (!QemuLocator.LooksLikeQemuDir(qemuDir))
+    {
+        Console.WriteLine($"{qemuDir} is not a QEMU install - skipping UEFI Environment tests.");
+    }
+    else
+    {
+        IVmService uefiService = new VmService();
+        var uefiSettings = new AppSettings { QemuDir = qemuDir, RiscvEmuDir = riscvEmuDir };
+        var uefiVm = new EnvironmentConfig
+        {
+            EngineId = "Qemu",
+            Name = "selftest-uefi-app",
+            Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 512, CpuCores = 1, NetworkMode = "none" },
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = uefiCodePath, UefiVarsTemplatePath = uefiVarsTemplatePath },
+            Workload = new Workload { Kind = WorkloadKind.UefiApplication, EfiAppPath = uefiHelloEfi },
+            Debug = new DebugConfiguration { Display = "console" },
+        };
+        var nvramPath = Path.Combine(AppPaths.NvramDir, uefiVm.Id + ".fd");
+
+        // hello.efi waits for a keypress forever by design (see its own
+        // remarks) - it never exits on its own. Polls for its own output
+        // to actually appear (OVMF+a short boot takes well under this in
+        // practice) rather than sleeping a fixed amount, then force-stops
+        // - there is no "ran to completion" for this one, unlike
+        // examples/baremetal-hello's own test-finisher-based exit.
+        async Task WaitForStoppedAsync(TimeSpan timeout)
+        {
+            var deadline = DateTime.UtcNow.Add(timeout);
+            while (DateTime.UtcNow < deadline && uefiService.GetState(uefiVm) != VmState.Stopped)
+                await Task.Delay(50);
+        }
+
+        async Task<string> RunUefiBriefly(string label)
+        {
+            Console.WriteLine($"{label}: {await uefiService.StartAsync(uefiVm, uefiSettings)}");
+            var deadline = DateTime.UtcNow.AddSeconds(8);
+            while (DateTime.UtcNow < deadline && !uefiService.GetConsoleBuffer(uefiVm.Id).Contains("Hello from UEFI!"))
+                await Task.Delay(100);
+            var output = uefiService.GetConsoleBuffer(uefiVm.Id);
+            Console.WriteLine(uefiService.ForceStop(uefiVm));
+            await WaitForStoppedAsync(TimeSpan.FromSeconds(5));
+            return output;
+        }
+
+        var firstOutput = await RunUefiBriefly("uefi-app (first start)");
+        Console.WriteLine($"hello.efi's own output appears in the serial console: {firstOutput.Contains("Hello from UEFI!")} (expected: True)");
+        Console.WriteLine($"NVRAM file created on first start: {File.Exists(nvramPath)} (expected: True)");
+
+        // A synthetic marker, not anything real OVMF itself happened to
+        // write - overwritten IN PLACE, at a fixed offset, never
+        // appended: QEMU's own pflash backend requires its backing file
+        // to stay exactly the size it started at - confirmed directly,
+        // appending even a few bytes here made qemu-system-x86_64.exe
+        // exit within milliseconds on the next start, well before QMP
+        // ever came up. Checked only once QEMU is confirmed stopped
+        // again (reading it earlier - even the instant Start returns -
+        // raced the still-running process's own exclusive pflash file
+        // handle and hit a real IOException: "being used by another
+        // process", confirmed directly) and force-stopped as fast as
+        // possible rather than left running for several seconds (real
+        // OVMF legitimately rewrites parts of this same file during a
+        // completely normal, longer boot - a boot counter, BootOrder,
+        // ... - which is not a bug this check should ever be confused
+        // by; PrepareUefiState's own "copy from template only if the
+        // NVRAM file does not already exist yet" decision is already
+        // finished, synchronously, before the process is even launched,
+        // so stopping it near-immediately still leaves this check
+        // meaningful without that race).
+        var marker = Encoding.ASCII.GetBytes("SELFTEST-MARKER");
+        var nvramBytes = File.ReadAllBytes(nvramPath);
+        Array.Copy(marker, 0, nvramBytes, 0, marker.Length);
+        File.WriteAllBytes(nvramPath, nvramBytes);
+
+        Console.WriteLine($"uefi-app (second start): {await uefiService.StartAsync(uefiVm, uefiSettings)}");
+        Console.WriteLine(uefiService.ForceStop(uefiVm));
+        await WaitForStoppedAsync(TimeSpan.FromSeconds(5));
+        var stillHasMarker = File.ReadAllBytes(nvramPath).Take(marker.Length).SequenceEqual(marker);
+        Console.WriteLine($"NVRAM file NOT recreated on a second start (synthetic marker survives): {stillHasMarker} (expected: True)");
+
+        Console.WriteLine($"ResetUefiVariables (stopped): {uefiService.ResetUefiVariables(uefiVm)}");
+        Console.WriteLine($"NVRAM file deleted by Reset: {!File.Exists(nvramPath)} (expected: True)");
+
+        await RunUefiBriefly("uefi-app (after reset)");
+        var markerGoneAfterReset = File.Exists(nvramPath) && !File.ReadAllBytes(nvramPath).Take(marker.Length).SequenceEqual(marker);
+        Console.WriteLine($"Reset copied a fresh NVRAM file from the vars template again (synthetic marker gone): {markerGoneAfterReset} (expected: True)");
+
+        // No workload configured at all (empty EfiAppPath) falls back to
+        // an actual UEFI Shell (shell.efi next to UefiCodePath - see
+        // PrepareUefiState's own remarks), not OVMF's own "no bootable
+        // option" screen.
+        var shellVm = new EnvironmentConfig
+        {
+            EngineId = "Qemu",
+            Name = "selftest-uefi-shell",
+            Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 512, CpuCores = 1, NetworkMode = "none" },
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = uefiCodePath, UefiVarsTemplatePath = uefiVarsTemplatePath },
+            Workload = new Workload { Kind = WorkloadKind.UefiApplication, EfiAppPath = "" },
+            Debug = new DebugConfiguration { Display = "console" },
+        };
+        Console.WriteLine($"uefi-shell: {await uefiService.StartAsync(shellVm, uefiSettings)}");
+        var shellDeadline = DateTime.UtcNow.AddSeconds(8);
+        while (DateTime.UtcNow < shellDeadline && !uefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI Interactive Shell"))
+            await Task.Delay(100);
+        var shellOutput = uefiService.GetConsoleBuffer(shellVm.Id);
+        Console.WriteLine(uefiService.ForceStop(shellVm));
+        Console.WriteLine($"No .efi configured lands in an actual UEFI Shell: {shellOutput.Contains("UEFI Interactive Shell")} (expected: True)");
+
+        VmProcessManager.DeleteUefiState(uefiVm.Id);
+        VmProcessManager.DeleteUefiState(shellVm.Id);
     }
 }
 

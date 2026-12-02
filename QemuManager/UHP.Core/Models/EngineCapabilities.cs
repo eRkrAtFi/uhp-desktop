@@ -24,4 +24,9 @@ public record EngineCapabilities(
     /// <summary>A bare ELF workload with no kernel/firmware (the
     /// "Bare-metal / Embedded" template) and a GDB stub to attach a
     /// debugger to it - roadmap item 3. True for both engines today.</summary>
-    bool SupportsBareMetalElf);
+    bool SupportsBareMetalElf,
+    /// <summary>UEFI firmware (OVMF, with its own per-Environment NVRAM)
+    /// and a .efi application workload - the "Firmware / UEFI" template,
+    /// roadmap item 4. QEMU only: riscv-emu has no UEFI firmware of its
+    /// own and no x86_64 support to run one on regardless.</summary>
+    bool SupportsUefi);

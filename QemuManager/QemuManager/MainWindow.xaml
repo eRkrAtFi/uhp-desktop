@@ -468,6 +468,7 @@
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
                                             <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
                                             <RowDefinition Height="Auto"/>
                                         </Grid.RowDefinitions>
                                         <TextBlock Grid.Row="0" Grid.Column="0" Text="Engine" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
@@ -482,6 +483,21 @@
                                                    Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}"/>
                                         <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding GuestDetail}"
                                                    Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}"/>
+                                        <!-- "Firmware / UEFI" template, roadmap item 4 - only ever
+                                             visible for an Environment with Firmware.UefiProfile set
+                                             (see VmListItem.HasUefiProfile). -->
+                                        <TextBlock Grid.Row="5" Grid.Column="0" Text="UEFI profile" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"
+                                                   Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
+                                        <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding Config.Firmware.UefiProfile}" Margin="0,0,0,8"
+                                                   Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
+                                        <TextBlock Grid.Row="6" Grid.Column="0" Text="UEFI NVRAM file" Foreground="{StaticResource TextDim}"
+                                                   Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
+                                        <StackPanel Grid.Row="6" Grid.Column="1" Orientation="Horizontal"
+                                                    Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="{Binding NvramFilePath}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                            <Button x:Name="ResetUefiVariablesButton" Content="Reset UEFI variables" Click="ResetUefiVariablesButton_Click"
+                                                    AutomationProperties.Name="Reset UEFI variables" Padding="8,2" FontSize="11"/>
+                                        </StackPanel>
                                     </Grid>
                                 </Border>
 

@@ -350,7 +350,10 @@ public class VmService : IVmService, IDisposable
     {
         _store.Delete(vm);
         lock (_configsLock) { _configs.RemoveAll(c => c.Id == vm.Id); }
+        VmProcessManager.DeleteUefiState(vm.Id);
     }
+
+    public string ResetUefiVariables(EnvironmentConfig vm) => _qemu.ResetUefiVariables(vm);
 
     public EnvironmentConfig CreateDraft(string kind) => _engines.Get(kind).CreateDraft();
 

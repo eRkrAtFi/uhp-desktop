@@ -84,7 +84,8 @@ public class VmProcessManager : IEngine
         SupportsSmp: true,
         SupportsGuestDetail: true,
         SupportsSpeedMetric: false,
-        SupportsBareMetalElf: true);
+        SupportsBareMetalElf: true,
+        SupportsUefi: true);
 
     public bool CanHandle(EnvironmentConfig env) => env.EngineId == Id;
 
@@ -126,6 +127,8 @@ public class VmProcessManager : IEngine
 
     private static bool IsLinuxKernel(EnvironmentConfig e) => e.Workload.Kind == WorkloadKind.LinuxKernel;
     private static bool IsBareMetalElf(EnvironmentConfig e) => e.Workload.Kind == WorkloadKind.BareMetalElf;
+    private static bool IsUefiApplication(EnvironmentConfig e) => e.Workload.Kind == WorkloadKind.UefiApplication;
+    private static bool HasUefiProfile(EnvironmentConfig e) => !string.IsNullOrWhiteSpace(e.Firmware.UefiProfile);
 
     public IReadOnlyList<ConfigField> GetConfigSchema() => new List<ConfigField>
     {
@@ -134,6 +137,11 @@ public class VmProcessManager : IEngine
         new() { Key = "Platform.MachineType", Label = "Machine type", Type = FieldType.Text, Group = "Platform",
             Get = e => e.Platform.MachineType, Set = (e, v) => e.Platform.MachineType = (string)v!,
             Hint = "QEMU's -M/-machine value, e.g. \"virt\". Empty lets QEMU pick its own default - several architectures (aarch64/arm/riscv*) have none and need this set explicitly.",
+            // Checked IN ADDITION to DependsOn.IsRequired below (see
+            // ConfigField.RequiredWhen's own remarks) - OVMF needs "q35"
+            // specifically, independent of whatever Architecture alone
+            // would otherwise suggest/require.
+            RequiredWhen = HasUefiProfile,
             DependsOn = new FieldDependency
             {
                 OnKey = "Platform.Architecture",
@@ -156,7 +164,22 @@ public class VmProcessManager : IEngine
             Choices = new[] { "user", "none" } },
         new() { Key = "Firmware.FirmwarePath", Label = "Firmware / BIOS", Type = FieldType.FilePath, Group = "Firmware",
             Get = e => e.Firmware.FirmwarePath, Set = (e, v) => e.Firmware.FirmwarePath = (string)v!,
-            FileFilter = "Firmware/BIOS images (*.fd;*.bin;*.rom;*.elf)|*.fd;*.bin;*.rom;*.elf|All files (*.*)|*.*" },
+            FileFilter = "Firmware/BIOS images (*.fd;*.bin;*.rom;*.elf)|*.fd;*.bin;*.rom;*.elf|All files (*.*)|*.*",
+            Hint = "Ignored whenever UEFI profile below is set - OVMF boots from UEFI code/vars below instead, not a plain -bios image." },
+        new() { Key = "Firmware.UefiProfile", Label = "UEFI profile", Type = FieldType.Choice, Group = "Firmware",
+            Get = e => e.Firmware.UefiProfile, Set = (e, v) => e.Firmware.UefiProfile = (string)v!,
+            Choices = new[] { "", "OVMF", "OVMF-SecureBoot" },
+            Hint = "\"\" = no UEFI (Firmware / BIOS above applies instead). OVMF needs Architecture = x86_64 and Machine type = q35 - starting refuses any other combination." },
+        new() { Key = "Firmware.UefiCodePath", Label = "UEFI code (OVMF_CODE.fd)", Type = FieldType.FilePath, Group = "Firmware",
+            Get = e => e.Firmware.UefiCodePath, Set = (e, v) => e.Firmware.UefiCodePath = (string)v!,
+            FileFilter = "OVMF code (*.fd)|*.fd|All files (*.*)|*.*",
+            Hint = "Mounted read-only. Only meaningful when UEFI profile is set.",
+            RequiredWhen = HasUefiProfile },
+        new() { Key = "Firmware.UefiVarsTemplatePath", Label = "UEFI vars template (OVMF_VARS.fd)", Type = FieldType.FilePath, Group = "Firmware",
+            Get = e => e.Firmware.UefiVarsTemplatePath, Set = (e, v) => e.Firmware.UefiVarsTemplatePath = (string)v!,
+            FileFilter = "OVMF vars (*.fd)|*.fd|All files (*.*)|*.*",
+            Hint = "Copied once into this Environment's own NVRAM file the first time it starts, then left alone - use \"Reset UEFI variables\" to copy it again. Only meaningful when UEFI profile is set.",
+            RequiredWhen = HasUefiProfile },
         new() { Key = "Workload.DiskPath", Label = "Disk image", Type = FieldType.FilePath, Group = "Workload",
             Get = e => e.Workload.DiskPath, Set = (e, v) => e.Workload.DiskPath = (string)v!,
             FileFilter = "Disk images (*.qcow2;*.img;*.raw;*.vmdk;*.vdi;*.vhdx)|*.qcow2;*.img;*.raw;*.vmdk;*.vdi;*.vhdx|All files (*.*)|*.*" },
@@ -186,6 +209,11 @@ public class VmProcessManager : IEngine
             FileFilter = "ELF files (*.elf)|*.elf|All files (*.*)|*.*",
             Hint = "Runs this ELF directly, no kernel/firmware/bootloader at all (-bios none -kernel).",
             VisibleWhen = IsBareMetalElf, RequiredWhen = IsBareMetalElf },
+        new() { Key = "Workload.EfiAppPath", Label = "UEFI application (.efi)", Type = FieldType.FilePath, Group = "Workload",
+            Get = e => e.Workload.EfiAppPath, Set = (e, v) => e.Workload.EfiAppPath = (string)v!,
+            FileFilter = "EFI applications (*.efi)|*.efi|All files (*.*)|*.*",
+            Hint = "Exposed to OVMF as EFI/BOOT/BOOTX64.EFI on a small virtual FAT disk, so it auto-boots. Leave empty to land in the UEFI Shell instead - also a valid Environment.",
+            VisibleWhen = IsUefiApplication },
         new() { Key = "Debug.Display", Label = "Display backend", Type = FieldType.Choice, Group = "Debug",
             Get = e => e.Debug.Display, Set = (e, v) => e.Debug.Display = (string)v!,
             Choices = new[] { "gtk", "sdl", "console", "vnc" } },
@@ -278,6 +306,9 @@ public class VmProcessManager : IEngine
         if (binary == null)
             return $"No qemu-system-{vm.Platform.Architecture}.exe found in {qemuDir}.";
 
+        var (uefiError, uefiNvramPath, uefiFatBootDir) = PrepareUefiState(vm);
+        if (uefiError != null) return uefiError;
+
         var qmpPort = GetFreeTcpPort();
         var consoleMode = vm.Debug.Display == "console";
         // VNC display numbers are host-port-minus-5900 (QEMU's own
@@ -291,7 +322,7 @@ public class VmProcessManager : IEngine
         // as vncPort above - resolved once here, at Start time, never
         // written back into the saved Environment.
         var gdbPort = vm.Debug.GdbEnabled ? (vm.Debug.GdbPort != 0 ? vm.Debug.GdbPort : GetFreeTcpPort()) : (int?)null;
-        var args = BuildArguments(vm, qmpPort, vncPort, gdbPort);
+        var args = BuildArguments(vm, qmpPort, vncPort, gdbPort, uefiNvramPath, uefiFatBootDir);
 
         var psi = new ProcessStartInfo
         {
@@ -713,7 +744,152 @@ public class VmProcessManager : IEngine
         return port;
     }
 
-    private static List<string> BuildArguments(EnvironmentConfig vm, int qmpPort, int? vncPort, int? gdbPort)
+    /// <summary>Everything the "Firmware / UEFI" template (roadmap item 4)
+    /// needs that is not pure argument-building: refuses incompatible
+    /// combinations (OVMF needs Architecture = x86_64 + Machine type =
+    /// q35 - its pflash-based boot does not work on QEMU's older "pc"
+    /// chipset the way a plain -bios image does, so GetConfigSchema's own
+    /// soft RequiredWhen hint is not enough on its own - ConfigField has
+    /// no mechanism for a hard cross-field save-time error, only this
+    /// start-time one), provisions this Environment's own NVRAM file
+    /// (copied once from Firmware.UefiVarsTemplatePath, then left alone
+    /// on every later start), and stages the UEFI application workload's
+    /// own virtual FAT disk (EFI/BOOT/BOOTX64.EFI) - refreshed on every
+    /// start, so an updated Workload.EfiAppPath is always picked up.
+    /// Returns (error, null, null) on any failure - BuildArguments is
+    /// never reached in that case, since the error is StartAsync's own
+    /// return value instead of a QEMU process ever launching.</summary>
+    private static (string? Error, string? NvramPath, string? FatBootDir) PrepareUefiState(EnvironmentConfig vm)
+    {
+        if (!HasUefiProfile(vm)) return (null, null, null);
+
+        if (!string.Equals(vm.Platform.Architecture, "x86_64", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(vm.Platform.MachineType, "q35", StringComparison.OrdinalIgnoreCase))
+        {
+            return ($"UEFI profile \"{vm.Firmware.UefiProfile}\" needs Architecture = x86_64 and Machine type = q35 (currently \"{vm.Platform.Architecture}\" / \"{vm.Platform.MachineType}\").", null, null);
+        }
+
+        if (string.IsNullOrWhiteSpace(vm.Firmware.UefiCodePath) || !File.Exists(vm.Firmware.UefiCodePath))
+            return ($"UEFI code file not found: \"{vm.Firmware.UefiCodePath}\".", null, null);
+
+        var nvramPath = Path.Combine(AppPaths.NvramDir, vm.Id + ".fd");
+        if (!File.Exists(nvramPath))
+        {
+            if (string.IsNullOrWhiteSpace(vm.Firmware.UefiVarsTemplatePath) || !File.Exists(vm.Firmware.UefiVarsTemplatePath))
+                return ($"UEFI vars template file not found: \"{vm.Firmware.UefiVarsTemplatePath}\".", null, null);
+            try
+            {
+                Directory.CreateDirectory(AppPaths.NvramDir);
+                File.Copy(vm.Firmware.UefiVarsTemplatePath, nvramPath, overwrite: false);
+            }
+            catch (Exception ex)
+            {
+                return ($"Could not create this Environment's own UEFI NVRAM file: {ex.Message}", null, null);
+            }
+        }
+
+        string? fatBootDir = null;
+        if (vm.Workload.Kind == WorkloadKind.UefiApplication)
+        {
+            // Workload.EfiAppPath itself, or - only when that is empty -
+            // a shell.efi conveniently sitting right next to UefiCodePath
+            // (true of the rust-osdev/ovmf-prebuilt layout this project's
+            // own scripts/fetch-ovmf.ps1 uses - see vision/NEXT.md) so
+            // "no workload" lands in an actual UEFI Shell rather than
+            // depending on any particular OVMF build's own internal menu
+            // (confirmed directly: the OVMF build fetch-ovmf.ps1 gets does
+            // not bake one in, only ships it as this separate file).
+            var sourceEfi = !string.IsNullOrWhiteSpace(vm.Workload.EfiAppPath) && File.Exists(vm.Workload.EfiAppPath)
+                ? vm.Workload.EfiAppPath
+                : FindShellEfiNextTo(vm.Firmware.UefiCodePath);
+            if (sourceEfi != null)
+            {
+                try
+                {
+                    var bootDir = Path.Combine(AppPaths.UefiBootDir, vm.Id);
+                    var efiBootDir = Path.Combine(bootDir, "EFI", "BOOT");
+                    Directory.CreateDirectory(efiBootDir);
+                    File.Copy(sourceEfi, Path.Combine(efiBootDir, "BOOTX64.EFI"), overwrite: true);
+                    fatBootDir = bootDir;
+                }
+                catch (Exception ex)
+                {
+                    return ($"Could not stage the UEFI application's own boot folder: {ex.Message}", null, null);
+                }
+            }
+            // Neither EfiAppPath nor a shell.efi next to UefiCodePath -
+            // no FAT disk at all; OVMF's own "no bootable option" screen
+            // is the result, still a valid (if less convenient)
+            // Environment - see WorkloadKind.UefiApplication's own
+            // remarks.
+        }
+
+        return (null, nvramPath, fatBootDir);
+    }
+
+    private static string? FindShellEfiNextTo(string uefiCodePath)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(uefiCodePath);
+            if (dir == null) return null;
+            var candidate = Path.Combine(dir, "shell.efi");
+            return File.Exists(candidate) ? candidate : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Deletes this Environment's own UEFI NVRAM file and FAT
+    /// boot staging folder, if either exists - called from VmService.Delete
+    /// (this is internal UEFI state with no meaning once its own
+    /// Environment is gone, unlike a disk, which deliberately survives -
+    /// see AppPaths.NvramDir/UefiBootDir's own remarks). A static method,
+    /// not an instance one: deleting an Environment never needs a running
+    /// VmProcessManager instance's own _running dictionary, only these two
+    /// paths.</summary>
+    public static void DeleteUefiState(string vmId)
+    {
+        try
+        {
+            var nvram = Path.Combine(AppPaths.NvramDir, vmId + ".fd");
+            if (File.Exists(nvram)) File.Delete(nvram);
+        }
+        catch (Exception) { }
+        try
+        {
+            var bootDir = Path.Combine(AppPaths.UefiBootDir, vmId);
+            if (Directory.Exists(bootDir)) Directory.Delete(bootDir, recursive: true);
+        }
+        catch (Exception) { }
+    }
+
+    /// <summary>"Reset UEFI variables" (EnvironmentDetail) - deletes this
+    /// Environment's own NVRAM file so the next Start copies a fresh one
+    /// from Firmware.UefiVarsTemplatePath again. Refuses while running:
+    /// a live QEMU process has that exact file open/mapped at that point,
+    /// and deleting it out from under one would be at best a no-op
+    /// (Windows keeps the open handle valid regardless) and at worst
+    /// surprising - same reasoning as EnvironmentEditWindow's own
+    /// Edit-while-running refusal.</summary>
+    public string ResetUefiVariables(EnvironmentConfig vm)
+    {
+        if (IsRunning(vm.Id)) return "Stop the Environment before resetting its UEFI variables.";
+        var nvramPath = Path.Combine(AppPaths.NvramDir, vm.Id + ".fd");
+        try
+        {
+            if (File.Exists(nvramPath)) File.Delete(nvramPath);
+            return "UEFI variables reset - a fresh copy will be made from the vars template the next time this Environment starts.";
+        }
+        catch (Exception ex)
+        {
+            return $"Could not reset UEFI variables: {ex.Message}";
+        }
+    }
+
+    private static List<string> BuildArguments(EnvironmentConfig vm, int qmpPort, int? vncPort, int? gdbPort, string? uefiNvramPath, string? uefiFatBootDir)
     {
         var args = new List<string>
         {
@@ -746,7 +922,17 @@ public class VmProcessManager : IEngine
             args.Add("-M");
             args.Add(vm.Platform.MachineType);
         }
-        if (!string.IsNullOrWhiteSpace(vm.Workload.ElfPath))
+        if (uefiNvramPath != null)
+        {
+            // OVMF's own boot mechanism - two pflash drives, never -bios
+            // at all. PrepareUefiState already refused to start the
+            // process if UefiCodePath/the Architecture+MachineType
+            // combination were not all in order, so these are known-good
+            // by the time BuildArguments runs.
+            args.Add("-drive"); args.Add($"if=pflash,format=raw,readonly=on,file={vm.Firmware.UefiCodePath}");
+            args.Add("-drive"); args.Add($"if=pflash,format=raw,file={uefiNvramPath}");
+        }
+        else if (!string.IsNullOrWhiteSpace(vm.Workload.ElfPath))
         {
             // A bare-metal ELF has no firmware/bootloader at all -
             // Firmware.FirmwarePath has no meaning for this workload and
@@ -797,6 +983,18 @@ public class VmProcessManager : IEngine
         {
             args.Add("-cdrom");
             args.Add(vm.Workload.CdromPath);
+        }
+
+        if (uefiFatBootDir != null)
+        {
+            // QEMU's own virtual FAT block device - the directory's
+            // contents (just EFI/BOOT/BOOTX64.EFI, see PrepareUefiState)
+            // served live as a FAT filesystem, no actual disk image file
+            // involved. if=virtio to match Workload.DiskPath's own
+            // interface choice above, for the same reason: one interface
+            // convention, not a different one just for this drive.
+            args.Add("-drive");
+            args.Add($"file=fat:rw:{uefiFatBootDir},format=raw,if=virtio");
         }
 
         // Boots this kernel directly, bypassing firmware/bootloader -

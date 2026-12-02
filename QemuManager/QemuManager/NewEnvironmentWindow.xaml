@@ -27,6 +27,13 @@
             </StackPanel>
         </Button>
 
+        <Button x:Name="UefiButton" Click="UefiButton_Click" AutomationProperties.Name="New Firmware / UEFI environment">
+            <StackPanel>
+                <TextBlock Text="Firmware / UEFI" FontWeight="Bold"/>
+                <TextBlock Text="A real QEMU VM booted through OVMF (q35, x86_64) instead of SeaBIOS - a .efi application auto-boots from a virtual FAT disk, or leave it empty for an actual UEFI Shell. Roadmap item 4." FontSize="11" Opacity="0.8" TextWrapping="Wrap"/>
+            </StackPanel>
+        </Button>
+
         <Button x:Name="KernelBootloaderButton" Click="KernelBootloaderButton_Click" AutomationProperties.Name="New Kernel / Bootloader environment">
             <StackPanel>
                 <TextBlock Text="Kernel / Bootloader" FontWeight="Bold"/>

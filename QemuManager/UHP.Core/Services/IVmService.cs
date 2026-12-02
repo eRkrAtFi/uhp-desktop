@@ -110,6 +110,16 @@ public interface IVmService : IConsoleSource
     /// is listening on, or null if that was not set or it is not running.</summary>
     string? GetGdbEndpoint(EnvironmentConfig vm);
 
+    /// <summary>"Reset UEFI variables" (EnvironmentDetail, roadmap item 4) -
+    /// deletes this Environment's own NVRAM file so the next Start copies
+    /// a fresh one from Firmware.UefiVarsTemplatePath again. Refuses while
+    /// running - see VmProcessManager.ResetUefiVariables's own remarks.
+    /// Harmless (and pointless) to call for a riscv-emu Environment; the
+    /// UI only ever offers this where EngineCapabilities.SupportsUefi and
+    /// Firmware.UefiProfile are both set, which excludes that engine
+    /// already.</summary>
+    string ResetUefiVariables(EnvironmentConfig vm);
+
     /// <summary>Re-adopts this VM's OS process if a previous run of this
     /// app (or this one, after a crash) left it running - see
     /// VmProcessManager/RiscvEmuProcessManager.TryReattach for how each

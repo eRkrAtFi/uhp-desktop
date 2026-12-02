@@ -441,6 +441,27 @@ public partial class MainWindow : Window
             vm.Debug.GdbEnabled = true;
             vm.Debug.EnterSends = "LF";
         }
+        if (kindDialog.IsUefi)
+        {
+            // The "Firmware / UEFI" template's own defaults (roadmap item
+            // 4) - OVMF needs q35/x86_64 specifically (see
+            // VmProcessManager.StartAsync's own compatibility check);
+            // Kind = UefiApplication switches on Workload.EfiAppPath's own
+            // VisibleWhen. UefiCodePath/UefiVarsTemplatePath are only
+            // filled in when OvmfLocator actually finds a build next to
+            // settings.QemuDir (see its own remarks on why that is rare
+            // today) - left empty otherwise, same as every other optional
+            // path field in this app, for the user to Browse to by hand.
+            vm.Platform.Architecture = "x86_64";
+            vm.Platform.MachineType = "q35";
+            vm.Workload.Kind = WorkloadKind.UefiApplication;
+            vm.Firmware.UefiProfile = "OVMF";
+            if (OvmfLocator.FindDefault(_settings.QemuDir, vm.Firmware.UefiProfile) is { } found)
+            {
+                vm.Firmware.UefiCodePath = found.CodePath;
+                vm.Firmware.UefiVarsTemplatePath = found.VarsPath;
+            }
+        }
         bool? result = new EnvironmentEditWindow(vm, _settings, _vmService) { Owner = this }.ShowDialog();
 
         if (result == true)
@@ -490,6 +511,33 @@ public partial class MainWindow : Window
         _items.Remove(item);
         RefreshSummary();
         _vmService.RecordTask("Delete Environment", item.Config.Name, true, $"Deleted Environment '{item.Config.Name}'.");
+    }
+
+    /// <summary>"Reset UEFI variables" (General card, roadmap item 4) -
+    /// only offered while stopped (VmService.ResetUefiVariables refuses
+    /// otherwise too - this is the UI's own earlier, friendlier check,
+    /// not the only one) and only after an explicit confirmation: this
+    /// deletes the Environment's own NVRAM file outright, and whatever
+    /// boot order/Secure Boot keys/other state OVMF itself had written
+    /// into it is gone the moment the next Start copies a fresh one from
+    /// the vars template again.</summary>
+    private void ResetUefiVariablesButton_Click(object sender, RoutedEventArgs e)
+    {
+        var item = SelectedItem;
+        if (item == null) return;
+        if (_vmService.IsRunning(item.Config))
+        {
+            _vmService.RecordTask("Reset UEFI variables", item.Config.Name, false, "Stop the Environment before resetting its UEFI variables.");
+            return;
+        }
+
+        var result = MessageBox.Show(this,
+            $"Reset UEFI variables for '{item.Config.Name}'? This discards whatever OVMF itself has stored (boot order, Secure Boot keys, ...) - the next start copies a fresh copy from the vars template again.",
+            "Reset UEFI variables", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (result != MessageBoxResult.Yes) return;
+
+        var message = _vmService.ResetUefiVariables(item.Config);
+        _vmService.RecordTask("Reset UEFI variables", item.Config.Name, true, message);
     }
 
     private async void StartButton_Click(object sender, RoutedEventArgs e)

@@ -291,6 +291,26 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # examples/uefi-hello/hello.efi: QemuManager.SelfTest's own
+      # "Firmware / UEFI" scenario (roadmap item 4) needs it built
+      # already - same reasoning as examples/baremetal-hello above, one
+      # level up (this example is not riscv-emu-specific at all).
+      - name: Build examples/uefi-hello
+        working-directory: examples/uefi-hello
+        run: make
+        shell: bash
+
+      - name: Cache OVMF (UEFI firmware)
+        uses: actions/cache@v4
+        with:
+          path: QemuManager/ovmf
+          key: ovmf-${{ hashFiles('QemuManager/fetch-ovmf.ps1') }}
+
+      - name: Fetch OVMF
+        working-directory: QemuManager
+        run: .\fetch-ovmf.ps1
+        shell: pwsh
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"

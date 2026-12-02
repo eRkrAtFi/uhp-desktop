@@ -72,11 +72,31 @@ public static class AppPaths
     /// else looks records up in by id.</summary>
     public static string TasksFile { get; } = Path.Combine(AppDataDir, "tasks.json");
 
+    /// <summary>Per-Environment NVRAM variable files for the "Firmware /
+    /// UEFI" template (roadmap item 4) - one file per Environment Id
+    /// (same one-file-per-id convention as VmsDir), copied once from
+    /// Firmware.UefiVarsTemplatePath the first time that Environment
+    /// starts (see VmProcessManager.StartAsync), then read/written
+    /// directly by QEMU/OVMF itself on every start after that. Deleted
+    /// along with the Environment itself (VmService.Delete) - unlike a
+    /// disk (DiskRegistryStore), this is internal UEFI state with no
+    /// meaning once its own Environment is gone, not a user asset.</summary>
+    public static string NvramDir { get; } = Path.Combine(AppDataDir, "nvram");
+
+    /// <summary>Per-Environment staging folder for the UEFI application
+    /// workload's own virtual FAT disk (EFI/BOOT/BOOTX64.EFI) - see
+    /// VmProcessManager.StartAsync. Refreshed (not reused) on every
+    /// start, so an updated Workload.EfiAppPath is always picked up;
+    /// deleted along with the Environment itself, same as NvramDir.</summary>
+    public static string UefiBootDir { get; } = Path.Combine(AppDataDir, "uefi-boot");
+
     public static void EnsureDirectories()
     {
         Directory.CreateDirectory(VmsDir);
         Directory.CreateDirectory(RuntimeDir);
         Directory.CreateDirectory(DisksDir);
+        Directory.CreateDirectory(NvramDir);
+        Directory.CreateDirectory(UefiBootDir);
     }
 
     private static string ResolveAppDataDir() => ResolveAppDataDir(

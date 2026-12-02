@@ -63,6 +63,15 @@ logs/
 /riscv-emu/examples/*/*.elf
 /riscv-emu/examples/*/*.bin
 
+# --- examples/uefi-hello (C) build output - regenerate with `make` ---
+/examples/*/*.o
+/examples/*/*.efi
+
+# Third-party OVMF (UEFI firmware) build for the "Firmware / UEFI"
+# template's own SelfTest coverage - fetched on demand instead, see
+# QemuManager/fetch-ovmf.ps1.
+/QemuManager/ovmf/
+
 # Third-party guest images (Linux kernel, initramfs, Alpine minirootfs) -
 # GPL-licensed and/or too large for git; fetched on demand instead, see
 # scripts/fetch-guest-images.ps1 / .sh.
