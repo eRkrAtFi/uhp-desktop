@@ -1,4 +1,4 @@
-# Next step: roadmap item 4 (UEFI development on x86_64)
+# Next step: roadmap item 5 (a third engine)
 
 Roadmap item 3 (RISC-V bare-metal environment with a GDB stub) is done:
 `examples/baremetal-hello` (a tiny freestanding C program), `--elf` in
@@ -9,10 +9,31 @@ headers, starts at e_entry in M-mode), a GDB Remote Serial Protocol stub
 template in UHP wiring `Workload.ElfPath`/`Debug.GdbEnabled` through
 `IEngine`/the schema for both engines, no `EngineId` branching.
 
-Next, per vision/VISION.md's own roadmap: item 4, **UEFI development on
-x86_64** (QEMU, Q35, OVMF, NVRAM variables, GDB) - validates the firmware
-and NVRAM parts of the Environment/Platform/Workload model the same way
-item 3 validated the bare-metal/debugging parts.
+Roadmap item 4 (UEFI development on x86_64) is done (PR #11):
+`examples/uefi-hello` (a minimal UEFI application, no EDK2/gnu-efi -
+built with this project's own clang+lld-link targeting
+`x86_64-unknown-windows`, the one target where the UEFI x64 calling
+convention and CHAR16's 16-bit `wchar_t` both come for free), QEMU's
+own `-M q35` + two `-drive if=pflash` for OVMF code/NVRAM, a virtual
+FAT boot disk for the "UEFI application" workload (falling back to a
+real UEFI Shell, not OVMF's own "no bootable option" screen, when none
+is configured - confirmed directly against real QEMU+OVMF), and a
+"Firmware / UEFI" template in UHP. Confirmed end-to-end against a real,
+sha256-pinned OVMF build (`QemuManager/fetch-ovmf.ps1`,
+[rust-osdev/ovmf-prebuilt](https://github.com/rust-osdev/ovmf-prebuilt)) -
+QEMU's own Windows builds do not bundle one (confirmed directly: choco's
+`qemu` package's `share\` folder has no `OVMF_CODE.fd`/`OVMF_VARS.fd` at
+all, only per-NIC option ROMs with "efi" in the name). **Secure Boot
+itself is untested** - "OVMF-SecureBoot" is only a profile label and a
+default-filename hint (`*.secboot.fd`) today; nothing here enrolls or
+verifies any keys, and no SelfTest coverage exists for it specifically -
+worth a real pass once there is an actual Secure-Boot-capable OVMF build
+and a signed test binary to boot with it.
+
+Next, per vision/VISION.md's own roadmap: item 5, **a third engine** -
+validates `IEngine`/the config schema generalize to something genuinely
+different from QEMU/riscv-emu, not just two engines that happen to both
+already fit the same shape.
 
 ## Known open items from QemuManager/ARCHITECTURE_AUDIT.md
 
