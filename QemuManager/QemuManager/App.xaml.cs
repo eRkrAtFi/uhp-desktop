@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Configuration;
 using System.Data;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
@@ -15,6 +17,13 @@ namespace QemuManager;
 /// </summary>
 public partial class App : Application
 {
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+    private const int SW_RESTORE = 9;
+
+    private IDisposable? _singleInstanceLock;
+
     /// <summary>Every unhandled-exception channel .NET/WPF has, wired to
     /// the same CrashLogger (see UHP.Core) - a crash on any one of these
     /// used to mean the user's only information was the window silently
@@ -23,6 +32,24 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        // Single instance, scoped to this run's own data folder (see
+        // SingleInstanceGuard's own remarks) - a second launch for the
+        // SAME data never gets its own window at all; it just raises
+        // the real instance's window and exits. Deliberately before
+        // MainWindow (StartupUri in App.xaml) is ever created - calling
+        // Shutdown() here, during Startup, keeps that from happening,
+        // rather than flashing a second window briefly before closing
+        // it.
+        var singleInstance = SingleInstanceGuard.TryAcquire(AppPaths.AppDataDir);
+        if (!singleInstance.Acquired)
+        {
+            BringToForeground(singleInstance.OtherInstancePid);
+            Shutdown();
+            return;
+        }
+        _singleInstanceLock = singleInstance.Handle;
+        Exit += (_, _) => _singleInstanceLock?.Dispose();
 
         // Exceptions that escape a UI-thread event handler (a Button.Click
         // handler, for instance) - the one a double-click-triggered race
@@ -55,6 +82,34 @@ public partial class App : Application
             CrashLogger.LogException(args.Exception, "TaskScheduler.UnobservedTaskException");
             args.SetObserved();
         };
+    }
+
+    /// <summary>Best-effort: restores the other instance's window if it
+    /// is minimized, then asks Windows to bring it to the foreground.
+    /// Silently does nothing for a null pid (SingleInstanceGuard
+    /// could not read it - see its own remarks), a pid that is no
+    /// longer a running process (the other instance exited in the
+    /// narrow window between losing the Mutex race and this read), or
+    /// one with no main window yet (still starting up) - none of these
+    /// are reasons for this launch to show an error of its own; it is
+    /// exiting regardless.</summary>
+    private static void BringToForeground(int? pid)
+    {
+        if (pid == null) return;
+        try
+        {
+            var process = Process.GetProcessById(pid.Value);
+            var hwnd = process.MainWindowHandle;
+            if (hwnd == IntPtr.Zero) return;
+            if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+        catch (Exception)
+        {
+            // ArgumentException (no such process) is the expected case;
+            // anything else here is equally not worth failing this
+            // launch's own clean exit over.
+        }
     }
 
     private static void ShowCrashMessage(Exception ex, string logPath)

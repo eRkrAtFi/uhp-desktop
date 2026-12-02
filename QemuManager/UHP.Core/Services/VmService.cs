@@ -77,6 +77,16 @@ public class VmService : IVmService, IDisposable
     private readonly Dictionary<string, VmState> _lastKnownState = new();
     private readonly object _lastKnownStateLock = new();
 
+    // Same transition-only idea as _lastKnownState above, for a QMP round
+    // trip that timed out during routine polling (VmProcessManager.
+    // QueryGuestStatusAsync's own "qmp-timeout" sentinel, never surfaced
+    // to StatsReceived's own GuestDetail - see DetectQmpTimeout) - a
+    // Recent Tasks row the moment QMP goes from responsive to
+    // unresponsive, not one on every ~2s tick for as long as it stays
+    // that way.
+    private readonly HashSet<string> _qmpTimedOutVmIds = new();
+    private readonly object _qmpTimedOutLock = new();
+
     // CPU history for the detail page's "last hour" graph (Phase 3) - kept
     // here, fed from the same PollStatsAsync tick StatsReceived already
     // uses, so it exists and keeps growing whether or not any window is
@@ -163,6 +173,44 @@ public class VmService : IVmService, IDisposable
             if (oldState != VmState.Stopped && newState == VmState.Stopped && !IsActionInProgress(vm.Id))
                 _history.RecordInstant("Environment stopped", vm.Name, success: true, "Process exited.");
         }
+    }
+
+    /// <summary>Translates VmProcessManager.QueryGuestStatusAsync's own
+    /// "qmp-timeout" sentinel (riscv-emu's GetGuestDetailAsync never
+    /// returns it - always null) into the plain "unknown" every other
+    /// StatsReceived subscriber already expects, while recording exactly
+    /// one Recent Tasks row for the transition into it - a QMP channel
+    /// that is hung (QEMU wedged, or simply too slow) stays wedged for
+    /// many ~2s polling ticks in a row, and nobody needs 2-second-
+    /// interval spam about the one fact "it is still hung." The VM
+    /// itself stays fully controllable throughout - Force Stop never
+    /// goes through QMP, only the OS process handle - this exists purely
+    /// so "QMP went quiet" is something a user can actually see
+    /// happened, and when, rather than only ever showing as a live
+    /// "unknown" with nothing written down about it.
+    ///
+    /// Public on this concrete class (not part of IVmService - callers
+    /// only ever reach it indirectly, through PollStatsAsync's own
+    /// timer) specifically so QemuManager.SelfTest can exercise the
+    /// transition logic directly: there is no practical way to make a
+    /// real running QEMU's own QMP channel hang on command to trigger
+    /// this through the real timer instead, the way the raw QmpClient-
+    /// level timeout test already does against a fake TcpListener.</summary>
+    public string? DetectQmpTimeout(EnvironmentConfig vm, string? detail)
+    {
+        var timedOut = detail == "qmp-timeout";
+        bool wasTimedOut;
+        lock (_qmpTimedOutLock)
+        {
+            wasTimedOut = _qmpTimedOutVmIds.Contains(vm.Id);
+            if (timedOut) _qmpTimedOutVmIds.Add(vm.Id);
+            else _qmpTimedOutVmIds.Remove(vm.Id);
+        }
+        if (timedOut && !wasTimedOut)
+            _history.RecordInstant("QMP timeout", vm.Name, success: false, "QMP did not respond in time - the Environment is still running and controllable (Force Stop).");
+        else if (!timedOut && wasTimedOut)
+            _history.RecordInstant("QMP timeout", vm.Name, success: true, "QMP is responding again.");
+        return timedOut ? "unknown" : detail;
     }
 
     private void AppendToConsoleBuffer(string vmId, byte[] data)
@@ -446,7 +494,7 @@ public class VmService : IVmService, IDisposable
                 if (!IsRunning(vm)) continue;
 
                 var snap = GetSnapshot(vm);
-                var detail = await GetGuestDetailAsync(vm);
+                var detail = DetectQmpTimeout(vm, await GetGuestDetailAsync(vm));
                 (ulong, double)? riscv;
                 lock (_latestRiscvStats) riscv = _latestRiscvStats.TryGetValue(vm.Id, out var r) ? r : null;
 

@@ -23,14 +23,19 @@ scratch in C and verified at every step against real QEMU.
 
 ## Status
 
-**Works (as of v0.6.0):** creating/running/stopping both real QEMU
+**Works (as of PR #10):** creating/running/stopping both real QEMU
 Environments and riscv-emu Environments, including a bare-metal ELF
 workload with a GDB stub attachable via lldb/gdb (roadmap item 3 - see
 [Vision](#vision) below); a real terminal console (xterm.js - colors,
 cursor movement, Ctrl+C, copy/paste) with a graceful Shut Down that
 waits for the guest to exit on its own; live CPU/memory stats; a
-portable, no-installer release build. Every page in the sidebar is
-real, not a placeholder:
+portable, no-installer release build; a second launch for the same
+data folder brings the running instance's window forward instead of
+starting a second copy; a hung QMP channel (QEMU wedged, or too slow)
+is reported in Recent Tasks and times out on a bounded 5s connect /
+10s per-command budget rather than ever hanging the app or leaving an
+Environment uncontrollable - Force Stop never goes through QMP at all.
+Every page in the sidebar is real, not a placeholder:
 - **Engines** - each engine's own install path, `--version`, status
   (found/not found/error), supported architectures, and how many
   Environments use it; paths are changed here (Browse re-validates

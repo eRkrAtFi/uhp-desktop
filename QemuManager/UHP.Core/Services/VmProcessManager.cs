@@ -533,7 +533,15 @@ public class VmProcessManager : IEngine
     }
 
     /// <summary>Live status straight from QEMU over QMP, not merely "the
-    /// process is alive" - distinguishes running/paused/shutdown states.</summary>
+    /// process is alive" - distinguishes running/paused/shutdown states.
+    /// "qmp-timeout" (distinct from the generic "unknown" every other
+    /// failure here returns) is what VmService's own polling loop
+    /// watches for to record a Recent Tasks entry the moment QMP goes
+    /// from responsive to unresponsive - see its own DetectQmpTimeout.
+    /// Never thrown out of here: a hung/crashed QMP channel must never
+    /// stop live polling or leave the VM only reachable through Force
+    /// Stop - which stays available regardless, since it only needs the
+    /// OS process handle, not QMP at all.</summary>
     public async Task<string> QueryGuestStatusAsync(EnvironmentConfig vm)
     {
         if (!_running.TryGetValue(vm.Id, out var running)) return "stopped";
@@ -542,6 +550,10 @@ public class VmProcessManager : IEngine
             await using var qmp = new QmpClient();
             await qmp.ConnectAsync(running.QmpPort);
             return await qmp.QueryStatusAsync();
+        }
+        catch (TimeoutException)
+        {
+            return running.Process.HasExited ? "stopped" : "qmp-timeout";
         }
         catch
         {

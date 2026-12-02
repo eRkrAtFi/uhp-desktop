@@ -14,6 +14,28 @@ x86_64** (QEMU, Q35, OVMF, NVRAM variables, GDB) - validates the firmware
 and NVRAM parts of the Environment/Platform/Workload model the same way
 item 3 validated the bare-metal/debugging parts.
 
+## Known open items from QemuManager/ARCHITECTURE_AUDIT.md
+
+Most of that audit's findings are fixed by now (see its own dated note
+at the top for the full list, including PR #10's split QMP connect/
+command timeout and Recent-Tasks-on-timeout reporting). What it found
+that is still genuinely open, carried forward here rather than left
+only in that point-in-time document:
+
+- **Networking has no port forwarding, bridge, VLAN, or custom MAC** -
+  the Networking page (new) is a read-only overview of the same plain
+  NAT/none choice the audit already found; reachable only through
+  "Extra arguments," same as before.
+- **QMP has no authentication**, and there is still no multi-node/
+  web-API layer of any kind - correct and sufficient for today's scope
+  (one local user, no network-facing surface at all), not attempted,
+  and not planned until a second host or a web UI (see
+  [`vision/VISION.md`](VISION.md)'s own "later ideas") is an actual,
+  not hypothetical, requirement.
+- **Storage has no pool/multi-host concept** - Create/Add/Remove and
+  the disk registry (PR #7) cover one engine's own local disks, not
+  shared or remote storage.
+
 ## Known issue: `make gdb-test` skips on CI (lldb crashes there)
 
 CI's own choco-installed lldb.exe exits with an access violation
