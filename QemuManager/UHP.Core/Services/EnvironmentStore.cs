@@ -38,6 +38,12 @@ public class EnvironmentStore
             {
                 // Skip a file that does not parse rather than failing the
                 // whole list; one bad config should not hide the others.
+                // Quarantined first - nothing here re-saves this specific
+                // file on its own, but a future "clean up orphaned
+                // configs" pass or a hand edit easily could, and this one
+                // Environment's only copy should not depend on that never
+                // happening.
+                AtomicFile.QuarantineCorruptFile(file);
             }
         }
         return result.OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToList();
@@ -73,7 +79,7 @@ public class EnvironmentStore
         var migrated = schemaVersion == 0
             ? EnvironmentMigration.MigrateFromJson(json)
             : EnvironmentMigration.MigrateV1ToV2(JsonSerializer.Deserialize<EnvironmentConfig>(json)!);
-        File.WriteAllText(file, JsonSerializer.Serialize(migrated, JsonOptions));
+        AtomicFile.WriteAllTextAtomic(file, JsonSerializer.Serialize(migrated, JsonOptions));
         return migrated;
     }
 
@@ -82,14 +88,15 @@ public class EnvironmentStore
         AppPaths.EnsureDirectories();
         var path = PathFor(env.Id);
         var json = JsonSerializer.Serialize(env, JsonOptions);
-        File.WriteAllText(path, json);
+        AtomicFile.WriteAllTextAtomic(path, json);
     }
 
-    public void Delete(EnvironmentConfig env)
-    {
-        var path = PathFor(env.Id);
-        if (File.Exists(path)) File.Delete(path);
-    }
+    /// <summary>Recycles this Environment's own config file - see
+    /// CLAUDE.md's own "Real user data" section and RecycleBin's own
+    /// remarks for why: deleting an Environment is exactly the kind of
+    /// action that should stay recoverable through the Recycle Bin, the
+    /// same as a disk image or NVRAM state.</summary>
+    public void Delete(EnvironmentConfig env) => RecycleBin.Delete(PathFor(env.Id));
 
     private static string PathFor(string id) => Path.Combine(AppPaths.VmsDir, id + ".json");
 }

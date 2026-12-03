@@ -129,6 +129,16 @@ public class DiskRegistryStore
             // A corrupt/partial file (e.g. the app was killed mid-write)
             // should read back as "nothing registered yet", not crash
             // app startup - same reasoning as RuntimeStateStore.Load.
+            // Quarantined first - the Version 0 fallback below makes
+            // MigrateIfNeeded re-seed from AppPaths.DisksDir/every
+            // Environment's own Workload.DiskPath (a real, automatic
+            // recovery for most entries), but SaveFile still runs the
+            // moment anything changes after that, which would otherwise
+            // permanently overwrite the only copy of whatever this
+            // actually was - including any disk this re-seed cannot
+            // recover (one registered from a path no Environment
+            // references any more).
+            AtomicFile.QuarantineCorruptFile(AppPaths.DiskRegistryFile);
             return new RegistryFile();
         }
     }
@@ -136,7 +146,7 @@ public class DiskRegistryStore
     private static void SaveFile(RegistryFile file)
     {
         AppPaths.EnsureDirectories();
-        File.WriteAllText(AppPaths.DiskRegistryFile, JsonSerializer.Serialize(file, JsonOptions));
+        AtomicFile.WriteAllTextAtomic(AppPaths.DiskRegistryFile, JsonSerializer.Serialize(file, JsonOptions));
     }
 
     private static string Normalize(string path)

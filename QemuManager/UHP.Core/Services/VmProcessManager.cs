@@ -955,17 +955,16 @@ public class VmProcessManager : IEngine
     /// paths.</summary>
     public static void DeleteUefiState(string vmId)
     {
-        try
-        {
-            var nvram = Path.Combine(AppPaths.NvramDir, vmId + ".fd");
-            if (File.Exists(nvram)) File.Delete(nvram);
-        }
+        // Recycled, not deleted outright - see CLAUDE.md's own "Real
+        // user data" section and RecycleBin's own remarks. The NVRAM
+        // file in particular can carry real, non-trivially-regenerable
+        // state (boot order, Secure Boot keys, ...); the FAT boot
+        // staging folder is only ever a disposable copy of the user's
+        // own EfiAppPath, but there is no reason to treat it
+        // differently here.
+        try { RecycleBin.Delete(Path.Combine(AppPaths.NvramDir, vmId + ".fd")); }
         catch (Exception) { }
-        try
-        {
-            var bootDir = Path.Combine(AppPaths.UefiBootDir, vmId);
-            if (Directory.Exists(bootDir)) Directory.Delete(bootDir, recursive: true);
-        }
+        try { RecycleBin.Delete(Path.Combine(AppPaths.UefiBootDir, vmId)); }
         catch (Exception) { }
     }
 
@@ -999,7 +998,10 @@ public class VmProcessManager : IEngine
         var nvramPath = Path.Combine(AppPaths.NvramDir, vm.Id + ".fd");
         try
         {
-            if (File.Exists(nvramPath)) File.Delete(nvramPath);
+            // Recycled, not deleted outright - see CLAUDE.md's own
+            // "Real user data" section.
+            if (!RecycleBin.Delete(nvramPath))
+                return "Could not reset UEFI variables: the Recycle Bin operation failed.";
             return "UEFI variables reset - a fresh copy will be made from the vars template the next time this Environment starts.";
         }
         catch (Exception ex)

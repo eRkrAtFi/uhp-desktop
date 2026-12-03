@@ -7,6 +7,7 @@
 // they compile.
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Xml.Linq;
 using QemuManager.Models;
@@ -1900,6 +1901,89 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         VmProcessManager.DeleteUefiState(uefiVm.Id);
         VmProcessManager.DeleteUefiState(shellVm.Id);
     }
+}
+
+Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bin, never gone outright; state files are quarantined (not silently replaced) on corruption (see CLAUDE.md's own \"Real user data\" section) ---");
+{
+    var scratchDir = Path.Combine(Path.GetTempPath(), "qmgr-selftest-datasafety-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(scratchDir);
+
+    // RecycleBin.Delete
+    var recycleTestFile = Path.Combine(scratchDir, "selftest-recycle-me.txt");
+    File.WriteAllText(recycleTestFile, "selftest content");
+    var deleted = RecycleBin.Delete(recycleTestFile);
+    Console.WriteLine($"RecycleBin.Delete returned success: {deleted} (expected: True)");
+    Console.WriteLine($"File gone from its original path: {!File.Exists(recycleTestFile)} (expected: True)");
+
+    // Confirm it actually landed IN the Recycle Bin, not merely gone
+    // from its original path and unaccounted for anywhere - via the
+    // same Shell.Application COM automation object (late-bound
+    // reflection, no new package reference - see RecycleBin's own
+    // remarks on why not Microsoft.VisualBasic.FileIO) Explorer's own
+    // Recycle Bin folder (namespace 10 = CSIDL_BITBUCKET) uses.
+    // Skipped cleanly, not failed, if this COM object cannot be
+    // created at all - no desktop/Explorer session (some CI runners)
+    // means there is no Recycle Bin to check in the first place, not a
+    // bug in RecycleBin.Delete itself.
+    try
+    {
+        var shellType = Type.GetTypeFromProgID("Shell.Application");
+        var shell = shellType != null ? Activator.CreateInstance(shellType) : null;
+        if (shell == null)
+        {
+            Console.WriteLine("Shell.Application COM object not available here - skipping the direct Recycle Bin content check.");
+        }
+        else
+        {
+            const BindingFlags Invoke = BindingFlags.InvokeMethod | BindingFlags.Public | BindingFlags.Instance;
+            const BindingFlags GetProp = BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance;
+            var recycleBinFolder = shell.GetType().InvokeMember("Namespace", Invoke, null, shell, new object[] { 10 });
+            var items = recycleBinFolder?.GetType().InvokeMember("Items", Invoke, null, recycleBinFolder, null);
+            var count = (int)(items?.GetType().InvokeMember("Count", GetProp, null, items, null) ?? 0);
+            var found = false;
+            for (var i = 0; i < count; i++)
+            {
+                var item = items!.GetType().InvokeMember("Item", Invoke, null, items, new object[] { i });
+                var name = item?.GetType().InvokeMember("Name", GetProp, null, item, null);
+                if (string.Equals(name?.ToString(), Path.GetFileName(recycleTestFile), StringComparison.OrdinalIgnoreCase)) { found = true; break; }
+            }
+            Console.WriteLine($"The deleted file is actually present in the Recycle Bin (not just gone): {found} (expected: True)");
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"Could not check the Recycle Bin's own contents directly ({ex.Message}) - skipping.");
+    }
+
+    Console.WriteLine($"RecycleBin.Delete on an already-nonexistent path still reports success: {RecycleBin.Delete(recycleTestFile)} (expected: True)");
+
+    // AtomicFile.WriteAllTextAtomic / QuarantineCorruptFile - true
+    // crash-mid-write safety is a property of File.Move's own atomic
+    // rename (not independently testable by interrupting this process
+    // deterministically), so this instead confirms the observable
+    // contract: the new content lands correctly, no stray ".tmp" is
+    // left behind afterward, and a file that fails to parse gets
+    // copied aside before a caller's own fallback value could ever be
+    // saved back over it.
+    var atomicPath = Path.Combine(scratchDir, "selftest-atomic.json");
+    AtomicFile.WriteAllTextAtomic(atomicPath, "{\"a\":1}");
+    Console.WriteLine($"WriteAllTextAtomic produced the expected content: {File.ReadAllText(atomicPath) == "{\"a\":1}"} (expected: True)");
+    Console.WriteLine($"No leftover .tmp file after a normal write: {!File.Exists(atomicPath + ".tmp")} (expected: True)");
+
+    const string corruptContent = "{ this is not valid json";
+    File.WriteAllText(atomicPath, corruptContent);
+    AtomicFile.QuarantineCorruptFile(atomicPath);
+    var bakPath = atomicPath + ".bak";
+    Console.WriteLine($"QuarantineCorruptFile copied the corrupt content to .bak: {File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent} (expected: True)");
+
+    // The actual end-to-end shape every store (TaskHistoryStore,
+    // EnvironmentStore, DiskRegistryStore, AppSettings) now follows: a
+    // fresh/default value gets saved right back over the corrupt file
+    // the moment anything changes - .bak must survive exactly that.
+    AtomicFile.WriteAllTextAtomic(atomicPath, "{\"a\":2}");
+    Console.WriteLine($"A later legitimate save does not touch the .bak made from the earlier corruption: {File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent} (expected: True)");
+
+    Directory.Delete(scratchDir, recursive: true); // this test's own temp scratch dir, not user data - a plain delete is correct here
 }
 
 Console.WriteLine("\n--- LldbLocator: the detail page's own 'Copy lldb command' button needs a real, runnable path (PR #2 feedback) ---");

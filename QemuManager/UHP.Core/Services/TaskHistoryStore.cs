@@ -17,7 +17,7 @@ public static class TaskHistoryStore
     public static void Save(IReadOnlyList<TaskRecord> records)
     {
         AppPaths.EnsureDirectories();
-        File.WriteAllText(AppPaths.TasksFile, JsonSerializer.Serialize(records, JsonOptions));
+        AtomicFile.WriteAllTextAtomic(AppPaths.TasksFile, JsonSerializer.Serialize(records, JsonOptions));
     }
 
     public static List<TaskRecord> Load()
@@ -31,7 +31,12 @@ public static class TaskHistoryStore
         {
             // A corrupt/partial file (e.g. the app was killed mid-write)
             // should read back as "no history yet", not crash app startup -
-            // same reasoning as RuntimeStateStore.Load.
+            // same reasoning as RuntimeStateStore.Load. Quarantined to
+            // tasks.json.bak first - the next Save() (almost certainly
+            // about to happen, the moment anything records a new task)
+            // would otherwise permanently overwrite the only copy of
+            // whatever this actually was with that empty fallback.
+            AtomicFile.QuarantineCorruptFile(AppPaths.TasksFile);
             return new List<TaskRecord>();
         }
     }

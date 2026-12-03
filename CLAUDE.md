@@ -58,6 +58,52 @@ locale) - quote it as it actually is, do not translate the fact away.
   `README.md`'s own Status section is the one place that must always
   describe the current state, not a historical one.
 
+## Real user data (QemuManager)
+
+- `publish\data` and the real `%APPDATA%\QemuManager` are the user's own
+  data - real VM configs, settings, and disk images. Claude never
+  writes to them, deletes, moves, or replaces anything in them, and
+  never runs a test (or the app itself, for a demo/screenshot/manual
+  check) against them directly - not even for "just a quick check," not
+  even something that looks like harmless build output living nearby
+  (`publish\` itself is gitignored and fine to rebuild; `publish\data`
+  next to it is not build output at all once portable mode has ever
+  been used there). Demos and tests run exclusively against a separate,
+  throwaway `QEMUMANAGER_DATA_DIR` (a temp folder, deleted after) -
+  `QemuManager.SelfTest` already does this itself (see its own
+  `Program.cs` remarks); apply the same isolation by hand for anything
+  SelfTest does not cover.
+- Real disk images and VM configs went missing from `publish\data`
+  between 2026-11-27 and 2026-12-02, with Recent Tasks' own history
+  reset to empty around the same time. A full-session audit found one
+  clear, earlier incident - a demo Environment written straight into
+  the real `%APPDATA%\QemuManager` (which the app's own one-time
+  roaming-to-portable migration then copied into `publish\data` too)
+  and a backup of that folder later deleted on the user's own explicit
+  instruction - but that was weeks before the data confirmed still
+  being there on 2026-11-27, so it does not explain this specific loss.
+  The actual cause of the 11-27-to-12-02 loss was never found and is not
+  being investigated further; the two rules/checks below exist so
+  whatever it was cannot do this again, not because the mechanism is
+  understood.
+- `QemuManager/publish-safely.sh` (wired into `finish.ps1`) checksums
+  every file in `publish\data` before and after `dotnet publish` and
+  fails on any difference - that catches the build step corrupting it,
+  not a person (or Claude) directly deleting something from it, which
+  only the rule above can prevent.
+- The app's own deletions (a disk image, an Environment's own config,
+  UEFI NVRAM state) go to the Windows Recycle Bin (`RecycleBin.Delete`),
+  never removed outright - recoverable through the one mechanism every
+  Windows user already knows. State files it owns (`tasks.json`,
+  `disks.json`, `settings.json`, each Environment's own config) are
+  written through `AtomicFile.WriteAllTextAtomic` (a temp file + atomic
+  rename, never a direct truncate-and-rewrite of the real file) and, on
+  a read that fails to parse, the unreadable file is copied aside to
+  `<name>.bak` (`AtomicFile.QuarantineCorruptFile`) before the caller's
+  own empty/default fallback value is used - so a later save of that
+  fallback can never permanently erase the only copy of whatever the
+  corruption actually was.
+
 ## Screenshots and other images
 
 - Never add, replace, or edit an image committed to this repository
@@ -67,9 +113,11 @@ locale) - quote it as it actually is, do not translate the fact away.
   should not show (the real machine's hostname/username in the app's
   own title bar, a badly cropped window edge) - this happened more than
   once before this rule existed.
-- The actual process: Claude prepares the app (starts it with a demo
-  Environment already set up) and tells the user exactly where to save
-  the file. The user takes the screenshot themselves, crops and checks
+- The actual process: Claude prepares the app (starts it, pointed at an
+  isolated `QEMUMANAGER_DATA_DIR`, with a demo Environment already set
+  up there - never the real data folder, see "Real user data" above)
+  and tells the user exactly where to save the file. The user takes the
+  screenshot themselves, crops and checks
   it, and only then explicitly says "screenshot approved". Only after
   that does Claude commit that exact file, unmodified - never a
   screenshot Claude captured itself.
