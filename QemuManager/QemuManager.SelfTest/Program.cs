@@ -452,7 +452,12 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             Console.WriteLine($"State after bad kernel path: {(mgr.IsRunning(vm4.Id) ? "Running (unexpected)" : "Stopped")}");
             lock (console)
                 Console.WriteLine(console.Length > 0
-                    ? $"Error surfaced to the console view: {console.ToString().Trim()}"
+                    // \n-escaped, same reasoning as Scenario 5 below -
+                    // this is guest/process stderr text, not a line of
+                    // this harness's own output, and must never be
+                    // mistaken for one just because it happens to
+                    // contain a bare word on its own line.
+                    ? $"Error surfaced to the console view: {console.ToString().Trim().Replace("\r\n", "\\n").Replace("\n", "\\n").Replace("\r", "\\n")}"
                     : "NOTHING reached the console view - this is the bug being checked for.");
         }
 
@@ -480,7 +485,20 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
                 var tail = console.ToString(before, console.Length - before);
                 Console.WriteLine($"Process exited after '{vm5.Workload.ShutdownCommand}': {exited}");
                 Console.WriteLine($"State: {(mgr.IsRunning(vmId) ? "Running (unexpected)" : "Stopped")}");
-                Console.WriteLine($"Console output after shutdown (last output must be present, e.g. 'Power down'): {tail.Trim()}");
+                // busybox's own shutdown script prints "FAIL"/"OK" as a
+                // bare word on its own line for a daemon that was never
+                // running (crond/klogd/syslogd - none of them are, on
+                // this minimal image) - the correct, expected text, not
+                // a bug, but printed raw it is indistinguishable from an
+                // actual failed assertion to anything scanning this
+                // file's own output for a standalone "FAIL" line
+                // (confirmed directly: finish.ps1's own FAIL count came
+                // out as 3 from exactly this, not from any real
+                // failure). Same \n-escaping already used for the
+                // bare-metal UART output comparisons above, for the same
+                // reason - this is guest console text, not a line of
+                // this harness's own output.
+                Console.WriteLine($"Console output after shutdown (last output must be present, e.g. 'Power down'): {tail.Trim().Replace("\r\n", "\\n").Replace("\n", "\\n").Replace("\r", "\\n")}");
             }
             else
             {
@@ -1069,7 +1087,34 @@ Console.WriteLine("\n--- SingleInstanceGuard (a second launch for the same data 
     var thirdForA = SingleInstanceGuard.TryAcquire(dirA);
     Check(thirdForA.Acquired, true, "After the first dirA lock is released, a new TryAcquire for dirA succeeds again");
 
-    thirdForA.Handle?.Dispose();
+    thirdForA.Handle?.Dispose(); // free dirA before the next block re-acquires it
+
+    // TryAcquireWaitingForExit - a real app restart report: closing the
+    // app and immediately starting it again showed "already running"
+    // instead of just starting, because the previous process's own
+    // window had already closed but it had not quite finished exiting
+    // yet. This process (SelfTest itself) has no main window at all -
+    // the same "no visible window" case a just-closed WPF instance is
+    // in during that gap - so holding dirA's own lock from here stands
+    // in for exactly that.
+    var holder = SingleInstanceGuard.TryAcquire(dirA);
+    Console.WriteLine($"Holder TryAcquire for dirA succeeds: {holder.Acquired} (expected: True)");
+
+    var waitStart = DateTime.UtcNow;
+    var neverReleased = SingleInstanceGuard.TryAcquireWaitingForExit(dirA, TimeSpan.FromSeconds(1));
+    var waitedFullTimeout = DateTime.UtcNow - waitStart >= TimeSpan.FromMilliseconds(900);
+    Console.WriteLine($"TryAcquireWaitingForExit against a holder with no visible window that never releases: still fails after waiting out the full timeout: {!neverReleased.Acquired && waitedFullTimeout} (expected: True)");
+
+    // Same holder, but released partway through a LONGER wait window -
+    // the retry must notice and succeed well before that window's own
+    // deadline, not only exactly at it.
+    _ = Task.Run(async () => { await Task.Delay(300); holder.Handle?.Dispose(); });
+    var retryStart = DateTime.UtcNow;
+    var releasedInTime = SingleInstanceGuard.TryAcquireWaitingForExit(dirA, TimeSpan.FromSeconds(3));
+    var retryElapsed = DateTime.UtcNow - retryStart;
+    Console.WriteLine($"TryAcquireWaitingForExit succeeds once the holder actually releases, well before a longer timeout runs out: {releasedInTime.Acquired && retryElapsed < TimeSpan.FromSeconds(2)} (expected: True, actual elapsed: {retryElapsed.TotalMilliseconds:0}ms)");
+
+    releasedInTime.Handle?.Dispose();
     firstForB.Handle?.Dispose();
     Directory.Delete(dirA, recursive: true);
     Directory.Delete(dirB, recursive: true);
@@ -1578,6 +1623,48 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Firmware.UefiProf
         };
         var uefiMismatchResult = await new VmService().StartAsync(wrongMachineType, new AppSettings { QemuDir = qemuDir });
         Console.WriteLine($"StartAsync refuses UEFI profile + Machine type != q35: {uefiMismatchResult.Contains("q35")} (actual: {uefiMismatchResult})");
+    }
+}
+
+Console.WriteLine("\n--- \"Firmware / UEFI\" New Environment template: ApplyUefiTemplateDefaults actually produces what the template promises (two real bugs reported by hand: Display stayed \"gtk\", and OvmfLocator never found choco's own bundled OVMF at all) ---");
+{
+    var templateVm = new EnvironmentConfig { EngineId = "Qemu" };
+    VmProcessManager.ApplyUefiTemplateDefaults(templateVm, new AppSettings { QemuDir = qemuDir });
+
+    Console.WriteLine($"Architecture = x86_64: {templateVm.Platform.Architecture == "x86_64"} (expected: True)");
+    Console.WriteLine($"Machine type = q35: {templateVm.Platform.MachineType == "q35"} (expected: True)");
+    Console.WriteLine($"Workload.Kind = UefiApplication: {templateVm.Workload.Kind == WorkloadKind.UefiApplication} (expected: True)");
+    Console.WriteLine($"Firmware.UefiProfile = OVMF: {templateVm.Firmware.UefiProfile == "OVMF"} (expected: True)");
+    // The actual bug: this used to stay "gtk" (DebugConfiguration's own
+    // plain default) because nothing in the template's own defaults
+    // ever set it - every bit of this template's own UI/SelfTest/
+    // manual-test coverage relies on "console" specifically to show
+    // the Shell/hello.efi output in this app's own terminal.
+    Console.WriteLine($"Debug.Display = console (not the plain \"gtk\" default): {templateVm.Debug.Display == "console"} (expected: True)");
+
+    if (QemuLocator.LooksLikeQemuDir(qemuDir))
+    {
+        // The other actual bug: OvmfLocator's first version guessed
+        // "OVMF_CODE.fd"/"OVMF_VARS.fd" - choco's own qemu package
+        // bundles OVMF under completely different names
+        // ("edk2-x86_64-code.fd"/"edk2-i386-vars.fd", confirmed directly
+        // by hand), so this always came back empty on a real install.
+        Console.WriteLine($"UefiCodePath found and exists: {!string.IsNullOrWhiteSpace(templateVm.Firmware.UefiCodePath) && File.Exists(templateVm.Firmware.UefiCodePath)} (actual: {templateVm.Firmware.UefiCodePath})");
+        Console.WriteLine($"UefiVarsTemplatePath found and exists: {!string.IsNullOrWhiteSpace(templateVm.Firmware.UefiVarsTemplatePath) && File.Exists(templateVm.Firmware.UefiVarsTemplatePath)} (actual: {templateVm.Firmware.UefiVarsTemplatePath})");
+
+        // OVMF-SecureBoot must resolve to a DIFFERENT code file (the
+        // "-secure-" build) than plain OVMF, sharing the SAME vars
+        // template (QEMU's own firmware descriptor JSON says so
+        // directly - confirmed by hand, not assumed).
+        var secureBootVm = new EnvironmentConfig { EngineId = "Qemu" };
+        VmProcessManager.ApplyUefiTemplateDefaults(secureBootVm, new AppSettings { QemuDir = qemuDir });
+        secureBootVm.Firmware.UefiProfile = "OVMF-SecureBoot";
+        var secureBootFound = OvmfLocator.FindDefault(qemuDir, secureBootVm.Firmware.UefiProfile);
+        Console.WriteLine($"OVMF-SecureBoot resolves to a different (and existing) code file than plain OVMF, same vars template: {secureBootFound is { } sb && sb.CodePath != templateVm.Firmware.UefiCodePath && File.Exists(sb.CodePath) && sb.VarsPath == templateVm.Firmware.UefiVarsTemplatePath} (actual code path: {secureBootFound?.CodePath})");
+    }
+    else
+    {
+        Console.WriteLine($"{qemuDir} is not a QEMU install - skipping the OvmfLocator file-existence checks (Display/Architecture/MachineType/Kind above still ran).");
     }
 }
 

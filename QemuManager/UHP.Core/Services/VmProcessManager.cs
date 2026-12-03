@@ -953,6 +953,39 @@ public class VmProcessManager : IEngine
     /// not an instance one: deleting an Environment never needs a running
     /// VmProcessManager instance's own _running dictionary, only these two
     /// paths.</summary>
+    /// <summary>The "Firmware / UEFI" New Environment template's own
+    /// defaults (roadmap item 4) - a plain static method, not inlined
+    /// into MainWindow.xaml.cs's own NewButton_Click, specifically so
+    /// QemuManager.SelfTest can exercise it directly: two real bugs
+    /// (Display staying "gtk" instead of "console", confirmed directly
+    /// by hand - and, separately, OvmfLocator never finding choco's own
+    /// bundled OVMF at all, fixed there) slipped through exactly
+    /// because nothing had ever created a draft Environment this way
+    /// and checked the result before this method existed. OVMF needs
+    /// q35/x86_64 specifically (see StartAsync's own compatibility
+    /// check); Kind = UefiApplication switches on Workload.EfiAppPath's
+    /// own VisibleWhen; Display = "console" because every bit of this
+    /// template's own UI/SelfTest/manual-test coverage is built around
+    /// seeing the Shell/hello.efi output in this app's own terminal, not
+    /// a separate QEMU window. UefiCodePath/UefiVarsTemplatePath are
+    /// only filled in when OvmfLocator actually finds a build next to
+    /// settings.QemuDir - left empty otherwise, same as every other
+    /// optional path field in this app, for the user to Browse to by
+    /// hand.</summary>
+    public static void ApplyUefiTemplateDefaults(EnvironmentConfig vm, AppSettings settings)
+    {
+        vm.Platform.Architecture = "x86_64";
+        vm.Platform.MachineType = "q35";
+        vm.Workload.Kind = WorkloadKind.UefiApplication;
+        vm.Firmware.UefiProfile = "OVMF";
+        vm.Debug.Display = "console";
+        if (OvmfLocator.FindDefault(settings.QemuDir, vm.Firmware.UefiProfile) is { } found)
+        {
+            vm.Firmware.UefiCodePath = found.CodePath;
+            vm.Firmware.UefiVarsTemplatePath = found.VarsPath;
+        }
+    }
+
     public static void DeleteUefiState(string vmId)
     {
         // Recycled, not deleted outright - see CLAUDE.md's own "Real

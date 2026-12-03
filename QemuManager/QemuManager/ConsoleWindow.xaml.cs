@@ -53,8 +53,13 @@ public partial class ConsoleWindow : Window
         // Phase 5: this window no longer closes itself when the VM stops
         // (TerminalControl shows a "VM stopped" banner instead, output
         // staying exactly as readable as it was) - only Detach its own
-        // event subscriptions once this window itself closes.
-        Closed += (_, _) => Terminal.Detach();
+        // event subscriptions once this window itself closes. Dispose,
+        // not just Detach: this window's own TerminalControl is never
+        // reused once closed (unlike the detail page's single preview
+        // instance), so this is the one point its WebView2 control can
+        // actually be released - see TerminalControl.Dispose's own
+        // remarks for why that matters beyond just tidiness.
+        Closed += (_, _) => { Terminal.Detach(); Terminal.Dispose(); };
     }
 
     private void SendRaw(params byte[] bytes) => _source.SendInput(_vm.Id, bytes);

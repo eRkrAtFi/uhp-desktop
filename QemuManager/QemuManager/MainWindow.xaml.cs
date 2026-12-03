@@ -441,27 +441,7 @@ public partial class MainWindow : Window
             vm.Debug.GdbEnabled = true;
             vm.Debug.EnterSends = "LF";
         }
-        if (kindDialog.IsUefi)
-        {
-            // The "Firmware / UEFI" template's own defaults (roadmap item
-            // 4) - OVMF needs q35/x86_64 specifically (see
-            // VmProcessManager.StartAsync's own compatibility check);
-            // Kind = UefiApplication switches on Workload.EfiAppPath's own
-            // VisibleWhen. UefiCodePath/UefiVarsTemplatePath are only
-            // filled in when OvmfLocator actually finds a build next to
-            // settings.QemuDir (see its own remarks on why that is rare
-            // today) - left empty otherwise, same as every other optional
-            // path field in this app, for the user to Browse to by hand.
-            vm.Platform.Architecture = "x86_64";
-            vm.Platform.MachineType = "q35";
-            vm.Workload.Kind = WorkloadKind.UefiApplication;
-            vm.Firmware.UefiProfile = "OVMF";
-            if (OvmfLocator.FindDefault(_settings.QemuDir, vm.Firmware.UefiProfile) is { } found)
-            {
-                vm.Firmware.UefiCodePath = found.CodePath;
-                vm.Firmware.UefiVarsTemplatePath = found.VarsPath;
-            }
-        }
+        if (kindDialog.IsUefi) VmProcessManager.ApplyUefiTemplateDefaults(vm, _settings);
         bool? result = new EnvironmentEditWindow(vm, _settings, _vmService) { Owner = this }.ShowDialog();
 
         if (result == true)
@@ -856,7 +836,30 @@ public partial class MainWindow : Window
         _settings.Save();
     }
 
-    private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e) => SaveColumnWidths();
+    /// <summary>Explicit cleanup, not just letting the process exit and
+    /// hoping finalizers catch up: confirmed directly that without
+    /// this, this app's own process took noticeably longer than the
+    /// ~1-2s it should to actually finish exiting after this window
+    /// closes (a plain app-restart test showed the "already running"
+    /// behavior on an immediate second launch, because the previous
+    /// process had not quite finished yet - see
+    /// SingleInstanceGuard.TryAcquireWaitingForExit's own remarks for
+    /// the other half of that fix). _vmService.Dispose stops its own
+    /// background VM-status polling (a System.Threading.Timer ticking
+    /// every 2s forever, otherwise, still doing real QMP/process work
+    /// against whatever VMs are running); ConsolePreviewTerminal.Dispose
+    /// releases its own WebView2 control's native resources, which WPF
+    /// does not cascade through its visual tree automatically the way
+    /// WinForms would. Any VM still running keeps running regardless -
+    /// both of these only ever touch this app's own in-process state,
+    /// never a VM's own separate OS process.</summary>
+    private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
+    {
+        SaveColumnWidths();
+        ConsolePreviewTerminal.Detach();
+        ConsolePreviewTerminal.Dispose();
+        _vmService.Dispose();
+    }
 
     private void RefreshRecentTasks() => RecentTasksList.ItemsSource = _vmService.GetRecentTasks();
 

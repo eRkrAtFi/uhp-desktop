@@ -26,7 +26,7 @@ public readonly record struct ShutdownResult(string Message, bool TimedOut);
 /// (TryGetValue-and-return), so forwarding a call to both unconditionally
 /// is correct, not just convenient.
 /// </summary>
-public interface IVmService : IConsoleSource
+public interface IVmService : IConsoleSource, IDisposable
 {
     // --- VM list management (was VmStore, called directly by MainWindow) ---
 

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -67,6 +68,51 @@ public static class SingleInstanceGuard
 
         mutex.Dispose(); // did not create it, and never owned it - nothing to release later
         return new Result(false, ReadOtherPid(dataDir), null);
+    }
+
+    /// <summary>Same as TryAcquire, but if the mutex is already held by
+    /// another process that no longer has a visible main window, waits
+    /// up to waitForExit for it to actually finish exiting and release
+    /// the mutex - retrying TryAcquire every 200ms - instead of
+    /// immediately reporting "already running" for a process that, from
+    /// the user's own perspective, already closed. A real app restart
+    /// (not a crash) closing its window but taking a few seconds to
+    /// actually exit - draining a still-running background poll, a
+    /// WebView2 control's own native teardown, ... - is exactly the gap
+    /// this closes; a process that genuinely still has a visible window
+    /// returns immediately, with no wait, same as TryAcquire itself.</summary>
+    public static Result TryAcquireWaitingForExit(string dataDir, TimeSpan waitForExit)
+    {
+        var result = TryAcquire(dataDir);
+        if (result.Acquired || HasVisibleWindow(result.OtherInstancePid)) return result;
+
+        var deadline = DateTime.UtcNow + waitForExit;
+        while (DateTime.UtcNow < deadline)
+        {
+            Thread.Sleep(200);
+            result = TryAcquire(dataDir);
+            if (result.Acquired) return result;
+        }
+        return result;
+    }
+
+    /// <summary>False for a null pid, a pid no process currently has
+    /// (it already fully exited), or a process with no main window at
+    /// all (a console app, or a WPF app's own window already closed
+    /// even though the process has not quite finished exiting yet) -
+    /// true only for a process that is still genuinely showing a
+    /// window a user could actually be looking at right now.</summary>
+    private static bool HasVisibleWindow(int? pid)
+    {
+        if (pid == null) return false;
+        try
+        {
+            return Process.GetProcessById(pid.Value).MainWindowHandle != IntPtr.Zero;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     /// <summary>A fixed-length, filesystem-and-Mutex-name-safe identity
