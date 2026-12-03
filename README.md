@@ -30,8 +30,14 @@ a real UEFI (OVMF) Environment - a .efi application auto-boots from a
 virtual FAT disk, or an actual UEFI Shell with none configured, each
 Environment's own NVRAM persisting across restarts until explicitly
 reset (roadmap item 4 - see [Vision](#vision) below); a real terminal
-console (xterm.js - colors, cursor movement, Ctrl+C, copy/paste) with
-a graceful Shut Down that waits for the guest to exit on its own; live
+console (xterm.js - colors, cursor movement, Ctrl+C, copy/paste), now
+over a TCP socket QEMU itself keeps listening on rather than this
+app's own stdio pipe (the UEFI work above surfaced a real, Windows-
+specific bug in the old pipe: a bare CR/LF byte never reached the
+guest at all - harmless for a Linux guest's own tty, fatal for a UEFI
+Shell), with a graceful Shut Down that waits for the guest to exit on
+its own, and a QEMU Environment's console reconnecting after this app
+restarts, not just its QMP channel; live
 CPU/memory stats; a portable, no-installer release build; a second
 launch for the same data folder brings the running instance's window
 forward instead of starting a second copy; a hung QMP channel (QEMU

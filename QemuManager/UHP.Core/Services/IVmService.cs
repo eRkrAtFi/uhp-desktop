@@ -120,6 +120,19 @@ public interface IVmService : IConsoleSource
     /// already.</summary>
     string ResetUefiVariables(EnvironmentConfig vm);
 
+    /// <summary>Closes this Environment's own console connection (Display
+    /// == "console") without touching the Environment itself - QEMU's
+    /// own chardev socket keeps listening regardless, so a later
+    /// TryReattach can simply reconnect (see VmProcessManager's own
+    /// remarks on why this moved off a stdio pipe and onto a TCP socket
+    /// at all). A no-op otherwise. Not wired to any UI action today - a
+    /// real app restart already does this itself, from the OS side, the
+    /// instant the old process's own socket handle goes away; this
+    /// exists so QemuManager.SelfTest can exercise that same reconnect
+    /// deliberately, inside one continuously-running process where
+    /// nothing else ever would.</summary>
+    void DisconnectConsole(EnvironmentConfig vm);
+
     /// <summary>Re-adopts this VM's OS process if a previous run of this
     /// app (or this one, after a crash) left it running - see
     /// VmProcessManager/RiscvEmuProcessManager.TryReattach for how each

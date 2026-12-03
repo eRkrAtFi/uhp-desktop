@@ -48,6 +48,27 @@
 >   and [`vision/VISION.md`](../vision/VISION.md)'s roadmap for what is
 >   and is not planned toward that).
 >
+> **Not from this audit - found and fixed while building the "Firmware /
+> UEFI" template (roadmap item 4, PR #11):** a console-mode QEMU
+> Environment's "-serial stdio" tied the guest's serial port to this
+> process's own redirected stdio pipe; confirmed directly that on
+> Windows, a bare CR or LF byte written to that pipe never reached
+> QEMU's own chardev at all (every other byte, including Backspace,
+> went through fine) - harmless for a Linux guest's own tty (its icrnl
+> setting converts `\r` itself, guest-side, regardless of what the host
+> side actually delivered), but fatal for a UEFI Shell Environment,
+> which needs a bare CR to submit a command and has no tty layer to do
+> that translation for it. Fixed by moving the console off that pipe
+> entirely, onto a local TCP chardev socket (`-chardev socket,...,
+> server=on,wait=off` + `-serial chardev:...`) instead - confirmed
+> directly (both as a standalone `qemu-system-x86_64.exe` and through
+> this app's own `SendInput`/`SendPacedAsync`) that the same bytes over
+> that socket do not have this problem. A real improvement, not just a
+> workaround: that socket keeps listening regardless of who is
+> connected, so `TryReattach` can now reconnect a console-mode
+> Environment's live output after this app restarts too - the old pipe
+> could never do that, since it belonged exclusively to the app
+> instance that originally started the process.
 > See the root [`README.md`](../README.md)'s own Status section for
 > what is current right now - this document is not it.
 

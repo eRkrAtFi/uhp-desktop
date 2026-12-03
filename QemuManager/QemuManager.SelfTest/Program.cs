@@ -1807,8 +1807,95 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         while (DateTime.UtcNow < shellDeadline && !uefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI Interactive Shell"))
             await Task.Delay(100);
         var shellOutput = uefiService.GetConsoleBuffer(shellVm.Id);
-        Console.WriteLine(uefiService.ForceStop(shellVm));
         Console.WriteLine($"No .efi configured lands in an actual UEFI Shell: {shellOutput.Contains("UEFI Interactive Shell")} (expected: True)");
+
+        // "ver" + Enter (CR) actually runs, over the real app's own
+        // SendInput/SendPacedAsync path - the point of moving the
+        // console off "-serial stdio" (tied to this process's own
+        // redirected stdio pipes) onto a TCP chardev socket instead
+        // (see BuildArguments's own remarks): confirmed directly that a
+        // bare CR written to the old redirected pipe never reached the
+        // guest's UART at all - every other byte, including Backspace,
+        // went through fine, so this was never an EnterSends/line-ending
+        // choice to begin with (CR is the only byte the UEFI Shell ever
+        // treats as Enter either way - LF alone does not, by the Shell's
+        // own design, same as a real terminal's raw CR keypress).
+        uefiService.SendInput(shellVm.Id, Encoding.ASCII.GetBytes("ver"));
+        await Task.Delay(300);
+        uefiService.SendInput(shellVm.Id, new byte[] { 0x0D });
+        var verDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < verDeadline && !uefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2."))
+            await Task.Delay(100);
+        Console.WriteLine($"\"ver\" + Enter (CR) actually submits and runs in the UEFI Shell: {uefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2.")} (expected: True)");
+
+        // Ctrl+C (0x03) - an ordinary byte over the same socket, not an
+        // EOL - reaches the guest the same way any other control
+        // character already did (see "NVRAM file created on first
+        // start" above's own Backspace-based confirmation earlier in
+        // this investigation). Nothing is actually running for the
+        // Shell to interrupt here; this only confirms the byte itself
+        // is delivered without the Environment faulting.
+        uefiService.SendInput(shellVm.Id, new byte[] { 0x03 });
+        await Task.Delay(300);
+        Console.WriteLine($"Ctrl+C delivered with no ill effect: {uefiService.GetState(shellVm) == VmState.Running} (expected: True)");
+
+        Console.WriteLine(uefiService.ForceStop(shellVm));
+        var shellStopDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < shellStopDeadline && uefiService.GetState(shellVm) != VmState.Stopped)
+            await Task.Delay(50);
+
+        // Reconnecting the console after a simulated app restart - the
+        // actual point of moving off "-serial stdio" at all: that pipe
+        // belonged exclusively to the app instance that originally
+        // started the process, so a VM reattached after a real restart
+        // could reattach its QMP channel but never its console (see
+        // TryReattach's own pre-existing ConsoleMode = false remarks,
+        // now ConsoleMode = state.ConsolePort.HasValue instead). QEMU's
+        // own chardev socket ("server=on,wait=off") keeps listening
+        // regardless of who is connected, so a brand new VmService here -
+        // standing in for "the app restarted," same as the existing
+        // "Reattach after simulated app restart" section above - can
+        // reconnect to it and see live output again.
+        Console.WriteLine($"uefi-shell (for reattach): {await uefiService.StartAsync(shellVm, uefiSettings)}");
+        var reattachBootDeadline = DateTime.UtcNow.AddSeconds(8);
+        while (DateTime.UtcNow < reattachBootDeadline && !uefiService.GetConsoleBuffer(shellVm.Id).Contains("Shell>"))
+            await Task.Delay(100);
+        // The Shell's own line editor needs a moment to actually settle
+        // once "Shell> " itself has been drawn - confirmed directly
+        // earlier in this same investigation (typing too soon after the
+        // prompt first appears intermittently lost the very first
+        // character).
+        await Task.Delay(2000);
+
+        // A real app restart closes this connection itself, from the OS
+        // side, the instant the old process's own socket handle goes
+        // away - nothing else ever would inside this one, continuously-
+        // running SelfTest process, and QEMU's own chardev socket
+        // otherwise happily accepts a second simultaneous connection
+        // without ever handing it the active role (confirmed directly:
+        // without this, TryReattach below still reported success, but
+        // output kept flowing to this first, still-open connection that
+        // nothing was reading from any more instead).
+        uefiService.DisconnectConsole(shellVm);
+
+        IVmService secondInstanceUefiService = new VmService();
+        var reconnected = secondInstanceUefiService.TryReattach(shellVm);
+        Console.WriteLine($"TryReattach (second app instance) reconnects a console-mode Environment's own console socket: {reconnected} (expected: True)");
+        if (reconnected)
+        {
+            secondInstanceUefiService.SendInput(shellVm.Id, Encoding.ASCII.GetBytes("ver"));
+            await Task.Delay(300);
+            secondInstanceUefiService.SendInput(shellVm.Id, new byte[] { 0x0D });
+            var reconnectDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < reconnectDeadline && !secondInstanceUefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2."))
+                await Task.Delay(100);
+            Console.WriteLine($"Live console output flows again through the reconnected (second instance's own) socket: {secondInstanceUefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2.")} (expected: True)");
+            Console.WriteLine(secondInstanceUefiService.ForceStop(shellVm));
+        }
+        else
+        {
+            uefiService.ForceStop(shellVm);
+        }
 
         VmProcessManager.DeleteUefiState(uefiVm.Id);
         VmProcessManager.DeleteUefiState(shellVm.Id);

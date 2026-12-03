@@ -355,6 +355,8 @@ public class VmService : IVmService, IDisposable
 
     public string ResetUefiVariables(EnvironmentConfig vm) => _qemu.ResetUefiVariables(vm);
 
+    public void DisconnectConsole(EnvironmentConfig vm) => _qemu.DisconnectConsole(vm.Id);
+
     public EnvironmentConfig CreateDraft(string kind) => _engines.Get(kind).CreateDraft();
 
     public IReadOnlyList<ConfigField> GetConfigSchema(string engineId) => _engines.Get(engineId).GetConfigSchema();

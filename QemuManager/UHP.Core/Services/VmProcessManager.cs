@@ -19,10 +19,32 @@ public class RunningVm
     public required Process Process { get; init; }
     public required int QmpPort { get; init; }
     public VmRunState State { get; set; } = VmRunState.Starting;
+
     /// <summary>True when this VM was started with Display == "console" -
-    /// stdio was redirected, so <see cref="VmProcessManager.SendInput"/> and
-    /// the output pump loops are meaningful for it.</summary>
+    /// its guest serial console is reachable over ConsolePort (a local TCP
+    /// chardev socket QEMU itself hosts), not the process's own stdio
+    /// pipes any more. <see cref="VmProcessManager.SendInput"/> and the
+    /// output pump loop are meaningful for it exactly when ConsoleClient
+    /// is actually connected - see BuildArguments's own remarks for why
+    /// this moved off stdio redirection entirely (a real, reproducible
+    /// Windows-specific bug, not a style preference), and TryReattach for
+    /// why a TCP socket - unlike a pipe, which belonged to the app
+    /// instance that originally started this process and is gone once
+    /// that instance restarts - can be reconnected by a LATER app
+    /// instance too.</summary>
     public bool ConsoleMode { get; init; }
+
+    /// <summary>The local TCP port QEMU's console chardev listens on, set
+    /// whenever ConsoleMode is true (independent of whether anyone is
+    /// connected right now - QEMU's own "server=on,wait=off" keeps
+    /// listening regardless). Null otherwise.</summary>
+    public int? ConsolePort { get; init; }
+
+    /// <summary>The actual live connection to ConsolePort, or null before
+    /// the first connect attempt or after it drops. Mutable (not init-only):
+    /// TryReattach replaces this wholesale with a freshly connected client
+    /// rather than ever reusing one from a previous app instance.</summary>
+    public TcpClient? ConsoleClient { get; set; }
 
     /// <summary>Set when this VM was started with Display == "vnc" - QEMU
     /// was given "-display none -vnc 127.0.0.1:&lt;port - 5900&gt;" instead of
@@ -311,6 +333,11 @@ public class VmProcessManager : IEngine
 
         var qmpPort = GetFreeTcpPort();
         var consoleMode = vm.Debug.Display == "console";
+        // Resolved the same no-collision way as qmpPort above - see
+        // BuildArguments's own remarks for why this is a TCP chardev
+        // socket now, not "-serial stdio" tied to this process's own
+        // stdio pipes.
+        var consolePort = consoleMode ? GetFreeTcpPort() : (int?)null;
         // VNC display numbers are host-port-minus-5900 (QEMU's own
         // convention), not a port directly - picking a free TCP port first
         // and subtracting 5900 keeps this using the same no-collision
@@ -322,7 +349,7 @@ public class VmProcessManager : IEngine
         // as vncPort above - resolved once here, at Start time, never
         // written back into the saved Environment.
         var gdbPort = vm.Debug.GdbEnabled ? (vm.Debug.GdbPort != 0 ? vm.Debug.GdbPort : GetFreeTcpPort()) : (int?)null;
-        var args = BuildArguments(vm, qmpPort, vncPort, gdbPort, uefiNvramPath, uefiFatBootDir);
+        var args = BuildArguments(vm, qmpPort, vncPort, gdbPort, consolePort, uefiNvramPath, uefiFatBootDir);
 
         var psi = new ProcessStartInfo
         {
@@ -330,9 +357,6 @@ public class VmProcessManager : IEngine
             UseShellExecute = false,
             CreateNoWindow = true,
             WorkingDirectory = qemuDir,
-            RedirectStandardOutput = consoleMode,
-            RedirectStandardInput = consoleMode,
-            RedirectStandardError = consoleMode,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
 
@@ -346,7 +370,7 @@ public class VmProcessManager : IEngine
             return $"Failed to start QEMU: {ex.Message}";
         }
 
-        var running = new RunningVm { Process = process, QmpPort = qmpPort, State = VmRunState.Starting, ConsoleMode = consoleMode, VncPort = vncPort, GdbPort = gdbPort };
+        var running = new RunningVm { Process = process, QmpPort = qmpPort, State = VmRunState.Starting, ConsoleMode = consoleMode, ConsolePort = consolePort, VncPort = vncPort, GdbPort = gdbPort };
         _running[vm.Id] = running;
         process.Exited += (_, _) => OnProcessExited(vm.Id);
         process.EnableRaisingEvents = true;
@@ -362,17 +386,21 @@ public class VmProcessManager : IEngine
             QmpPort = qmpPort,
             VncPort = vncPort,
             GdbPort = gdbPort,
+            ConsolePort = consolePort,
         });
 
-        if (consoleMode)
+        if (consolePort.HasValue)
         {
-            // QEMU's serial chardev ("-serial stdio") writes the guest's
-            // virtual COM1 straight through - raw guest bytes, not
-            // necessarily valid UTF-8, so these are read as a byte stream
-            // rather than through a text StreamReader, same as
-            // RiscvEmuProcessManager's pump.
-            _ = PumpAsync(vm.Id, process.StandardOutput.BaseStream);
-            _ = PumpAsync(vm.Id, process.StandardError.BaseStream);
+            // QEMU needs a brief moment to open this listener too - same
+            // retry budget as QMP below. Connects exactly once here, at
+            // Start; TryReattach does the same thing again later for a VM
+            // this app instance did not itself start.
+            running.ConsoleClient = await ConnectConsoleSocketWithRetryAsync(consolePort.Value, process);
+            if (running.ConsoleClient != null)
+                // Guest serial bytes - not necessarily valid UTF-8 - read
+                // as a byte stream rather than through a text StreamReader,
+                // same as RiscvEmuProcessManager's own pump.
+                _ = PumpAsync(vm.Id, running.ConsoleClient.GetStream());
         }
 
         var vncSuffix = vncPort.HasValue ? $" VNC: 127.0.0.1:{vncPort} - connect with any VNC client; closing that client (or never opening one) does not stop the VM." : "";
@@ -502,7 +530,12 @@ public class VmProcessManager : IEngine
     public void SendInput(string vmId, byte[] data)
     {
         if (!_running.TryGetValue(vmId, out var running) || !running.ConsoleMode || running.Process.HasExited) return;
-        var stream = running.Process.StandardInput.BaseStream;
+        // Null before the first connect attempt finishes, or after a
+        // dropped connection with no later reconnect (TryReattach) yet -
+        // a no-op in either case, the same as this always was for a VM
+        // not actually in console mode at all.
+        if (running.ConsoleClient is not { Connected: true } client) return;
+        var stream = client.GetStream();
         lock (running.WriteChainLock)
         {
             running.WriteChain = running.WriteChain.ContinueWith(_ => SendPacedAsync(stream, data)).Unwrap();
@@ -573,7 +606,10 @@ public class VmProcessManager : IEngine
         }
         catch
         {
-            // The pipe going away just means the process exited.
+            // The stream going away just means the process exited (or,
+            // for the console chardev socket, that the connection dropped -
+            // SendInput/OutputReceived simply go quiet until/unless a
+            // later TryReattach reconnects it).
         }
     }
 
@@ -628,6 +664,10 @@ public class VmProcessManager : IEngine
         {
             running.State = VmRunState.Stopped;
             _running.Remove(vmId);
+            // The console chardev socket dies with the process anyway
+            // (QEMU is gone) - disposing it here just closes our own end
+            // promptly instead of waiting on the OS to notice.
+            try { running.ConsoleClient?.Dispose(); } catch (Exception) { }
         }
         RuntimeStateStore.Delete(vmId);
         StateChanged?.Invoke();
@@ -676,12 +716,45 @@ public class VmProcessManager : IEngine
             return false;
         }
 
+        // Unlike the old "-serial stdio" pipe (which belonged to the app
+        // instance that originally started this process, gone the moment
+        // that instance exits), QEMU's console chardev is a plain TCP
+        // socket it keeps listening on ("server=on,wait=off") regardless
+        // of who - or whether anyone - is connected. A synchronous
+        // Connect with a short timeout, not the Start-time retry loop:
+        // this process has already been running for a while by the time
+        // anything reattaches to it, so the listener is either there
+        // already or genuinely never coming back - there is nothing here
+        // worth retrying for seconds over, the way a QEMU that JUST
+        // launched (Start) still might open its listener a moment late.
+        TcpClient? consoleClient = null;
+        if (state.ConsolePort is { } consolePort)
+        {
+            try
+            {
+                var client = new TcpClient();
+                if (client.ConnectAsync(IPAddress.Loopback, consolePort).Wait(TimeSpan.FromSeconds(2)) && client.Connected)
+                    consoleClient = client;
+                else
+                    client.Dispose();
+            }
+            catch (Exception)
+            {
+                // No console output after reattach is not fatal - Stop/
+                // Force Stop/live QMP status all still work regardless
+                // (see this method's own class remarks); the user can
+                // still restart the Environment to get a live console.
+            }
+        }
+
         var running = new RunningVm
         {
             Process = process,
             QmpPort = state.QmpPort ?? 0,
             State = VmRunState.Running,
-            ConsoleMode = false,
+            ConsoleMode = state.ConsolePort.HasValue,
+            ConsolePort = state.ConsolePort,
+            ConsoleClient = consoleClient,
             VncPort = state.VncPort,
             GdbPort = state.GdbPort,
             // A freshly-started process has accumulated ~0 CPU time, so
@@ -696,6 +769,9 @@ public class VmProcessManager : IEngine
         _running[vm.Id] = running;
         process.EnableRaisingEvents = true;
         process.Exited += (_, _) => OnProcessExited(vm.Id);
+
+        if (consoleClient != null)
+            _ = PumpAsync(vm.Id, consoleClient.GetStream());
 
         // Closes the narrow race where the process exited between
         // GetProcessById and EnableRaisingEvents - Exited would never fire
@@ -729,6 +805,33 @@ public class VmProcessManager : IEngine
             catch
             {
                 await probe.DisposeAsync();
+                await Task.Delay(200);
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Connects to QEMU's own console chardev socket - at Start
+    /// (passing the just-launched process, so a QEMU that fails to come
+    /// up at all is not retried for the full budget pointlessly) or at
+    /// TryReattach (no process handle needed there: the caller already
+    /// confirmed it is alive by PID). Same 30x200ms budget as
+    /// ConnectQmpWithRetryAsync, for the same reason (QEMU needs a
+    /// brief moment to open each of its listeners after the process
+    /// starts).</summary>
+    private static async Task<TcpClient?> ConnectConsoleSocketWithRetryAsync(int port, Process? process)
+    {
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            if (process?.HasExited == true) return null;
+            try
+            {
+                var client = new TcpClient();
+                await client.ConnectAsync(IPAddress.Loopback, port);
+                return client;
+            }
+            catch
+            {
                 await Task.Delay(200);
             }
         }
@@ -866,6 +969,22 @@ public class VmProcessManager : IEngine
         catch (Exception) { }
     }
 
+    /// <summary>Closes this Environment's own console connection (if any)
+    /// without touching the Environment itself - QEMU's own chardev
+    /// socket keeps listening regardless ("server=on,wait=off"), so a
+    /// later TryReattach can simply reconnect. Used by
+    /// QemuManager.SelfTest to accurately exercise that reconnect: a real
+    /// app restart closes this same socket from the OS side the instant
+    /// the old process's own handles go away, which nothing else would
+    /// ever do inside one continuously-running SelfTest process. A no-op
+    /// for a VM that is not running, or not in console mode.</summary>
+    public void DisconnectConsole(string vmId)
+    {
+        if (!_running.TryGetValue(vmId, out var running)) return;
+        try { running.ConsoleClient?.Dispose(); } catch (Exception) { }
+        running.ConsoleClient = null;
+    }
+
     /// <summary>"Reset UEFI variables" (EnvironmentDetail) - deletes this
     /// Environment's own NVRAM file so the next Start copies a fresh one
     /// from Firmware.UefiVarsTemplatePath again. Refuses while running:
@@ -889,7 +1008,7 @@ public class VmProcessManager : IEngine
         }
     }
 
-    private static List<string> BuildArguments(EnvironmentConfig vm, int qmpPort, int? vncPort, int? gdbPort, string? uefiNvramPath, string? uefiFatBootDir)
+    private static List<string> BuildArguments(EnvironmentConfig vm, int qmpPort, int? vncPort, int? gdbPort, int? consolePort, string? uefiNvramPath, string? uefiFatBootDir)
     {
         var args = new List<string>
         {
@@ -947,15 +1066,37 @@ public class VmProcessManager : IEngine
             args.Add(vm.Firmware.FirmwarePath);
         }
 
-        if (vm.Debug.Display == "console")
+        if (vm.Debug.Display == "console" && consolePort.HasValue)
         {
             // No gtk/sdl window at all - the guest's serial port (COM1)
-            // becomes this process's own stdio, which ConsoleWindow then
-            // shows live. "-monitor none" keeps QEMU's human monitor from
-            // also trying to multiplex onto the same stream; QMP (above)
-            // is this app's only control channel either way.
+            // is reachable over a local TCP chardev socket, which
+            // ConsoleWindow then shows live (StartAsync connects right
+            // after launching the process). Deliberately NOT "-serial
+            // stdio" with this process's own stdio redirected, the way
+            // this worked before: confirmed directly that on Windows, a
+            // bare \r or \n written to that redirected pipe is silently
+            // dropped before QEMU's own chardev ever sees it (every other
+            // byte, including Backspace, goes through fine) - harmless
+            // for a Linux guest's own tty (icrnl converts \r itself,
+            // guest-side, regardless), but fatal for a UEFI Shell
+            // Environment (roadmap item 4), which needs a bare CR to
+            // submit a command and has no tty layer to do that
+            // translation for it. The same bytes over this TCP socket
+            // instead (confirmed directly, both plain and through this
+            // app's own SendInput/SendPacedAsync) do not have this
+            // problem - see QemuManager/ARCHITECTURE_AUDIT.md's own note.
+            // A real bonus, not just a workaround: "server=on,wait=off"
+            // keeps this socket listening regardless of who (if anyone)
+            // is connected, so a VM reattached after this app restarts
+            // can reconnect and show live output again too (TryReattach) -
+            // something the old stdio pipe could never do, since that
+            // pipe belonged to the app instance that is now gone.
+            // "-monitor none" keeps QEMU's human monitor from also trying
+            // to multiplex onto this same chardev; QMP (above) is this
+            // app's only control channel either way.
             args.Add("-display"); args.Add("none");
-            args.Add("-serial"); args.Add("stdio");
+            args.Add("-chardev"); args.Add($"socket,id=consolesock,host=127.0.0.1,port={consolePort},server=on,wait=off");
+            args.Add("-serial"); args.Add("chardev:consolesock");
             args.Add("-monitor"); args.Add("none");
         }
         else if (vm.Debug.Display == "vnc" && vncPort.HasValue)
