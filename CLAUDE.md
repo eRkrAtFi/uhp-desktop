@@ -58,6 +58,36 @@ locale) - quote it as it actually is, do not translate the fact away.
   `README.md`'s own Status section is the one place that must always
   describe the current state, not a historical one.
 
+## Real user data (QemuManager)
+
+- `publish\data` (and the real `%APPDATA%\QemuManager`, for a non-portable
+  run) is the user's own data folder - real VM configs, settings, and
+  disk images. Claude never adds, deletes, moves, renames, or replaces
+  anything in it, and never runs the app or a test against it directly -
+  not even for "just a quick check," not even something that looks like
+  harmless build output living nearby (`publish\` itself is gitignored
+  and fine to rebuild; `publish\data` next to it is not build output at
+  all once portable mode has ever been used there).
+- Any demo, screenshot-prep, or manual/exploratory run - including the
+  "prepares the app with a demo Environment already set up" step below -
+  uses its own throwaway `QEMUMANAGER_DATA_DIR` (a temp folder, deleted
+  after), never the real data folder, even temporarily. `QemuManager.
+  SelfTest` already does this itself (see its own `Program.cs` remarks);
+  apply the same isolation by hand for anything SelfTest does not cover.
+- This slipped once already: a demo Environment was written straight
+  into the real `%APPDATA%\QemuManager\vms\` instead of an isolated
+  folder, which the app's own one-time roaming-to-portable migration
+  then copied into `publish\data` too, mixed in with the user's real
+  disks - and a backup of that folder was later deleted on the user's
+  own explicit instruction, taking those real disk images with it. The
+  demo data should never have reached either real folder in the first
+  place.
+- `QemuManager/publish-safely.sh` (wired into `finish.ps1`) already
+  checksums every file in `publish\data` before and after `dotnet
+  publish`, and fails loudly on any difference - that catches the build
+  step corrupting it, not a person (or Claude) directly deleting
+  something from it, which only this rule can prevent.
+
 ## Screenshots and other images
 
 - Never add, replace, or edit an image committed to this repository
@@ -67,9 +97,11 @@ locale) - quote it as it actually is, do not translate the fact away.
   should not show (the real machine's hostname/username in the app's
   own title bar, a badly cropped window edge) - this happened more than
   once before this rule existed.
-- The actual process: Claude prepares the app (starts it with a demo
-  Environment already set up) and tells the user exactly where to save
-  the file. The user takes the screenshot themselves, crops and checks
+- The actual process: Claude prepares the app (starts it, pointed at an
+  isolated `QEMUMANAGER_DATA_DIR`, with a demo Environment already set
+  up there - never the real data folder, see "Real user data" above)
+  and tells the user exactly where to save the file. The user takes the
+  screenshot themselves, crops and checks
   it, and only then explicitly says "screenshot approved". Only after
   that does Claude commit that exact file, unmodified - never a
   screenshot Claude captured itself.
