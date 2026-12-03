@@ -26,6 +26,21 @@ locale) - quote it as it actually is, do not translate the fact away.
   for QemuManager/UHP.Core; `make test-all` and `make compare` for
   riscv-emu, as applicable), open a pull request into `main` with a
   summary of the change.
+- For QemuManager/UHP.Core specifically, the order is always **commit
+  -> `finish.ps1` -> push**, never `finish.ps1` before the commit.
+  Confirmed directly to have happened three times in a row otherwise:
+  `finish.ps1` run against still-uncommitted work reports a version
+  baked from that dirty tree, which no longer matches what actually
+  ends up on the branch once that work is committed and pushed
+  afterward - `finish.ps1` itself now refuses to run this way at all
+  (see its own `-AllowDirty` switch, for local debugging only, never
+  when about to report "done"). Every "done" report (to the user, or
+  in a PR description) includes the version `finish.ps1` printed from
+  `publish\QemuManager.exe`, and that version must contain no
+  `-dirty` and must match the branch's own current HEAD - `finish.ps1`
+  itself now asserts both before printing it, but the report should
+  still say the version, not just "finish.ps1 passed", so a stale one
+  is obvious on sight.
 - **"Approval" means the repo owner clicks Merge on the pull request
   themselves, once CI is green - not an approving review.** (A solo
   repo has no second person who could approve the author's own PR.)
