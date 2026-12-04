@@ -41,12 +41,25 @@ public static class RiscvEmuBoot
             args.Add("--elf");
             args.Add(vm.Workload.ElfPath);
         }
-        else
+        else if (!string.IsNullOrWhiteSpace(vm.Workload.KernelPath))
         {
             args.Add("--firmware"); args.Add(RiscvEmuLocator.FirmwarePath(riscvEmuDir));
             args.Add("--kernel"); args.Add(vm.Workload.KernelPath);
             if (!string.IsNullOrWhiteSpace(vm.Workload.InitrdPath)) { args.Add("--initrd"); args.Add(vm.Workload.InitrdPath); }
             if (!string.IsNullOrWhiteSpace(vm.Workload.KernelCmdline)) { args.Add("--append"); args.Add(vm.Workload.KernelCmdline.Trim()); }
+        }
+        else
+        {
+            // Workload.KernelPath is only RequiredWhen Kind == LinuxKernel
+            // (see RiscvEmuProcessManager's own schema - a BareMetalElf
+            // Workload needs ElfPath instead) - that is an editor-only
+            // guard (EnvironmentEditWindow.OkButton_Click), not enforced
+            // here before this fix. A VM saved before that field existed,
+            // or built programmatically, could reach here with both
+            // blank and would have gone on to actually launch riscv-emu
+            // with a literal empty `--kernel ""` argument instead of
+            // failing cleanly.
+            throw new InvalidOperationException("Needs either a Bare-metal ELF or a Kernel Image - neither is set.");
         }
         if (!string.IsNullOrWhiteSpace(vm.Workload.DiskPath)) { args.Add("--disk"); args.Add(vm.Workload.DiskPath); }
         if (vm.Platform.NetworkMode == "user") args.Add("--net");

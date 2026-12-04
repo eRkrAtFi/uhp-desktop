@@ -202,15 +202,37 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
         void SendLine(RiscvEmuProcessManager mgr, string vmId, string line) =>
             mgr.SendInput(vmId, Encoding.ASCII.GetBytes(line + "\n"));
 
-        async Task<string> WaitForNewText(StringBuilder console, int fromLength, int timeoutMs)
+        // Strips everything up to and including the first occurrence of the
+        // exact command text that was just sent. This app's own SendInput
+        // bytes are echoed back character-by-character by the guest, the
+        // same way a real terminal echoes what you type, before Enter is
+        // even pressed - confirmed directly on both busybox and UEFI Shell.
+        // The raw post-send buffer therefore always contains the command's
+        // own text before anything the guest actually produced in response
+        // - an assertion that searches that raw buffer can match its own
+        // command rather than real guest output. Every console assertion in
+        // this file must go through this (via WaitForNewText/WaitForText
+        // below, or directly) rather than inspecting a raw post-send buffer
+        // itself - the one place this gets handled structurally, instead of
+        // relying on every caller's chosen search string happening not to
+        // overlap with whatever command text was just typed. If the exact
+        // text is not found (should not happen), the raw text is returned
+        // unchanged rather than silently hiding a result.
+        string AfterEcho(string raw, string command)
+        {
+            var echoIndex = raw.IndexOf(command, StringComparison.Ordinal);
+            return echoIndex < 0 ? raw : raw.Substring(echoIndex + command.Length);
+        }
+
+        async Task<string> WaitForNewText(StringBuilder console, int fromLength, string command, int timeoutMs)
         {
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
             while (DateTime.UtcNow < deadline)
             {
                 await Task.Delay(300);
-                lock (console) { if (console.Length > fromLength) return console.ToString(fromLength, console.Length - fromLength); }
+                lock (console) { if (console.Length > fromLength) return AfterEcho(console.ToString(fromLength, console.Length - fromLength), command); }
             }
-            lock (console) { return console.ToString(fromLength, console.Length - fromLength); }
+            lock (console) { return AfterEcho(console.ToString(fromLength, console.Length - fromLength), command); }
         }
 
         // Unlike WaitForNewText, this does not return the instant ANY new byte
@@ -220,17 +242,42 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
         // echoed "ping -c 1 10.0.2.2" line (new text, by its definition) before
         // the actual reply has had time to come back, which is exactly the
         // flakiness Scenario 3's ping check had - a race against the echo, not
-        // a real check of the reply.
-        async Task<string> WaitForText(StringBuilder console, int fromLength, int timeoutMs, Func<string, bool> found)
+        // a real check of the reply. AfterEcho (above) also strips the echoed
+        // command text itself from what `found` ever sees.
+        async Task<string> WaitForText(StringBuilder console, int fromLength, string command, int timeoutMs, Func<string, bool> found)
         {
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
             while (true)
             {
                 string text;
-                lock (console) { text = console.ToString(fromLength, console.Length - fromLength); }
+                lock (console) { text = AfterEcho(console.ToString(fromLength, console.Length - fromLength), command); }
                 if (found(text) || DateTime.UtcNow >= deadline) return text;
                 await Task.Delay(300);
             }
+        }
+
+        // Boot-time DHCP on eth0 (BR2_SYSTEM_DHCP, Buildroot's own mechanism,
+        // not anything this project wrote) runs in the background precisely
+        // so it never blocks boot - confirmed directly that the shell prompt
+        // can become interactive before that background udhcpc has actually
+        // finished, leaving eth0 DOWN with no address yet. Pinging before an
+        // address exists is not a riscv-emu network bug, it is this test
+        // racing its own guest's background init - so wait for the address
+        // the guest's own DHCP client assigns, rather than assuming it is
+        // already there or (worse) running udhcpc from the test itself,
+        // which would stop this from ever actually exercising BR2_SYSTEM_DHCP.
+        async Task<bool> WaitForEth0Ipv4Async(StringBuilder console, string vmId, RiscvEmuProcessManager mgr, int timeoutMs)
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (DateTime.UtcNow < deadline)
+            {
+                var before = console.Length;
+                SendLine(mgr, vmId, "ip -4 addr show eth0");
+                var reply = await WaitForNewText(console, before, "ip -4 addr show eth0", 1500);
+                if (reply.Contains("inet ")) return true;
+                await Task.Delay(500);
+            }
+            return false;
         }
 
         Console.WriteLine("\n--- Scenario 1: does it actually reach a shell, and does `uname -a` work? ---");
@@ -243,7 +290,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             {
                 var before = console.Length;
                 SendLine(mgr, vmId, "uname -a");
-                var reply = await WaitForNewText(console, before, 4000);
+                var reply = await WaitForNewText(console, before, "uname -a", 4000);
                 Console.WriteLine($"uname -a reply contains 'riscv64': {reply.Contains("riscv64")} (raw: {reply.Trim()})");
             }
             mgr.ForceStop(vm1);
@@ -296,18 +343,35 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             {
                 var before = console.Length;
                 SendLine(mgr, vmId, "ls /dev/vda");
-                var lsReply = await WaitForNewText(console, before, 4000);
+                var lsReply = await WaitForNewText(console, before, "ls /dev/vda", 4000);
                 Console.WriteLine($"ls /dev/vda reply: {lsReply.Trim()}");
 
-                before = console.Length;
-                SendLine(mgr, vmId, "ping -c 1 10.0.2.2");
-                // 8s, not 5s: a realistic ceiling for a DHCP lease + NAT round
-                // trip under host load (manually confirmed well under 1s on an
-                // idle host), not just enough for the command's own echo to
-                // show up - see WaitForText's own remarks on why that distinction
-                // is what makes this check reliable across repeated runs.
-                var pingReply = await WaitForText(console, before, 8000, t => t.Contains("1 packets transmitted"));
-                Console.WriteLine($"ping -c 1 10.0.2.2 reply contains '1 packets transmitted': {pingReply.Contains("1 packets transmitted")} (raw: {pingReply.Trim()})");
+                // Wait for the guest's own BR2_SYSTEM_DHCP to actually finish
+                // (not run udhcpc ourselves - that would prove nothing about
+                // boot-time DHCP) before pinging at all; ping run with no
+                // address yet is this test's own race, not a network bug.
+                var gotIpv4 = await WaitForEth0Ipv4Async(console, vmId, mgr, 20000);
+                Console.WriteLine($"eth0 has an IPv4 address within 20s of reaching the shell (BR2_SYSTEM_DHCP finished on its own): {gotIpv4} (expected: True)");
+
+                if (!gotIpv4)
+                {
+                    Console.WriteLine("FAIL diagnostics (eth0 never got an address):");
+                    before = console.Length; SendLine(mgr, vmId, "ip addr");
+                    Console.WriteLine("  ip addr:\n" + (await WaitForNewText(console, before, "ip addr", 2000)).Trim());
+                    before = console.Length; SendLine(mgr, vmId, "ip route");
+                    Console.WriteLine("  ip route:\n" + (await WaitForNewText(console, before, "ip route", 2000)).Trim());
+                    before = console.Length; SendLine(mgr, vmId, "ps | grep udhcpc");
+                    Console.WriteLine("  ps | grep udhcpc:\n" + (await WaitForNewText(console, before, "ps | grep udhcpc", 2000)).Trim());
+                    before = console.Length; SendLine(mgr, vmId, "dmesg | grep -i virtio");
+                    Console.WriteLine("  dmesg | grep -i virtio:\n" + (await WaitForNewText(console, before, "dmesg | grep -i virtio", 2000)).Trim());
+                }
+                else
+                {
+                    before = console.Length;
+                    SendLine(mgr, vmId, "ping -c 1 10.0.2.2");
+                    var pingReply = await WaitForText(console, before, "ping -c 1 10.0.2.2", 8000, t => t.Contains("1 packets transmitted"));
+                    Console.WriteLine($"ping -c 1 10.0.2.2 reply contains '1 packets transmitted': {pingReply.Contains("1 packets transmitted")} (raw: {pingReply.Trim()})");
+                }
             }
             mgr.ForceStop(vm3);
             await Task.Delay(300);
@@ -1227,8 +1291,23 @@ Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md r
     Console.WriteLine($"  Validate(0) rejects a non-positive value: {memoryField.Validate?.Invoke(0) != null}");
     Console.WriteLine($"  Validate(512) accepts a positive value: {memoryField.Validate?.Invoke(512) == null}");
 
+    // Workload.KernelPath stopped being unconditionally Required in
+    // commit 0a5688a (roadmap item 3, bare-metal ELF support) - a
+    // BareMetalElf Workload needs ElfPath instead, so this is now
+    // RequiredWhen Kind == LinuxKernel, same as ElfPath's own
+    // RequiredWhen = IsBareMetalElf below. Checking the plain .Required
+    // flag (as this used to) is checking the wrong thing - intentional,
+    // not a regression - so the real rule actually worth asserting is
+    // that Start() refuses cleanly with neither path set, rather than
+    // launching riscv-emu with a literal empty `--kernel ""` argument
+    // (see RiscvEmuBoot.Build's own guard, added alongside this test).
     var kernelField = riscvSchema.First(f => f.Key == "Workload.KernelPath");
-    Console.WriteLine($"riscv-emu schema has a required Workload.KernelPath field: {kernelField.Required}");
+    Console.WriteLine($"riscv-emu schema's Workload.KernelPath is NOT unconditionally required (RequiredWhen = IsLinuxKernel instead): {!kernelField.Required} (expected: True)");
+    {
+        var neitherVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-neither-kernel-nor-elf", Workload = new Workload { Kind = WorkloadKind.LinuxKernel } };
+        var neitherResult = new RiscvEmuProcessManager().Start(neitherVm, riscvEmuDir);
+        Console.WriteLine($"Start() with neither Kernel Image nor Bare-metal ELF set fails cleanly, rather than launching with an empty path: {neitherResult.Contains("Needs either a Bare-metal ELF or a Kernel Image")} (actual: {neitherResult})");
+    }
 
     var qemuSchema = schemaService.GetConfigSchema("Qemu");
     Console.WriteLine($"QEMU schema also has a Workload.KernelPath field (v0.4.1 - -kernel is optional there, not required): {qemuSchema.Any(f => f.Key == "Workload.KernelPath" && !qemuSchema.First(f2 => f2.Key == "Workload.KernelPath").Required)}");
@@ -1418,7 +1497,23 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             // remarks on what gets forwarded) - QEMU's console-mode
             // buffer has no such preamble, so the real guest output is
             // riscv-emu's own buffer's tail, not the whole thing.
-            Console.WriteLine($"UART output matches between riscv-emu and QEMU (riscv-emu's own buffer ends with QEMU's pure UART output): {riscvOutput.EndsWith(qemuOutput)} (expected: True)");
+            //
+            // EndsWith("") is always true in C# - confirmed directly to
+            // have silently passed this exact check once, when QEMU's own
+            // QMP control channel did not come up in time (an unrelated
+            // timing issue) and qemuOutput was simply empty: riscvOutput
+            // trivially "ends with" an empty string, so the comparison
+            // below reported a match with nothing real having been
+            // compared at all. Both sides must actually contain the
+            // program's own banner (hello.c's first puts_ call) before
+            // the real comparison is even attempted.
+            const string expectedBanner = "hello from bare-metal RISC-V";
+            var riscvLooksReal = riscvOutput.Contains(expectedBanner);
+            var qemuLooksReal = qemuOutput.Contains(expectedBanner);
+            Console.WriteLine($"riscv-emu UART output actually contains the program's own banner ('{expectedBanner}'): {riscvLooksReal} (expected: True)");
+            Console.WriteLine($"QEMU UART output actually contains the program's own banner ('{expectedBanner}'): {qemuLooksReal} (expected: True)");
+            var uartMatches = riscvLooksReal && qemuLooksReal && riscvOutput.EndsWith(qemuOutput);
+            Console.WriteLine($"UART output matches between riscv-emu and QEMU (riscv-emu's own buffer ends with QEMU's pure UART output, both actually non-empty and real): {uartMatches} (expected: True)");
         }
         else
         {
