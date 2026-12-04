@@ -148,6 +148,13 @@ public class QmpClient : IAsyncDisposable
     /// perspective (clean process exit), but not from the guest's.</summary>
     public Task QuitAsync() => ExecuteAsync("quit");
 
+    /// <summary>Resumes a VM started with "-S" (paused at reset) - see
+    /// VmProcessManager.StartAsync's own remarks for why every QEMU VM now
+    /// starts paused: QMP must actually be connected before any guest code
+    /// runs, closing a real race where a very short-lived guest could exit
+    /// before this app's own QMP retry loop ever connected at all.</summary>
+    public Task ContAsync() => ExecuteAsync("cont");
+
     public async ValueTask DisposeAsync()
     {
         _writer?.Dispose();

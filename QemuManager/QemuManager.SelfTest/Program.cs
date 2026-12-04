@@ -1519,6 +1519,34 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
         {
             Console.WriteLine($"QEMU not found in '{qemuDir}' - skipping the QEMU leg of this comparison.");
         }
+
+        // The specific regression this guards: QEMU's QMP channel racing
+        // against this trivial guest's own near-instant completion (it used
+        // to exit in ~360ms, before QMP could ever connect). StartAsync now
+        // starts QEMU paused ("-S") and only resumes ("cont") once QMP is
+        // confirmed connected, so the guest provably cannot finish before
+        // this app has a live control channel - run several times in a row
+        // since a timing race, if it still existed, would not reproduce
+        // on every single run.
+        if (QemuLocator.LooksLikeQemuDir(qemuDir))
+        {
+            const int repeatRuns = 5;
+            var uartBannerHits = 0;
+            for (var i = 1; i <= repeatRuns; i++)
+            {
+                var qemuVmRepeat = new EnvironmentConfig
+                {
+                    EngineId = "Qemu",
+                    Name = $"selftest-baremetal-qemu-repeat-{i}",
+                    Platform = new Platform { Architecture = "riscv64", MachineType = "virt", MemoryMB = 128, CpuCores = 1 },
+                    Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
+                    Debug = new DebugConfiguration { Display = "console" },
+                };
+                var output = await RunToCompletion(qemuVmRepeat, $"QEMU run {i}/{repeatRuns}");
+                if (output.Contains("hello from bare-metal RISC-V")) uartBannerHits++;
+            }
+            Console.WriteLine($"QEMU bare-metal ELF produced full UART output in {uartBannerHits}/{repeatRuns} consecutive runs (expected: {repeatRuns}/{repeatRuns})");
+        }
     }
 }
 
