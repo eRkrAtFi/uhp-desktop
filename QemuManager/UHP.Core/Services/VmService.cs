@@ -357,6 +357,8 @@ public class VmService : IVmService, IDisposable
 
     public void DisconnectConsole(EnvironmentConfig vm) => _qemu.DisconnectConsole(vm.Id);
 
+    public Task<bool> QuitViaQmpAsync(EnvironmentConfig vm) => _qemu.QuitViaQmpAsync(vm.Id);
+
     public EnvironmentConfig CreateDraft(string kind) => _engines.Get(kind).CreateDraft();
 
     public IReadOnlyList<ConfigField> GetConfigSchema(string engineId) => _engines.Get(engineId).GetConfigSchema();

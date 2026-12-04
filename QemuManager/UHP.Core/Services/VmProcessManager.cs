@@ -1010,6 +1010,32 @@ public class VmProcessManager : IEngine
     /// the old process's own handles go away, which nothing else would
     /// ever do inside one continuously-running SelfTest process. A no-op
     /// for a VM that is not running, or not in console mode.</summary>
+    /// <summary>Quits the real qemu-system-*.exe process cleanly via its
+    /// own QMP "quit" command, instead of SIGKILL (ForceStop) - lets the
+    /// process (and whatever pflash/disk writes it still had buffered)
+    /// exit through its own normal path rather than being killed
+    /// outright. Used by QemuManager.SelfTest to compare NVRAM
+    /// persistence across an abrupt kill vs. a clean exit specifically -
+    /// not wired to any UI action today: ForceStop (SIGKILL) remains
+    /// this app's own only real "stop it now" path for an Environment
+    /// with no graceful OS-level shutdown of its own to ask for instead
+    /// (see Workload.SupportsGracefulShutdown).</summary>
+    public async Task<bool> QuitViaQmpAsync(string vmId)
+    {
+        if (!_running.TryGetValue(vmId, out var running)) return false;
+        try
+        {
+            await using var qmp = new QmpClient();
+            await qmp.ConnectAsync(running.QmpPort);
+            await qmp.QuitAsync();
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     public void DisconnectConsole(string vmId)
     {
         if (!_running.TryGetValue(vmId, out var running)) return;

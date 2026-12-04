@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using QemuManager.Models;
 using QemuManager.Services;
@@ -1987,6 +1988,112 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
 
         VmProcessManager.DeleteUefiState(uefiVm.Id);
         VmProcessManager.DeleteUefiState(shellVm.Id);
+
+        // NVRAM actually persists a guest-written non-volatile variable,
+        // under both a clean QMP quit and ForceStop, until Reset UEFI
+        // variables (user-reported: Boot Maintenance Manager's own
+        // "Auto Boot Time-out" did not survive a restart). Root-caused
+        // separately, by hand, with the real Boot Maintenance Manager
+        // flow and the Shell's own "setvar Timeout" standing in for it -
+        // that specific symptom was never about storage at all: OVMF's
+        // own platform boot logic resets "Timeout" on every boot that
+        // never finds a bootable option, independent of how the
+        // previous session stopped (confirmed directly: it reverts even
+        // after a clean QMP "quit", not only after ForceStop - ruling
+        // out "an abrupt kill lost the write" as the explanation). This
+        // test instead proves the thing that actually matters here: an
+        // ARBITRARY non-volatile variable - nothing OVMF's own platform
+        // code has any reason to special-case - really does persist,
+        // under either stop method, until the user explicitly resets it.
+        string CleanAnsi(string s) => Regex.Replace(s, "\u001b\\[[0-9;]*[A-Za-z]", "");
+
+        async Task<string> RunShellCommand(IVmService svc, string vmId, string command, int waitMs = 2000)
+        {
+            var before = svc.GetConsoleBuffer(vmId).Length;
+            svc.SendInput(vmId, Encoding.ASCII.GetBytes(command));
+            await Task.Delay(300);
+            svc.SendInput(vmId, new byte[] { 0x0D });
+            await Task.Delay(waitMs);
+            return CleanAnsi(svc.GetConsoleBuffer(vmId).Substring(before));
+        }
+
+        async Task WaitForNvramShellPrompt(IVmService svc, string vmId)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline && !svc.GetConsoleBuffer(vmId).Contains("Shell>"))
+                await Task.Delay(100);
+            await Task.Delay(1500); // settle, confirmed necessary earlier in this investigation
+        }
+
+        const string NvramTestGuid = "12345678-1234-1234-1234-123456789abc";
+
+        async Task<bool> RunNvramPersistenceCheck(string label, Func<IVmService, EnvironmentConfig, Task> stopAction)
+        {
+            var varsCopy = Path.Combine(ovmfDir, $"nvram-persist-{label}-vars.fd");
+            File.Copy(uefiVarsTemplatePath, varsCopy, true);
+
+            IVmService persistSvc1 = new VmService();
+            var nvramVm = new EnvironmentConfig
+            {
+                EngineId = "Qemu",
+                Name = $"selftest-nvram-persist-{label}",
+                Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 512, CpuCores = 1, NetworkMode = "none" },
+                Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = uefiCodePath, UefiVarsTemplatePath = varsCopy },
+                Workload = new Workload { Kind = WorkloadKind.UefiApplication, EfiAppPath = "" },
+                Debug = new DebugConfiguration { Display = "console" },
+            };
+
+            Console.WriteLine($"{label}: {await persistSvc1.StartAsync(nvramVm, uefiSettings)}");
+            await WaitForNvramShellPrompt(persistSvc1, nvramVm.Id);
+            var setOut = await RunShellCommand(persistSvc1, nvramVm.Id, $"setvar SelfTestVar -guid {NvramTestGuid} -nv -bs =01");
+            var setOk = setOut.Contains("Shell>") && !setOut.Contains("Unable to set");
+            Console.WriteLine($"{label}: setvar succeeded: {setOk} (expected: True)");
+
+            await stopAction(persistSvc1, nvramVm);
+
+            IVmService persistSvc2 = new VmService();
+            Console.WriteLine($"{label} (after stop): {await persistSvc2.StartAsync(nvramVm, uefiSettings)}");
+            await WaitForNvramShellPrompt(persistSvc2, nvramVm.Id);
+            var dumpOut = await RunShellCommand(persistSvc2, nvramVm.Id, $"dmpstore -guid {NvramTestGuid} SelfTestVar");
+            var survived = dumpOut.Contains("SelfTestVar");
+            Console.WriteLine($"{label}: variable survives the restart: {survived} (expected: True)");
+
+            Console.WriteLine($"{label}: {persistSvc2.ResetUefiVariables(nvramVm)}");
+            IVmService persistSvc3 = new VmService();
+            Console.WriteLine($"{label} (after reset): {await persistSvc3.StartAsync(nvramVm, uefiSettings)}");
+            await WaitForNvramShellPrompt(persistSvc3, nvramVm.Id);
+            var dumpAfterReset = await RunShellCommand(persistSvc3, nvramVm.Id, $"dmpstore -guid {NvramTestGuid} SelfTestVar");
+            var goneAfterReset = !dumpAfterReset.Contains("SelfTestVar");
+            Console.WriteLine($"{label}: variable is gone after Reset UEFI variables: {goneAfterReset} (expected: True)");
+
+            persistSvc3.ForceStop(nvramVm);
+            await Task.Delay(500);
+            VmProcessManager.DeleteUefiState(nvramVm.Id);
+            return setOk && survived && goneAfterReset;
+        }
+
+        if (File.Exists(uefiCodePath) && File.Exists(uefiVarsTemplatePath))
+        {
+            var forceStopOk = await RunNvramPersistenceCheck("forcestop", async (svc, pvm) =>
+            {
+                Console.WriteLine(svc.ForceStop(pvm));
+                var deadline = DateTime.UtcNow.AddSeconds(8);
+                while (DateTime.UtcNow < deadline && svc.GetState(pvm) != VmState.Stopped) await Task.Delay(100);
+            });
+            Console.WriteLine($"NVRAM persistence, full round trip via ForceStop (setvar -> stop -> restart -> survives -> Reset -> gone): {forceStopOk} (expected: True)");
+
+            var cleanQuitOk = await RunNvramPersistenceCheck("cleanquit", async (svc, pvm) =>
+            {
+                Console.WriteLine($"QuitViaQmpAsync: {await svc.QuitViaQmpAsync(pvm)}");
+                var deadline = DateTime.UtcNow.AddSeconds(8);
+                while (DateTime.UtcNow < deadline && svc.GetState(pvm) != VmState.Stopped) await Task.Delay(100);
+            });
+            Console.WriteLine($"NVRAM persistence, full round trip via a clean QMP quit (setvar -> stop -> restart -> survives -> Reset -> gone): {cleanQuitOk} (expected: True)");
+        }
+        else
+        {
+            Console.WriteLine($"{ovmfDir} not fetched - skipping the NVRAM persistence round trip.");
+        }
     }
 }
 

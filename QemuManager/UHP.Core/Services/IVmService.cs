@@ -133,6 +133,13 @@ public interface IVmService : IConsoleSource, IDisposable
     /// nothing else ever would.</summary>
     void DisconnectConsole(EnvironmentConfig vm);
 
+    /// <summary>Quits the real qemu-system-*.exe process cleanly via its
+    /// own QMP "quit" command, instead of SIGKILL (ForceStop) - see
+    /// VmProcessManager.QuitViaQmpAsync's own remarks. Not wired to any
+    /// UI action today; used by QemuManager.SelfTest to compare NVRAM
+    /// persistence across an abrupt kill vs. a clean exit.</summary>
+    Task<bool> QuitViaQmpAsync(EnvironmentConfig vm);
+
     /// <summary>Re-adopts this VM's OS process if a previous run of this
     /// app (or this one, after a crash) left it running - see
     /// VmProcessManager/RiscvEmuProcessManager.TryReattach for how each
