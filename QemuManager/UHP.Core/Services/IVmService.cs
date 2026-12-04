@@ -38,6 +38,13 @@ public interface IVmService : IConsoleSource, IDisposable
     void Save(EnvironmentConfig vm);
     void Delete(EnvironmentConfig vm);
 
+    /// <summary>True if this Environment was saved by a build newer than
+    /// this one - see EnvironmentMigration.IsFromNewerSchema's own
+    /// remarks. Callers should check this before offering to edit/Save,
+    /// not only rely on Save's own refusal, so the UI can show a clear
+    /// message up front instead of an exception.</summary>
+    bool IsReadOnlyNewerSchema(EnvironmentConfig vm);
+
     /// <summary>A new EnvironmentConfig of the given Kind, with that engine's own
     /// sensible defaults already applied (e.g. riscv-emu's 512 MB default,
     /// which is sized for it, not inherited from EnvironmentConfig's own class

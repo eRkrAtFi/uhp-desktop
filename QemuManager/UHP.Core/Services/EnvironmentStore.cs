@@ -78,13 +78,23 @@ public class EnvironmentStore
         // still behind on.
         var migrated = schemaVersion == 0
             ? EnvironmentMigration.MigrateFromJson(json)
-            : EnvironmentMigration.MigrateV1ToV2(JsonSerializer.Deserialize<EnvironmentConfig>(json)!);
+            : EnvironmentMigration.MigrateV2ToV3(EnvironmentMigration.MigrateV1ToV2(JsonSerializer.Deserialize<EnvironmentConfig>(json)!));
         AtomicFile.WriteAllTextAtomic(file, JsonSerializer.Serialize(migrated, JsonOptions));
         return migrated;
     }
 
     public void Save(EnvironmentConfig env)
     {
+        // Refuses outright rather than silently writing back a config
+        // this build does not fully understand - see
+        // EnvironmentMigration.IsFromNewerSchema's own remarks. Callers
+        // (the UI's Edit flow in particular) should check that predicate
+        // themselves first, so this shows up as a clear message instead
+        // of an exception surfacing from deep inside Save - this check
+        // only exists as the actual backstop no caller gets to skip.
+        if (EnvironmentMigration.IsFromNewerSchema(env))
+            throw new InvalidOperationException($"'{env.Name}' was saved by a newer version of this app (schema {env.SchemaVersion}, this build understands up to {EnvironmentMigration.CurrentSchemaVersion}) - saving it here would silently drop fields this build does not recognize. Read-only until this app is upgraded.");
+
         AppPaths.EnsureDirectories();
         var path = PathFor(env.Id);
         var json = JsonSerializer.Serialize(env, JsonOptions);

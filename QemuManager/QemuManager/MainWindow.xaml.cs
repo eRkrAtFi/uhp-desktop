@@ -462,6 +462,11 @@ public partial class MainWindow : Window
             _vmService.RecordTask("Edit Environment", item.Config.Name, false, "Stop the Environment before editing its configuration.");
             return;
         }
+        if (_vmService.IsReadOnlyNewerSchema(item.Config))
+        {
+            _vmService.RecordTask("Edit Environment", item.Config.Name, false, $"'{item.Config.Name}' was saved by a newer version of this app and is read-only here until this app is upgraded.");
+            return;
+        }
 
         bool? result = new EnvironmentEditWindow(item.Config, _settings, _vmService) { Owner = this }.ShowDialog();
 

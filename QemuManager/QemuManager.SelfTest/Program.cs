@@ -1406,6 +1406,38 @@ Console.WriteLine("\n--- EnvironmentMigration.MigrateV1ToV2: QEMU's -kernel/-ini
     }
 }
 
+Console.WriteLine("\n--- EnvironmentMigration.MigrateV2ToV3 / IsFromNewerSchema: a build must never silently drop fields from a file saved by a newer one ---");
+{
+    var v2Env = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-migrate-v2-to-v3", SchemaVersion = 2 };
+    var v3Env = EnvironmentMigration.MigrateV2ToV3(v2Env);
+    Check(v3Env.SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, "MigrateV2ToV3 bumps SchemaVersion to current", $" (actual: {v3Env.SchemaVersion})");
+    Check(ReferenceEquals(EnvironmentMigration.MigrateV2ToV3(v3Env), v3Env) && EnvironmentMigration.MigrateV2ToV3(v3Env).SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, "MigrateV2ToV3 on an already-current Environment is a no-op");
+
+    Check(EnvironmentMigration.IsFromNewerSchema(v3Env), false, "IsFromNewerSchema is False for a config at exactly the current schema");
+    var newerEnv = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-newer-schema", SchemaVersion = EnvironmentMigration.CurrentSchemaVersion + 1 };
+    Check(EnvironmentMigration.IsFromNewerSchema(newerEnv), true, "IsFromNewerSchema is True for a config one version ahead of what this build understands");
+
+    // The actual protective behavior: EnvironmentStore.Save must refuse
+    // outright rather than silently write back a config missing fields
+    // this build does not recognize - see EnvironmentStore.Save's own
+    // remarks for why a thrown exception, not a return value, is the
+    // backstop here.
+    var store2 = new EnvironmentStore();
+    var threw = false;
+    try { store2.Save(newerEnv); }
+    catch (InvalidOperationException) { threw = true; }
+    Check(threw, true, "EnvironmentStore.Save throws for a newer-than-understood-schema config instead of writing it back");
+    Check(!File.Exists(Path.Combine(AppPaths.VmsDir, newerEnv.Id + ".json")), true, "...and no file was actually written to disk");
+
+    // The facade's own exposed predicate - what the UI's Edit flow
+    // checks before even opening the editor (see MainWindow's own
+    // EditButton_Click), so the refusal shows up as a clear
+    // RecordTask message rather than this exception.
+    IVmService newerSchemaSvc = new VmService();
+    Check(newerSchemaSvc.IsReadOnlyNewerSchema(newerEnv), true, "VmService.IsReadOnlyNewerSchema flags a newer-than-understood-schema config");
+    Check(newerSchemaSvc.IsReadOnlyNewerSchema(v3Env), false, "VmService.IsReadOnlyNewerSchema is False for an ordinary, current-schema config");
+}
+
 Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md roadmap item 2's own schema-driven editor needs each field's Validate/Required to actually work) ---");
 {
     IVmService schemaService = new VmService();

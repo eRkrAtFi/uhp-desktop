@@ -346,6 +346,8 @@ public class VmService : IVmService, IDisposable
         lock (_configsLock) { if (!_configs.Any(c => c.Id == vm.Id)) _configs.Add(vm); }
     }
 
+    public bool IsReadOnlyNewerSchema(EnvironmentConfig vm) => EnvironmentMigration.IsFromNewerSchema(vm);
+
     public void Delete(EnvironmentConfig vm)
     {
         _store.Delete(vm);
