@@ -38,6 +38,12 @@ public class EnvironmentStore
             {
                 // Skip a file that does not parse rather than failing the
                 // whole list; one bad config should not hide the others.
+                // Quarantined first - nothing here re-saves this specific
+                // file on its own, but a future "clean up orphaned
+                // configs" pass or a hand edit easily could, and this one
+                // Environment's only copy should not depend on that never
+                // happening.
+                AtomicFile.QuarantineCorruptFile(file);
             }
         }
         return result.OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToList();
@@ -72,24 +78,35 @@ public class EnvironmentStore
         // still behind on.
         var migrated = schemaVersion == 0
             ? EnvironmentMigration.MigrateFromJson(json)
-            : EnvironmentMigration.MigrateV1ToV2(JsonSerializer.Deserialize<EnvironmentConfig>(json)!);
-        File.WriteAllText(file, JsonSerializer.Serialize(migrated, JsonOptions));
+            : EnvironmentMigration.MigrateV2ToV3(EnvironmentMigration.MigrateV1ToV2(JsonSerializer.Deserialize<EnvironmentConfig>(json)!));
+        AtomicFile.WriteAllTextAtomic(file, JsonSerializer.Serialize(migrated, JsonOptions));
         return migrated;
     }
 
     public void Save(EnvironmentConfig env)
     {
+        // Refuses outright rather than silently writing back a config
+        // this build does not fully understand - see
+        // EnvironmentMigration.IsFromNewerSchema's own remarks. Callers
+        // (the UI's Edit flow in particular) should check that predicate
+        // themselves first, so this shows up as a clear message instead
+        // of an exception surfacing from deep inside Save - this check
+        // only exists as the actual backstop no caller gets to skip.
+        if (EnvironmentMigration.IsFromNewerSchema(env))
+            throw new InvalidOperationException($"'{env.Name}' was saved by a newer version of this app (schema {env.SchemaVersion}, this build understands up to {EnvironmentMigration.CurrentSchemaVersion}) - saving it here would silently drop fields this build does not recognize. Read-only until this app is upgraded.");
+
         AppPaths.EnsureDirectories();
         var path = PathFor(env.Id);
         var json = JsonSerializer.Serialize(env, JsonOptions);
-        File.WriteAllText(path, json);
+        AtomicFile.WriteAllTextAtomic(path, json);
     }
 
-    public void Delete(EnvironmentConfig env)
-    {
-        var path = PathFor(env.Id);
-        if (File.Exists(path)) File.Delete(path);
-    }
+    /// <summary>Recycles this Environment's own config file - see
+    /// CLAUDE.md's own "Real user data" section and RecycleBin's own
+    /// remarks for why: deleting an Environment is exactly the kind of
+    /// action that should stay recoverable through the Recycle Bin, the
+    /// same as a disk image or NVRAM state.</summary>
+    public void Delete(EnvironmentConfig env) => RecycleBin.Delete(PathFor(env.Id));
 
     private static string PathFor(string id) => Path.Combine(AppPaths.VmsDir, id + ".json");
 }

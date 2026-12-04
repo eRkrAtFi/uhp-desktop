@@ -63,6 +63,18 @@ public class VmListItem : INotifyPropertyChanged
     /// card has nowhere else sensible to ask.</summary>
     public string ConfigFilePath => Path.Combine(AppPaths.VmsDir, Config.Id + ".json");
 
+    /// <summary>"Firmware / UEFI" template, roadmap item 4 - whether the
+    /// General card's own UEFI profile/NVRAM file rows (and the Reset
+    /// UEFI variables button) should be visible at all. Firmware.UefiProfile
+    /// is set once by that template and never changed elsewhere, so this
+    /// never needs to react to anything beyond RefreshFromConfig.</summary>
+    public bool HasUefiProfile => !string.IsNullOrWhiteSpace(Config.Firmware.UefiProfile);
+
+    /// <summary>Where this Environment's own UEFI NVRAM file lives (or
+    /// will, once it first starts) - see AppPaths.NvramDir's own remarks.
+    /// Computed, not read from disk: shown even before the file exists.</summary>
+    public string NvramFilePath => Path.Combine(AppPaths.NvramDir, Config.Id + ".fd");
+
     private VmState _state = VmState.Stopped;
     /// <summary>Set from IVmService.GetState - the engine-agnostic enum,
     /// not a display string. StatusText/StatusBrush below derive their
@@ -260,6 +272,7 @@ public class VmListItem : INotifyPropertyChanged
         Raise(nameof(MemoryMB));
         Raise(nameof(CpuCores));
         Raise(nameof(Accelerator));
+        Raise(nameof(HasUefiProfile));
     }
 
     public void ClearResourceUsage()

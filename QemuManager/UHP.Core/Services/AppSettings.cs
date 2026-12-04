@@ -84,7 +84,11 @@ public class AppSettings
         catch (Exception)
         {
             // Fall through to defaults; a corrupt settings file should not
-            // prevent the app from starting.
+            // prevent the app from starting. Quarantined first - Save()
+            // runs the moment the user changes anything in Settings, which
+            // would otherwise permanently overwrite the only copy of
+            // whatever this actually was with fresh defaults.
+            AtomicFile.QuarantineCorruptFile(AppPaths.SettingsFile);
         }
         return new AppSettings();
     }
@@ -93,6 +97,6 @@ public class AppSettings
     {
         AppPaths.EnsureDirectories();
         var json = JsonSerializer.Serialize(this, JsonOptions);
-        File.WriteAllText(AppPaths.SettingsFile, json);
+        AtomicFile.WriteAllTextAtomic(AppPaths.SettingsFile, json);
     }
 }

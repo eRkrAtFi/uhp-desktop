@@ -1,4 +1,4 @@
-# Next step: roadmap item 4 (UEFI development on x86_64)
+# Next step: roadmap item 5 (a third engine)
 
 Roadmap item 3 (RISC-V bare-metal environment with a GDB stub) is done:
 `examples/baremetal-hello` (a tiny freestanding C program), `--elf` in
@@ -9,10 +9,31 @@ headers, starts at e_entry in M-mode), a GDB Remote Serial Protocol stub
 template in UHP wiring `Workload.ElfPath`/`Debug.GdbEnabled` through
 `IEngine`/the schema for both engines, no `EngineId` branching.
 
-Next, per vision/VISION.md's own roadmap: item 4, **UEFI development on
-x86_64** (QEMU, Q35, OVMF, NVRAM variables, GDB) - validates the firmware
-and NVRAM parts of the Environment/Platform/Workload model the same way
-item 3 validated the bare-metal/debugging parts.
+Roadmap item 4 (UEFI development on x86_64) is done (PR #11):
+`examples/uefi-hello` (a minimal UEFI application, no EDK2/gnu-efi -
+built with this project's own clang+lld-link targeting
+`x86_64-unknown-windows`, the one target where the UEFI x64 calling
+convention and CHAR16's 16-bit `wchar_t` both come for free), QEMU's
+own `-M q35` + two `-drive if=pflash` for OVMF code/NVRAM, a virtual
+FAT boot disk for the "UEFI application" workload (falling back to a
+real UEFI Shell, not OVMF's own "no bootable option" screen, when none
+is configured - confirmed directly against real QEMU+OVMF), and a
+"Firmware / UEFI" template in UHP. Confirmed end-to-end against a real,
+sha256-pinned OVMF build (`QemuManager/fetch-ovmf.ps1`,
+[rust-osdev/ovmf-prebuilt](https://github.com/rust-osdev/ovmf-prebuilt)) -
+QEMU's own Windows builds do not bundle one (confirmed directly: choco's
+`qemu` package's `share\` folder has no `OVMF_CODE.fd`/`OVMF_VARS.fd` at
+all, only per-NIC option ROMs with "efi" in the name). **Secure Boot
+itself is untested** - "OVMF-SecureBoot" is only a profile label and a
+default-filename hint (`*.secboot.fd`) today; nothing here enrolls or
+verifies any keys, and no SelfTest coverage exists for it specifically -
+worth a real pass once there is an actual Secure-Boot-capable OVMF build
+and a signed test binary to boot with it.
+
+Next, per vision/VISION.md's own roadmap: item 5, **a third engine** -
+validates `IEngine`/the config schema generalize to something genuinely
+different from QEMU/riscv-emu, not just two engines that happen to both
+already fit the same shape.
 
 ## Known open items from QemuManager/ARCHITECTURE_AUDIT.md
 
@@ -51,6 +72,20 @@ time and surfaces as a labeled KNOWN-FAIL rather than a silent skip. The actual
 fix (add the missing `mount` lines to `/etc/inittab`) needs a new guest image
 release and is tracked for a future `fix/guest-network` branch targeting
 `guest-images-v2`, not done here.
+
+## Known issue: OVMF's own setup/front-page menu renders at a fixed 80x25, terminal has artifacts beyond that
+
+Noticed during PR #11's own manual testing: OVMF's Boot Manager Front
+Page (reached once `examples/uefi-hello`'s `hello.efi` returns and BDS
+finds no further boot option - expected OVMF behavior, not a bug) draws
+at a fixed 80x25 text-mode size. `TerminalControl`'s xterm.js instance
+auto-fits (`FitAddon`) to whatever pixel area the WebView2 control
+actually has, which is usually larger than exactly 80x25 cells once
+the console window is maximized/resized - the extra cells OVMF itself
+never draws into show up as uninitialized gray blocks in the bottom-
+right. Relevant once a fixed 80x25 terminal size for UEFI Environments
+specifically is implemented (planned) - that would also fix this
+artifact as a side effect, not just a cosmetic one.
 
 ## Known issue: `make gdb-test` skips on CI (lldb crashes there)
 

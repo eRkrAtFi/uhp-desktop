@@ -441,6 +441,7 @@ public partial class MainWindow : Window
             vm.Debug.GdbEnabled = true;
             vm.Debug.EnterSends = "LF";
         }
+        if (kindDialog.IsUefi) VmProcessManager.ApplyUefiTemplateDefaults(vm, _settings);
         bool? result = new EnvironmentEditWindow(vm, _settings, _vmService) { Owner = this }.ShowDialog();
 
         if (result == true)
@@ -459,6 +460,11 @@ public partial class MainWindow : Window
         if (_vmService.IsRunning(item.Config))
         {
             _vmService.RecordTask("Edit Environment", item.Config.Name, false, "Stop the Environment before editing its configuration.");
+            return;
+        }
+        if (_vmService.IsReadOnlyNewerSchema(item.Config))
+        {
+            _vmService.RecordTask("Edit Environment", item.Config.Name, false, $"'{item.Config.Name}' was saved by a newer version of this app and is read-only here until this app is upgraded.");
             return;
         }
 
@@ -490,6 +496,33 @@ public partial class MainWindow : Window
         _items.Remove(item);
         RefreshSummary();
         _vmService.RecordTask("Delete Environment", item.Config.Name, true, $"Deleted Environment '{item.Config.Name}'.");
+    }
+
+    /// <summary>"Reset UEFI variables" (General card, roadmap item 4) -
+    /// only offered while stopped (VmService.ResetUefiVariables refuses
+    /// otherwise too - this is the UI's own earlier, friendlier check,
+    /// not the only one) and only after an explicit confirmation: this
+    /// deletes the Environment's own NVRAM file outright, and whatever
+    /// boot order/Secure Boot keys/other state OVMF itself had written
+    /// into it is gone the moment the next Start copies a fresh one from
+    /// the vars template again.</summary>
+    private void ResetUefiVariablesButton_Click(object sender, RoutedEventArgs e)
+    {
+        var item = SelectedItem;
+        if (item == null) return;
+        if (_vmService.IsRunning(item.Config))
+        {
+            _vmService.RecordTask("Reset UEFI variables", item.Config.Name, false, "Stop the Environment before resetting its UEFI variables.");
+            return;
+        }
+
+        var result = MessageBox.Show(this,
+            $"Reset UEFI variables for '{item.Config.Name}'? This discards whatever OVMF itself has stored (boot order, Secure Boot keys, ...) - the next start copies a fresh copy from the vars template again.",
+            "Reset UEFI variables", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (result != MessageBoxResult.Yes) return;
+
+        var message = _vmService.ResetUefiVariables(item.Config);
+        _vmService.RecordTask("Reset UEFI variables", item.Config.Name, true, message);
     }
 
     private async void StartButton_Click(object sender, RoutedEventArgs e)
@@ -808,7 +841,30 @@ public partial class MainWindow : Window
         _settings.Save();
     }
 
-    private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e) => SaveColumnWidths();
+    /// <summary>Explicit cleanup, not just letting the process exit and
+    /// hoping finalizers catch up: confirmed directly that without
+    /// this, this app's own process took noticeably longer than the
+    /// ~1-2s it should to actually finish exiting after this window
+    /// closes (a plain app-restart test showed the "already running"
+    /// behavior on an immediate second launch, because the previous
+    /// process had not quite finished yet - see
+    /// SingleInstanceGuard.TryAcquireWaitingForExit's own remarks for
+    /// the other half of that fix). _vmService.Dispose stops its own
+    /// background VM-status polling (a System.Threading.Timer ticking
+    /// every 2s forever, otherwise, still doing real QMP/process work
+    /// against whatever VMs are running); ConsolePreviewTerminal.Dispose
+    /// releases its own WebView2 control's native resources, which WPF
+    /// does not cascade through its visual tree automatically the way
+    /// WinForms would. Any VM still running keeps running regardless -
+    /// both of these only ever touch this app's own in-process state,
+    /// never a VM's own separate OS process.</summary>
+    private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
+    {
+        SaveColumnWidths();
+        ConsolePreviewTerminal.Detach();
+        ConsolePreviewTerminal.Dispose();
+        _vmService.Dispose();
+    }
 
     private void RefreshRecentTasks() => RecentTasksList.ItemsSource = _vmService.GetRecentTasks();
 

@@ -23,19 +23,29 @@ scratch in C and verified at every step against real QEMU.
 
 ## Status
 
-**Works (as of PR #10):** creating/running/stopping both real QEMU
+**Works (as of PR #11):** creating/running/stopping both real QEMU
 Environments and riscv-emu Environments, including a bare-metal ELF
-workload with a GDB stub attachable via lldb/gdb (roadmap item 3 - see
-[Vision](#vision) below); a real terminal console (xterm.js - colors,
-cursor movement, Ctrl+C, copy/paste) with a graceful Shut Down that
-waits for the guest to exit on its own; live CPU/memory stats; a
-portable, no-installer release build; a second launch for the same
-data folder brings the running instance's window forward instead of
-starting a second copy; a hung QMP channel (QEMU wedged, or too slow)
-is reported in Recent Tasks and times out on a bounded 5s connect /
-10s per-command budget rather than ever hanging the app or leaving an
-Environment uncontrollable - Force Stop never goes through QMP at all.
-Every page in the sidebar is real, not a placeholder:
+workload with a GDB stub attachable via lldb/gdb (roadmap item 3) and
+a real UEFI (OVMF) Environment - a .efi application auto-boots from a
+virtual FAT disk, or an actual UEFI Shell with none configured, each
+Environment's own NVRAM persisting across restarts until explicitly
+reset (roadmap item 4 - see [Vision](#vision) below); a real terminal
+console (xterm.js - colors, cursor movement, Ctrl+C, copy/paste), now
+over a TCP socket QEMU itself keeps listening on rather than this
+app's own stdio pipe (the UEFI work above surfaced a real, Windows-
+specific bug in the old pipe: a bare CR/LF byte never reached the
+guest at all - harmless for a Linux guest's own tty, fatal for a UEFI
+Shell), with a graceful Shut Down that waits for the guest to exit on
+its own, and a QEMU Environment's console reconnecting after this app
+restarts, not just its QMP channel; live
+CPU/memory stats; a portable, no-installer release build; a second
+launch for the same data folder brings the running instance's window
+forward instead of starting a second copy; a hung QMP channel (QEMU
+wedged, or too slow) is reported in Recent Tasks and times out on a
+bounded 5s connect / 10s per-command budget rather than ever hanging
+the app or leaving an Environment uncontrollable - Force Stop never
+goes through QMP at all. Every page in the sidebar is real, not a
+placeholder:
 - **Engines** - each engine's own install path, `--version`, status
   (found/not found/error), supported architectures, and how many
   Environments use it; paths are changed here (Browse re-validates
@@ -61,8 +71,16 @@ Every page in the sidebar is real, not a placeholder:
   against real QEMU through lldb) is skipped in CI - the choco-
   installed lldb crashes on GitHub's own Windows runner; it runs and
   passes locally. See [`vision/NEXT.md`](vision/NEXT.md).
-- UEFI/firmware development on x86_64, VM snapshots, and a third
-  engine (roadmap items 4 and 5) have not been started.
+- VM snapshots and a third engine (roadmap item 5) have not been
+  started. UEFI/firmware development on x86_64 (roadmap item 4) is
+  done, but Secure Boot itself is untested - "OVMF-SecureBoot" is
+  offered as a profile label/default-filename hint only; nothing here
+  enrolls or verifies any keys. QEMU's own Windows builds do not
+  bundle an OVMF build at all - the Firmware / UEFI template's own
+  code/vars fields are usually filled in by hand (Browse), same as any
+  other optional path in this app; `QemuManager/fetch-ovmf.ps1` is
+  CI/SelfTest's own way of getting one to test against, not something
+  the app downloads on the user's behalf.
 - Windows only; a web UI and a CLI are later ideas in the roadmap, not
   yet started.
 

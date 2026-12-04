@@ -6,10 +6,11 @@ namespace QemuManager;
 /// Template picker for a new Environment - was NewVmKindWindow (just
 /// "QEMU" vs "riscv-emu"); renamed and relabeled per vision/VISION.md's
 /// own "New Environment" templates. "Operating System" (QEMU),
-/// "Kernel / Bootloader" (riscv-emu), and "Bare-metal / Embedded"
-/// (riscv-emu, with Workload.ElfPath/Debug.GdbEnabled pre-set - roadmap
-/// item 3) are offered; the vision's own full list has others
-/// ("Firmware", "Custom") this does not attempt at all.
+/// "Firmware / UEFI" (QEMU, with Firmware.UefiProfile/Platform pre-set -
+/// roadmap item 4), "Kernel / Bootloader" (riscv-emu), and "Bare-metal /
+/// Embedded" (riscv-emu, with Workload.ElfPath/Debug.GdbEnabled pre-set -
+/// roadmap item 3) are offered; the vision's own full list has one more
+/// ("Custom") this does not attempt at all.
 /// </summary>
 public partial class NewEnvironmentWindow : Window
 {
@@ -24,6 +25,13 @@ public partial class NewEnvironmentWindow : Window
     /// get.</summary>
     public bool IsBareMetal { get; private set; }
 
+    /// <summary>True only for the "Firmware / UEFI" template - MainWindow's
+    /// own NewButton_Click uses this to pre-set Platform.MachineType =
+    /// "q35" and Firmware.UefiProfile = "OVMF" (plus UefiCodePath/
+    /// UefiVarsTemplatePath, if OvmfLocator finds a build next to
+    /// settings.QemuDir) - roadmap item 4.</summary>
+    public bool IsUefi { get; private set; }
+
     public NewEnvironmentWindow()
     {
         InitializeComponent();
@@ -32,6 +40,13 @@ public partial class NewEnvironmentWindow : Window
     private void OperatingSystemButton_Click(object sender, RoutedEventArgs e)
     {
         SelectedEngineId = "Qemu";
+        DialogResult = true;
+    }
+
+    private void UefiButton_Click(object sender, RoutedEventArgs e)
+    {
+        SelectedEngineId = "Qemu";
+        IsUefi = true;
         DialogResult = true;
     }
 

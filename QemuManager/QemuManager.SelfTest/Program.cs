@@ -7,7 +7,9 @@
 // they compile.
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using QemuManager.Models;
 using QemuManager.Services;
@@ -451,7 +453,12 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             Console.WriteLine($"State after bad kernel path: {(mgr.IsRunning(vm4.Id) ? "Running (unexpected)" : "Stopped")}");
             lock (console)
                 Console.WriteLine(console.Length > 0
-                    ? $"Error surfaced to the console view: {console.ToString().Trim()}"
+                    // \n-escaped, same reasoning as Scenario 5 below -
+                    // this is guest/process stderr text, not a line of
+                    // this harness's own output, and must never be
+                    // mistaken for one just because it happens to
+                    // contain a bare word on its own line.
+                    ? $"Error surfaced to the console view: {console.ToString().Trim().Replace("\r\n", "\\n").Replace("\n", "\\n").Replace("\r", "\\n")}"
                     : "NOTHING reached the console view - this is the bug being checked for.");
         }
 
@@ -479,7 +486,20 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
                 var tail = console.ToString(before, console.Length - before);
                 Console.WriteLine($"Process exited after '{vm5.Workload.ShutdownCommand}': {exited}");
                 Console.WriteLine($"State: {(mgr.IsRunning(vmId) ? "Running (unexpected)" : "Stopped")}");
-                Console.WriteLine($"Console output after shutdown (last output must be present, e.g. 'Power down'): {tail.Trim()}");
+                // busybox's own shutdown script prints "FAIL"/"OK" as a
+                // bare word on its own line for a daemon that was never
+                // running (crond/klogd/syslogd - none of them are, on
+                // this minimal image) - the correct, expected text, not
+                // a bug, but printed raw it is indistinguishable from an
+                // actual failed assertion to anything scanning this
+                // file's own output for a standalone "FAIL" line
+                // (confirmed directly: finish.ps1's own FAIL count came
+                // out as 3 from exactly this, not from any real
+                // failure). Same \n-escaping already used for the
+                // bare-metal UART output comparisons above, for the same
+                // reason - this is guest console text, not a line of
+                // this harness's own output.
+                Console.WriteLine($"Console output after shutdown (last output must be present, e.g. 'Power down'): {tail.Trim().Replace("\r\n", "\\n").Replace("\n", "\\n").Replace("\r", "\\n")}");
             }
             else
             {
@@ -1068,7 +1088,34 @@ Console.WriteLine("\n--- SingleInstanceGuard (a second launch for the same data 
     var thirdForA = SingleInstanceGuard.TryAcquire(dirA);
     Check(thirdForA.Acquired, true, "After the first dirA lock is released, a new TryAcquire for dirA succeeds again");
 
-    thirdForA.Handle?.Dispose();
+    thirdForA.Handle?.Dispose(); // free dirA before the next block re-acquires it
+
+    // TryAcquireWaitingForExit - a real app restart report: closing the
+    // app and immediately starting it again showed "already running"
+    // instead of just starting, because the previous process's own
+    // window had already closed but it had not quite finished exiting
+    // yet. This process (SelfTest itself) has no main window at all -
+    // the same "no visible window" case a just-closed WPF instance is
+    // in during that gap - so holding dirA's own lock from here stands
+    // in for exactly that.
+    var holder = SingleInstanceGuard.TryAcquire(dirA);
+    Console.WriteLine($"Holder TryAcquire for dirA succeeds: {holder.Acquired} (expected: True)");
+
+    var waitStart = DateTime.UtcNow;
+    var neverReleased = SingleInstanceGuard.TryAcquireWaitingForExit(dirA, TimeSpan.FromSeconds(1));
+    var waitedFullTimeout = DateTime.UtcNow - waitStart >= TimeSpan.FromMilliseconds(900);
+    Console.WriteLine($"TryAcquireWaitingForExit against a holder with no visible window that never releases: still fails after waiting out the full timeout: {!neverReleased.Acquired && waitedFullTimeout} (expected: True)");
+
+    // Same holder, but released partway through a LONGER wait window -
+    // the retry must notice and succeed well before that window's own
+    // deadline, not only exactly at it.
+    _ = Task.Run(async () => { await Task.Delay(300); holder.Handle?.Dispose(); });
+    var retryStart = DateTime.UtcNow;
+    var releasedInTime = SingleInstanceGuard.TryAcquireWaitingForExit(dirA, TimeSpan.FromSeconds(3));
+    var retryElapsed = DateTime.UtcNow - retryStart;
+    Console.WriteLine($"TryAcquireWaitingForExit succeeds once the holder actually releases, well before a longer timeout runs out: {releasedInTime.Acquired && retryElapsed < TimeSpan.FromSeconds(2)} (expected: True, actual elapsed: {retryElapsed.TotalMilliseconds:0}ms)");
+
+    releasedInTime.Handle?.Dispose();
     firstForB.Handle?.Dispose();
     Directory.Delete(dirA, recursive: true);
     Directory.Delete(dirB, recursive: true);
@@ -1359,6 +1406,38 @@ Console.WriteLine("\n--- EnvironmentMigration.MigrateV1ToV2: QEMU's -kernel/-ini
     }
 }
 
+Console.WriteLine("\n--- EnvironmentMigration.MigrateV2ToV3 / IsFromNewerSchema: a build must never silently drop fields from a file saved by a newer one ---");
+{
+    var v2Env = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-migrate-v2-to-v3", SchemaVersion = 2 };
+    var v3Env = EnvironmentMigration.MigrateV2ToV3(v2Env);
+    Check(v3Env.SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, "MigrateV2ToV3 bumps SchemaVersion to current", $" (actual: {v3Env.SchemaVersion})");
+    Check(ReferenceEquals(EnvironmentMigration.MigrateV2ToV3(v3Env), v3Env) && EnvironmentMigration.MigrateV2ToV3(v3Env).SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, "MigrateV2ToV3 on an already-current Environment is a no-op");
+
+    Check(EnvironmentMigration.IsFromNewerSchema(v3Env), false, "IsFromNewerSchema is False for a config at exactly the current schema");
+    var newerEnv = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-newer-schema", SchemaVersion = EnvironmentMigration.CurrentSchemaVersion + 1 };
+    Check(EnvironmentMigration.IsFromNewerSchema(newerEnv), true, "IsFromNewerSchema is True for a config one version ahead of what this build understands");
+
+    // The actual protective behavior: EnvironmentStore.Save must refuse
+    // outright rather than silently write back a config missing fields
+    // this build does not recognize - see EnvironmentStore.Save's own
+    // remarks for why a thrown exception, not a return value, is the
+    // backstop here.
+    var store2 = new EnvironmentStore();
+    var threw = false;
+    try { store2.Save(newerEnv); }
+    catch (InvalidOperationException) { threw = true; }
+    Check(threw, true, "EnvironmentStore.Save throws for a newer-than-understood-schema config instead of writing it back");
+    Check(!File.Exists(Path.Combine(AppPaths.VmsDir, newerEnv.Id + ".json")), true, "...and no file was actually written to disk");
+
+    // The facade's own exposed predicate - what the UI's Edit flow
+    // checks before even opening the editor (see MainWindow's own
+    // EditButton_Click), so the refusal shows up as a clear
+    // RecordTask message rather than this exception.
+    IVmService newerSchemaSvc = new VmService();
+    Check(newerSchemaSvc.IsReadOnlyNewerSchema(newerEnv), true, "VmService.IsReadOnlyNewerSchema flags a newer-than-understood-schema config");
+    Check(newerSchemaSvc.IsReadOnlyNewerSchema(v3Env), false, "VmService.IsReadOnlyNewerSchema is False for an ordinary, current-schema config");
+}
+
 Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md roadmap item 2's own schema-driven editor needs each field's Validate/Required to actually work) ---");
 {
     IVmService schemaService = new VmService();
@@ -1529,6 +1608,99 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Workload.Kind swi
     Check(new Workload { Kind = WorkloadKind.LinuxKernel }.SupportsGracefulShutdown, true, "Workload.SupportsGracefulShutdown for LinuxKernel");
 }
 
+Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Firmware.UefiProfile switches on the UEFI code/vars/EfiAppPath fields (roadmap item 4) ---");
+{
+    IVmService uefiSchemaService = new VmService();
+    bool IsVisible(ConfigField f, EnvironmentConfig e) => f.VisibleWhen?.Invoke(e) ?? true;
+    bool IsRequiredNow(ConfigField f, EnvironmentConfig e) =>
+        f.Required || (f.RequiredWhen?.Invoke(e) ?? false);
+
+    var schema = uefiSchemaService.GetConfigSchema("Qemu");
+    var efiAppField = schema.First(f => f.Key == "Workload.EfiAppPath");
+    var codeField = schema.First(f => f.Key == "Firmware.UefiCodePath");
+    var varsField = schema.First(f => f.Key == "Firmware.UefiVarsTemplatePath");
+    var machineTypeField = schema.First(f => f.Key == "Platform.MachineType");
+
+    var uefiEnv = new EnvironmentConfig { EngineId = "Qemu", Firmware = new Firmware { UefiProfile = "OVMF" }, Workload = new Workload { Kind = WorkloadKind.UefiApplication } };
+    var plainEnv = new EnvironmentConfig { EngineId = "Qemu" };
+
+    Console.WriteLine($"UEFI application (.efi) visible for Kind == UefiApplication: {IsVisible(efiAppField, uefiEnv)} (expected: True)");
+    Console.WriteLine($"UEFI application (.efi) hidden otherwise: {!IsVisible(efiAppField, plainEnv)} (expected: True)");
+    Console.WriteLine($"UEFI application (.efi) is NOT required even when visible - empty is valid (falls back to the UEFI Shell): {!IsRequiredNow(efiAppField, uefiEnv)} (expected: True)");
+
+    Console.WriteLine($"UEFI code/vars required once UefiProfile is set: {IsRequiredNow(codeField, uefiEnv) && IsRequiredNow(varsField, uefiEnv)} (expected: True)");
+    Console.WriteLine($"UEFI code/vars NOT required for a plain Environment: {!IsRequiredNow(codeField, plainEnv) && !IsRequiredNow(varsField, plainEnv)} (expected: True)");
+    Console.WriteLine($"Machine type required once UefiProfile is set (on top of DependsOn's own Architecture-based check): {IsRequiredNow(machineTypeField, uefiEnv)} (expected: True)");
+
+    Console.WriteLine($"Workload.SupportsGracefulShutdown for UefiApplication: {!new Workload { Kind = WorkloadKind.UefiApplication }.SupportsGracefulShutdown} (expected: True - i.e. SupportsGracefulShutdown itself is False)");
+
+    // riscv-emu has no x86_64/UEFI support at all - EngineCapabilities.SupportsUefi
+    // is false for it, and its own schema has none of these fields.
+    var riscvSchema = uefiSchemaService.GetConfigSchema("RiscvEmu");
+    Console.WriteLine($"riscv-emu schema has no Firmware.UefiProfile field: {!riscvSchema.Any(f => f.Key == "Firmware.UefiProfile")} (expected: True)");
+
+    // StartAsync itself refuses an incompatible Architecture/MachineType
+    // combination - ConfigField has no mechanism for a hard, cross-field
+    // save-time error (see VmProcessManager.PrepareUefiState's own
+    // remarks), only this start-time one. Needs a real QEMU install
+    // (QemuLocator.SystemBinaryFor's own check runs first) but never
+    // actually launches qemu-system-x86_64.exe - PrepareUefiState's
+    // refusal happens before that.
+    if (QemuLocator.LooksLikeQemuDir(qemuDir))
+    {
+        var wrongMachineType = new EnvironmentConfig
+        {
+            EngineId = "Qemu",
+            Platform = new Platform { Architecture = "x86_64", MachineType = "pc", MemoryMB = 128, CpuCores = 1 },
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = "nonexistent-code.fd", UefiVarsTemplatePath = "nonexistent-vars.fd" },
+        };
+        var uefiMismatchResult = await new VmService().StartAsync(wrongMachineType, new AppSettings { QemuDir = qemuDir });
+        Console.WriteLine($"StartAsync refuses UEFI profile + Machine type != q35: {uefiMismatchResult.Contains("q35")} (actual: {uefiMismatchResult})");
+    }
+}
+
+Console.WriteLine("\n--- \"Firmware / UEFI\" New Environment template: ApplyUefiTemplateDefaults actually produces what the template promises (two real bugs reported by hand: Display stayed \"gtk\", and OvmfLocator never found choco's own bundled OVMF at all) ---");
+{
+    var templateVm = new EnvironmentConfig { EngineId = "Qemu" };
+    VmProcessManager.ApplyUefiTemplateDefaults(templateVm, new AppSettings { QemuDir = qemuDir });
+
+    Console.WriteLine($"Architecture = x86_64: {templateVm.Platform.Architecture == "x86_64"} (expected: True)");
+    Console.WriteLine($"Machine type = q35: {templateVm.Platform.MachineType == "q35"} (expected: True)");
+    Console.WriteLine($"Workload.Kind = UefiApplication: {templateVm.Workload.Kind == WorkloadKind.UefiApplication} (expected: True)");
+    Console.WriteLine($"Firmware.UefiProfile = OVMF: {templateVm.Firmware.UefiProfile == "OVMF"} (expected: True)");
+    // The actual bug: this used to stay "gtk" (DebugConfiguration's own
+    // plain default) because nothing in the template's own defaults
+    // ever set it - every bit of this template's own UI/SelfTest/
+    // manual-test coverage relies on "console" specifically to show
+    // the Shell/hello.efi output in this app's own terminal.
+    Console.WriteLine($"Debug.Display = console (not the plain \"gtk\" default): {templateVm.Debug.Display == "console"} (expected: True)");
+
+    if (QemuLocator.LooksLikeQemuDir(qemuDir))
+    {
+        // The other actual bug: OvmfLocator's first version guessed
+        // "OVMF_CODE.fd"/"OVMF_VARS.fd" - choco's own qemu package
+        // bundles OVMF under completely different names
+        // ("edk2-x86_64-code.fd"/"edk2-i386-vars.fd", confirmed directly
+        // by hand), so this always came back empty on a real install.
+        Console.WriteLine($"UefiCodePath found and exists: {!string.IsNullOrWhiteSpace(templateVm.Firmware.UefiCodePath) && File.Exists(templateVm.Firmware.UefiCodePath)} (actual: {templateVm.Firmware.UefiCodePath})");
+        Console.WriteLine($"UefiVarsTemplatePath found and exists: {!string.IsNullOrWhiteSpace(templateVm.Firmware.UefiVarsTemplatePath) && File.Exists(templateVm.Firmware.UefiVarsTemplatePath)} (actual: {templateVm.Firmware.UefiVarsTemplatePath})");
+
+        // OVMF-SecureBoot must resolve to a DIFFERENT code file (the
+        // "-secure-" build) than plain OVMF, sharing the SAME vars
+        // template (QEMU's own firmware descriptor JSON says so
+        // directly - confirmed by hand, not assumed).
+        var secureBootVm = new EnvironmentConfig { EngineId = "Qemu" };
+        VmProcessManager.ApplyUefiTemplateDefaults(secureBootVm, new AppSettings { QemuDir = qemuDir });
+        secureBootVm.Firmware.UefiProfile = "OVMF-SecureBoot";
+        var secureBootFound = OvmfLocator.FindDefault(qemuDir, secureBootVm.Firmware.UefiProfile);
+        Console.WriteLine($"OVMF-SecureBoot resolves to a different (and existing) code file than plain OVMF, same vars template: {secureBootFound is { } sb && sb.CodePath != templateVm.Firmware.UefiCodePath && File.Exists(sb.CodePath) && sb.VarsPath == templateVm.Firmware.UefiVarsTemplatePath} (actual code path: {secureBootFound?.CodePath})");
+    }
+    else
+    {
+        Console.WriteLine($"{qemuDir} is not a QEMU install - skipping the OvmfLocator file-existence checks (Display/Architecture/MachineType/Kind above still ran).");
+    }
+}
+
 Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on BOTH engines via IEngine/the schema (no EngineId branching), UART output matches (roadmap item 3, M4) ---");
 {
     var elfPath = Path.Combine(riscvEmuDir, "examples", "baremetal-hello", "hello.elf");
@@ -1626,6 +1798,469 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             Check(uartBannerHits == repeatRuns, true, $"QEMU bare-metal ELF produced full UART output in all {repeatRuns} consecutive runs", $" (actual: {uartBannerHits}/{repeatRuns})");
         }
     }
+}
+
+Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a virtual FAT disk; NVRAM is provisioned once and survives until explicitly reset; no .efi configured falls back to an actual UEFI Shell (roadmap item 4, M4) ---");
+{
+    // QemuManager/ovmf/ - see fetch-ovmf.ps1, not committed to git
+    // (third-party, fetched on demand - same convention as
+    // riscv-emu/boot/KernelImage). This project's own CWD is
+    // QemuManager/ itself when run the documented way (finish.ps1/
+    // ci.yml's own `dotnet QemuManager.SelfTest/bin/.../*.dll`, run from
+    // QemuManager/ - confirmed directly, unlike a plain `dotnet run`
+    // from this project's own directory, which defaults to one level
+    // deeper and was what this path was first (wrongly) written
+    // against).
+    var ovmfDir = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "ovmf"));
+    var uefiCodePath = Path.Combine(ovmfDir, "code.fd");
+    var uefiVarsTemplatePath = Path.Combine(ovmfDir, "vars.fd");
+    var uefiHelloEfi = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "examples", "uefi-hello", "hello.efi"));
+
+    if (!File.Exists(uefiCodePath) || !File.Exists(uefiVarsTemplatePath))
+    {
+        Console.WriteLine($"{ovmfDir} not fetched - run QemuManager/fetch-ovmf.ps1 first. Skipping (CI may not have this either - see vision/NEXT.md).");
+    }
+    else if (!File.Exists(uefiHelloEfi))
+    {
+        Console.WriteLine($"{uefiHelloEfi} not built - run `make` in examples/uefi-hello first. Skipping.");
+    }
+    else if (!QemuLocator.LooksLikeQemuDir(qemuDir))
+    {
+        Console.WriteLine($"{qemuDir} is not a QEMU install - skipping UEFI Environment tests.");
+    }
+    else
+    {
+        IVmService uefiService = new VmService();
+        var uefiSettings = new AppSettings { QemuDir = qemuDir, RiscvEmuDir = riscvEmuDir };
+        var uefiVm = new EnvironmentConfig
+        {
+            EngineId = "Qemu",
+            Name = "selftest-uefi-app",
+            Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 512, CpuCores = 1, NetworkMode = "none" },
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = uefiCodePath, UefiVarsTemplatePath = uefiVarsTemplatePath },
+            Workload = new Workload { Kind = WorkloadKind.UefiApplication, EfiAppPath = uefiHelloEfi },
+            Debug = new DebugConfiguration { Display = "console" },
+        };
+        var nvramPath = Path.Combine(AppPaths.NvramDir, uefiVm.Id + ".fd");
+
+        // hello.efi waits for a keypress forever by design (see its own
+        // remarks) - it never exits on its own. Polls for its own output
+        // to actually appear (OVMF+a short boot takes well under this in
+        // practice) rather than sleeping a fixed amount, then force-stops
+        // - there is no "ran to completion" for this one, unlike
+        // examples/baremetal-hello's own test-finisher-based exit.
+        async Task WaitForStoppedAsync(TimeSpan timeout)
+        {
+            var deadline = DateTime.UtcNow.Add(timeout);
+            while (DateTime.UtcNow < deadline && uefiService.GetState(uefiVm) != VmState.Stopped)
+                await Task.Delay(50);
+        }
+
+        async Task<string> RunUefiBriefly(string label)
+        {
+            Console.WriteLine($"{label}: {await uefiService.StartAsync(uefiVm, uefiSettings)}");
+            var deadline = DateTime.UtcNow.AddSeconds(8);
+            while (DateTime.UtcNow < deadline && !uefiService.GetConsoleBuffer(uefiVm.Id).Contains("Hello from UEFI!"))
+                await Task.Delay(100);
+            var output = uefiService.GetConsoleBuffer(uefiVm.Id);
+            Console.WriteLine(uefiService.ForceStop(uefiVm));
+            await WaitForStoppedAsync(TimeSpan.FromSeconds(5));
+            return output;
+        }
+
+        var firstOutput = await RunUefiBriefly("uefi-app (first start)");
+        Console.WriteLine($"hello.efi's own output appears in the serial console: {firstOutput.Contains("Hello from UEFI!")} (expected: True)");
+        Console.WriteLine($"NVRAM file created on first start: {File.Exists(nvramPath)} (expected: True)");
+
+        // A synthetic marker, not anything real OVMF itself happened to
+        // write - overwritten IN PLACE, at a fixed offset, never
+        // appended: QEMU's own pflash backend requires its backing file
+        // to stay exactly the size it started at - confirmed directly,
+        // appending even a few bytes here made qemu-system-x86_64.exe
+        // exit within milliseconds on the next start, well before QMP
+        // ever came up. Checked only once QEMU is confirmed stopped
+        // again (reading it earlier - even the instant Start returns -
+        // raced the still-running process's own exclusive pflash file
+        // handle and hit a real IOException: "being used by another
+        // process", confirmed directly) and force-stopped as fast as
+        // possible rather than left running for several seconds (real
+        // OVMF legitimately rewrites parts of this same file during a
+        // completely normal, longer boot - a boot counter, BootOrder,
+        // ... - which is not a bug this check should ever be confused
+        // by; PrepareUefiState's own "copy from template only if the
+        // NVRAM file does not already exist yet" decision is already
+        // finished, synchronously, before the process is even launched,
+        // so stopping it near-immediately still leaves this check
+        // meaningful without that race).
+        var marker = Encoding.ASCII.GetBytes("SELFTEST-MARKER");
+        var nvramBytes = File.ReadAllBytes(nvramPath);
+        Array.Copy(marker, 0, nvramBytes, 0, marker.Length);
+        File.WriteAllBytes(nvramPath, nvramBytes);
+
+        Console.WriteLine($"uefi-app (second start): {await uefiService.StartAsync(uefiVm, uefiSettings)}");
+        Console.WriteLine(uefiService.ForceStop(uefiVm));
+        await WaitForStoppedAsync(TimeSpan.FromSeconds(5));
+        var stillHasMarker = File.ReadAllBytes(nvramPath).Take(marker.Length).SequenceEqual(marker);
+        Console.WriteLine($"NVRAM file NOT recreated on a second start (synthetic marker survives): {stillHasMarker} (expected: True)");
+
+        Console.WriteLine($"ResetUefiVariables (stopped): {uefiService.ResetUefiVariables(uefiVm)}");
+        Console.WriteLine($"NVRAM file deleted by Reset: {!File.Exists(nvramPath)} (expected: True)");
+
+        await RunUefiBriefly("uefi-app (after reset)");
+        var markerGoneAfterReset = File.Exists(nvramPath) && !File.ReadAllBytes(nvramPath).Take(marker.Length).SequenceEqual(marker);
+        Console.WriteLine($"Reset copied a fresh NVRAM file from the vars template again (synthetic marker gone): {markerGoneAfterReset} (expected: True)");
+
+        // No workload configured at all (empty EfiAppPath) falls back to
+        // an actual UEFI Shell (shell.efi next to UefiCodePath - see
+        // PrepareUefiState's own remarks), not OVMF's own "no bootable
+        // option" screen.
+        var shellVm = new EnvironmentConfig
+        {
+            EngineId = "Qemu",
+            Name = "selftest-uefi-shell",
+            Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 512, CpuCores = 1, NetworkMode = "none" },
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = uefiCodePath, UefiVarsTemplatePath = uefiVarsTemplatePath },
+            Workload = new Workload { Kind = WorkloadKind.UefiApplication, EfiAppPath = "" },
+            Debug = new DebugConfiguration { Display = "console" },
+        };
+        Console.WriteLine($"uefi-shell: {await uefiService.StartAsync(shellVm, uefiSettings)}");
+        var shellDeadline = DateTime.UtcNow.AddSeconds(8);
+        while (DateTime.UtcNow < shellDeadline && !uefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI Interactive Shell"))
+            await Task.Delay(100);
+        var shellOutput = uefiService.GetConsoleBuffer(shellVm.Id);
+        Console.WriteLine($"No .efi configured lands in an actual UEFI Shell: {shellOutput.Contains("UEFI Interactive Shell")} (expected: True)");
+
+        // "ver" + Enter (CR) actually runs, over the real app's own
+        // SendInput/SendPacedAsync path - the point of moving the
+        // console off "-serial stdio" (tied to this process's own
+        // redirected stdio pipes) onto a TCP chardev socket instead
+        // (see BuildArguments's own remarks): confirmed directly that a
+        // bare CR written to the old redirected pipe never reached the
+        // guest's UART at all - every other byte, including Backspace,
+        // went through fine, so this was never an EnterSends/line-ending
+        // choice to begin with (CR is the only byte the UEFI Shell ever
+        // treats as Enter either way - LF alone does not, by the Shell's
+        // own design, same as a real terminal's raw CR keypress).
+        uefiService.SendInput(shellVm.Id, Encoding.ASCII.GetBytes("ver"));
+        await Task.Delay(300);
+        uefiService.SendInput(shellVm.Id, new byte[] { 0x0D });
+        var verDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < verDeadline && !uefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2."))
+            await Task.Delay(100);
+        Console.WriteLine($"\"ver\" + Enter (CR) actually submits and runs in the UEFI Shell: {uefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2.")} (expected: True)");
+
+        // Ctrl+C (0x03) - an ordinary byte over the same socket, not an
+        // EOL - reaches the guest the same way any other control
+        // character already did (see "NVRAM file created on first
+        // start" above's own Backspace-based confirmation earlier in
+        // this investigation). Nothing is actually running for the
+        // Shell to interrupt here; this only confirms the byte itself
+        // is delivered without the Environment faulting.
+        uefiService.SendInput(shellVm.Id, new byte[] { 0x03 });
+        await Task.Delay(300);
+        Console.WriteLine($"Ctrl+C delivered with no ill effect: {uefiService.GetState(shellVm) == VmState.Running} (expected: True)");
+
+        Console.WriteLine(uefiService.ForceStop(shellVm));
+        var shellStopDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < shellStopDeadline && uefiService.GetState(shellVm) != VmState.Stopped)
+            await Task.Delay(50);
+
+        // Reconnecting the console after a simulated app restart - the
+        // actual point of moving off "-serial stdio" at all: that pipe
+        // belonged exclusively to the app instance that originally
+        // started the process, so a VM reattached after a real restart
+        // could reattach its QMP channel but never its console (see
+        // TryReattach's own pre-existing ConsoleMode = false remarks,
+        // now ConsoleMode = state.ConsolePort.HasValue instead). QEMU's
+        // own chardev socket ("server=on,wait=off") keeps listening
+        // regardless of who is connected, so a brand new VmService here -
+        // standing in for "the app restarted," same as the existing
+        // "Reattach after simulated app restart" section above - can
+        // reconnect to it and see live output again.
+        Console.WriteLine($"uefi-shell (for reattach): {await uefiService.StartAsync(shellVm, uefiSettings)}");
+        var reattachBootDeadline = DateTime.UtcNow.AddSeconds(8);
+        while (DateTime.UtcNow < reattachBootDeadline && !uefiService.GetConsoleBuffer(shellVm.Id).Contains("Shell>"))
+            await Task.Delay(100);
+        // The Shell's own line editor needs a moment to actually settle
+        // once "Shell> " itself has been drawn - confirmed directly
+        // earlier in this same investigation (typing too soon after the
+        // prompt first appears intermittently lost the very first
+        // character).
+        await Task.Delay(2000);
+
+        // A real app restart closes this connection itself, from the OS
+        // side, the instant the old process's own socket handle goes
+        // away - nothing else ever would inside this one, continuously-
+        // running SelfTest process, and QEMU's own chardev socket
+        // otherwise happily accepts a second simultaneous connection
+        // without ever handing it the active role (confirmed directly:
+        // without this, TryReattach below still reported success, but
+        // output kept flowing to this first, still-open connection that
+        // nothing was reading from any more instead).
+        uefiService.DisconnectConsole(shellVm);
+
+        IVmService secondInstanceUefiService = new VmService();
+        var reconnected = secondInstanceUefiService.TryReattach(shellVm);
+        Console.WriteLine($"TryReattach (second app instance) reconnects a console-mode Environment's own console socket: {reconnected} (expected: True)");
+        if (reconnected)
+        {
+            secondInstanceUefiService.SendInput(shellVm.Id, Encoding.ASCII.GetBytes("ver"));
+            await Task.Delay(300);
+            secondInstanceUefiService.SendInput(shellVm.Id, new byte[] { 0x0D });
+            var reconnectDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < reconnectDeadline && !secondInstanceUefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2."))
+                await Task.Delay(100);
+            Console.WriteLine($"Live console output flows again through the reconnected (second instance's own) socket: {secondInstanceUefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2.")} (expected: True)");
+            Console.WriteLine(secondInstanceUefiService.ForceStop(shellVm));
+        }
+        else
+        {
+            uefiService.ForceStop(shellVm);
+        }
+
+        VmProcessManager.DeleteUefiState(uefiVm.Id);
+        VmProcessManager.DeleteUefiState(shellVm.Id);
+
+        // NVRAM actually persists a guest-written non-volatile variable,
+        // under both a clean QMP quit and ForceStop, until Reset UEFI
+        // variables (user-reported: Boot Maintenance Manager's own
+        // "Auto Boot Time-out" did not survive a restart). Root-caused
+        // separately, by hand, with the real Boot Maintenance Manager
+        // flow and the Shell's own "setvar Timeout" standing in for it -
+        // that specific symptom was never about storage at all: OVMF's
+        // own platform boot logic resets "Timeout" on every boot that
+        // never finds a bootable option, independent of how the
+        // previous session stopped (confirmed directly: it reverts even
+        // after a clean QMP "quit", not only after ForceStop - ruling
+        // out "an abrupt kill lost the write" as the explanation). This
+        // test instead proves the thing that actually matters here: an
+        // ARBITRARY non-volatile variable - nothing OVMF's own platform
+        // code has any reason to special-case - really does persist,
+        // under either stop method, until the user explicitly resets it.
+        string CleanAnsi(string s) => Regex.Replace(s, "\u001b\\[[0-9;]*[A-Za-z]", "");
+
+        // Strips everything up to and including the first occurrence of the
+        // exact command text just sent - the UEFI Shell echoes typed input
+        // back character-by-character, the same way the riscv-emu console
+        // scenarios above do (see AfterEcho there for the full remarks).
+        // Without this, a raw post-send buffer for e.g.
+        // "dmpstore -guid ... SelfTestVar" always contains the literal text
+        // "SelfTestVar" from the echoed command itself, regardless of what
+        // dmpstore actually reports - exactly the bug that made the earlier
+        // "survives: True" result meaningless (it would have printed True
+        // even if the variable had never persisted at all).
+        string AfterEcho(string raw, string command)
+        {
+            var echoIndex = raw.IndexOf(command, StringComparison.Ordinal);
+            return echoIndex < 0 ? raw : raw.Substring(echoIndex + command.Length);
+        }
+
+        async Task<string> RunShellCommand(IVmService svc, string vmId, string command, int waitMs = 2000)
+        {
+            var before = svc.GetConsoleBuffer(vmId).Length;
+            svc.SendInput(vmId, Encoding.ASCII.GetBytes(command));
+            await Task.Delay(300);
+            svc.SendInput(vmId, new byte[] { 0x0D });
+            await Task.Delay(waitMs);
+            return AfterEcho(CleanAnsi(svc.GetConsoleBuffer(vmId).Substring(before)), command);
+        }
+
+        const string NvramTestGuid = "12345678-1234-1234-1234-123456789abc";
+
+        // A bare .Contains("SelfTestVar") would still match even after
+        // AfterEcho strips the typed command line itself - the Shell's own
+        // "ERROR: ... not found" text could in principle mention the name
+        // too. The real, structural signature of dmpstore having actually
+        // printed a stored value is the GUID-qualified variable name (only
+        // dmpstore's "found it" output ever prints the name this way) together
+        // with a "DataSize =" header, which only appears on a line reporting
+        // real stored data.
+        bool DmpstoreFoundVariable(string dumpOutput) =>
+            dumpOutput.Contains($"{NvramTestGuid}:SelfTestVar", StringComparison.OrdinalIgnoreCase)
+            && dumpOutput.Contains("DataSize =");
+
+        async Task WaitForNvramShellPrompt(IVmService svc, string vmId)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline && !svc.GetConsoleBuffer(vmId).Contains("Shell>"))
+                await Task.Delay(100);
+            await Task.Delay(1500); // settle, confirmed necessary earlier in this investigation
+        }
+
+        async Task<bool> RunNvramPersistenceCheck(string label, Func<IVmService, EnvironmentConfig, Task> stopAction)
+        {
+            var varsCopy = Path.Combine(ovmfDir, $"nvram-persist-{label}-vars.fd");
+            File.Copy(uefiVarsTemplatePath, varsCopy, true);
+
+            IVmService persistSvc1 = new VmService();
+            var nvramVm = new EnvironmentConfig
+            {
+                EngineId = "Qemu",
+                Name = $"selftest-nvram-persist-{label}",
+                Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 512, CpuCores = 1, NetworkMode = "none" },
+                Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = uefiCodePath, UefiVarsTemplatePath = varsCopy },
+                Workload = new Workload { Kind = WorkloadKind.UefiApplication, EfiAppPath = "" },
+                Debug = new DebugConfiguration { Display = "console" },
+            };
+
+            Console.WriteLine($"{label}: {await persistSvc1.StartAsync(nvramVm, uefiSettings)}");
+            await WaitForNvramShellPrompt(persistSvc1, nvramVm.Id);
+
+            // Positive control for DmpstoreFoundVariable itself: on a fresh
+            // copy of the vars template, before setvar has ever run, the
+            // exact same dmpstore command must report nothing - proving
+            // this detector can actually fail, not just always find
+            // whatever it is told to look for (which is exactly how the
+            // earlier bare .Contains("SelfTestVar") check was broken).
+            var dumpBeforeSet = await RunShellCommand(persistSvc1, nvramVm.Id, $"dmpstore -guid {NvramTestGuid} SelfTestVar");
+            var baselineOk = Check(DmpstoreFoundVariable(dumpBeforeSet), false, $"{label}: positive control - dmpstore finds nothing for SelfTestVar before it is ever set");
+
+            var setOut = await RunShellCommand(persistSvc1, nvramVm.Id, $"setvar SelfTestVar -guid {NvramTestGuid} -nv -bs =01");
+            var setOk = Check(setOut.Contains("Shell>") && !setOut.Contains("Unable to set"), true, $"{label}: setvar succeeded");
+
+            await stopAction(persistSvc1, nvramVm);
+
+            IVmService persistSvc2 = new VmService();
+            Console.WriteLine($"{label} (after stop): {await persistSvc2.StartAsync(nvramVm, uefiSettings)}");
+            await WaitForNvramShellPrompt(persistSvc2, nvramVm.Id);
+            var dumpOut = await RunShellCommand(persistSvc2, nvramVm.Id, $"dmpstore -guid {NvramTestGuid} SelfTestVar");
+            var survived = Check(DmpstoreFoundVariable(dumpOut), true, $"{label}: variable survives the restart");
+
+            // ResetUefiVariables correctly refuses ("Stop the Environment
+            // before resetting its UEFI variables.") while the VM is
+            // still running - confirmed directly: without this stop, the
+            // call was a silent no-op and the variable never actually
+            // got reset, which looked like a persistence bug but was a
+            // bug in this test, not in ResetUefiVariables itself. ForceStop
+            // here only requests termination - the loop below is what
+            // actually confirms the process is gone (GetState reads
+            // VmProcessManager's own _running dict, which only drops this
+            // VM once its real Process.Exited event has fired) before
+            // Reset is ever called.
+            Console.WriteLine(persistSvc2.ForceStop(nvramVm));
+            var resetStopDeadline = DateTime.UtcNow.AddSeconds(8);
+            while (DateTime.UtcNow < resetStopDeadline && persistSvc2.GetState(nvramVm) != VmState.Stopped) await Task.Delay(100);
+            var resetMsg = persistSvc2.ResetUefiVariables(nvramVm);
+            var resetOk = Check(resetMsg.StartsWith("UEFI variables reset", StringComparison.Ordinal), true, $"{label}: ResetUefiVariables succeeded", $" (actual: {resetMsg})");
+
+            IVmService persistSvc3 = new VmService();
+            Console.WriteLine($"{label} (after reset): {await persistSvc3.StartAsync(nvramVm, uefiSettings)}");
+            await WaitForNvramShellPrompt(persistSvc3, nvramVm.Id);
+            var dumpAfterReset = await RunShellCommand(persistSvc3, nvramVm.Id, $"dmpstore -guid {NvramTestGuid} SelfTestVar");
+            var goneAfterReset = Check(DmpstoreFoundVariable(dumpAfterReset), false, $"{label}: variable is gone after Reset UEFI variables");
+
+            persistSvc3.ForceStop(nvramVm);
+            await Task.Delay(500);
+            VmProcessManager.DeleteUefiState(nvramVm.Id);
+            return baselineOk && setOk && survived && resetOk && goneAfterReset;
+        }
+
+        if (File.Exists(uefiCodePath) && File.Exists(uefiVarsTemplatePath))
+        {
+            var forceStopOk = await RunNvramPersistenceCheck("forcestop", async (svc, pvm) =>
+            {
+                Console.WriteLine(svc.ForceStop(pvm));
+                var deadline = DateTime.UtcNow.AddSeconds(8);
+                while (DateTime.UtcNow < deadline && svc.GetState(pvm) != VmState.Stopped) await Task.Delay(100);
+            });
+            Console.WriteLine($"NVRAM persistence, full round trip via ForceStop (setvar -> stop -> restart -> survives -> Reset -> gone): {forceStopOk} (expected: True)");
+
+            var cleanQuitOk = await RunNvramPersistenceCheck("cleanquit", async (svc, pvm) =>
+            {
+                Console.WriteLine($"QuitViaQmpAsync: {await svc.QuitViaQmpAsync(pvm)}");
+                var deadline = DateTime.UtcNow.AddSeconds(8);
+                while (DateTime.UtcNow < deadline && svc.GetState(pvm) != VmState.Stopped) await Task.Delay(100);
+            });
+            Console.WriteLine($"NVRAM persistence, full round trip via a clean QMP quit (setvar -> stop -> restart -> survives -> Reset -> gone): {cleanQuitOk} (expected: True)");
+        }
+        else
+        {
+            Console.WriteLine($"{ovmfDir} not fetched - skipping the NVRAM persistence round trip.");
+        }
+    }
+}
+
+Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bin, never gone outright; state files are quarantined (not silently replaced) on corruption (see CLAUDE.md's own \"Real user data\" section) ---");
+{
+    var scratchDir = Path.Combine(Path.GetTempPath(), "qmgr-selftest-datasafety-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(scratchDir);
+
+    // RecycleBin.Delete
+    var recycleTestFile = Path.Combine(scratchDir, "selftest-recycle-me.txt");
+    File.WriteAllText(recycleTestFile, "selftest content");
+    var deleted = RecycleBin.Delete(recycleTestFile);
+    Console.WriteLine($"RecycleBin.Delete returned success: {deleted} (expected: True)");
+    Console.WriteLine($"File gone from its original path: {!File.Exists(recycleTestFile)} (expected: True)");
+
+    // Confirm it actually landed IN the Recycle Bin, not merely gone
+    // from its original path and unaccounted for anywhere - via the
+    // same Shell.Application COM automation object (late-bound
+    // reflection, no new package reference - see RecycleBin's own
+    // remarks on why not Microsoft.VisualBasic.FileIO) Explorer's own
+    // Recycle Bin folder (namespace 10 = CSIDL_BITBUCKET) uses.
+    // Skipped cleanly, not failed, if this COM object cannot be
+    // created at all - no desktop/Explorer session (some CI runners)
+    // means there is no Recycle Bin to check in the first place, not a
+    // bug in RecycleBin.Delete itself.
+    try
+    {
+        var shellType = Type.GetTypeFromProgID("Shell.Application");
+        var shell = shellType != null ? Activator.CreateInstance(shellType) : null;
+        if (shell == null)
+        {
+            Console.WriteLine("Shell.Application COM object not available here - skipping the direct Recycle Bin content check.");
+        }
+        else
+        {
+            const BindingFlags Invoke = BindingFlags.InvokeMethod | BindingFlags.Public | BindingFlags.Instance;
+            const BindingFlags GetProp = BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance;
+            var recycleBinFolder = shell.GetType().InvokeMember("Namespace", Invoke, null, shell, new object[] { 10 });
+            var items = recycleBinFolder?.GetType().InvokeMember("Items", Invoke, null, recycleBinFolder, null);
+            var count = (int)(items?.GetType().InvokeMember("Count", GetProp, null, items, null) ?? 0);
+            var found = false;
+            for (var i = 0; i < count; i++)
+            {
+                var item = items!.GetType().InvokeMember("Item", Invoke, null, items, new object[] { i });
+                var name = item?.GetType().InvokeMember("Name", GetProp, null, item, null);
+                if (string.Equals(name?.ToString(), Path.GetFileName(recycleTestFile), StringComparison.OrdinalIgnoreCase)) { found = true; break; }
+            }
+            Console.WriteLine($"The deleted file is actually present in the Recycle Bin (not just gone): {found} (expected: True)");
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"Could not check the Recycle Bin's own contents directly ({ex.Message}) - skipping.");
+    }
+
+    Console.WriteLine($"RecycleBin.Delete on an already-nonexistent path still reports success: {RecycleBin.Delete(recycleTestFile)} (expected: True)");
+
+    // AtomicFile.WriteAllTextAtomic / QuarantineCorruptFile - true
+    // crash-mid-write safety is a property of File.Move's own atomic
+    // rename (not independently testable by interrupting this process
+    // deterministically), so this instead confirms the observable
+    // contract: the new content lands correctly, no stray ".tmp" is
+    // left behind afterward, and a file that fails to parse gets
+    // copied aside before a caller's own fallback value could ever be
+    // saved back over it.
+    var atomicPath = Path.Combine(scratchDir, "selftest-atomic.json");
+    AtomicFile.WriteAllTextAtomic(atomicPath, "{\"a\":1}");
+    Console.WriteLine($"WriteAllTextAtomic produced the expected content: {File.ReadAllText(atomicPath) == "{\"a\":1}"} (expected: True)");
+    Console.WriteLine($"No leftover .tmp file after a normal write: {!File.Exists(atomicPath + ".tmp")} (expected: True)");
+
+    const string corruptContent = "{ this is not valid json";
+    File.WriteAllText(atomicPath, corruptContent);
+    AtomicFile.QuarantineCorruptFile(atomicPath);
+    var bakPath = atomicPath + ".bak";
+    Console.WriteLine($"QuarantineCorruptFile copied the corrupt content to .bak: {File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent} (expected: True)");
+
+    // The actual end-to-end shape every store (TaskHistoryStore,
+    // EnvironmentStore, DiskRegistryStore, AppSettings) now follows: a
+    // fresh/default value gets saved right back over the corrupt file
+    // the moment anything changes - .bak must survive exactly that.
+    AtomicFile.WriteAllTextAtomic(atomicPath, "{\"a\":2}");
+    Console.WriteLine($"A later legitimate save does not touch the .bak made from the earlier corruption: {File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent} (expected: True)");
+
+    Directory.Delete(scratchDir, recursive: true); // this test's own temp scratch dir, not user data - a plain delete is correct here
 }
 
 Console.WriteLine("\n--- LldbLocator: the detail page's own 'Copy lldb command' button needs a real, runnable path (PR #2 feedback) ---");

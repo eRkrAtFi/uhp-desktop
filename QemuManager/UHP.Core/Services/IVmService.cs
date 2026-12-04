@@ -26,7 +26,7 @@ public readonly record struct ShutdownResult(string Message, bool TimedOut);
 /// (TryGetValue-and-return), so forwarding a call to both unconditionally
 /// is correct, not just convenient.
 /// </summary>
-public interface IVmService : IConsoleSource
+public interface IVmService : IConsoleSource, IDisposable
 {
     // --- VM list management (was VmStore, called directly by MainWindow) ---
 
@@ -37,6 +37,13 @@ public interface IVmService : IConsoleSource
 
     void Save(EnvironmentConfig vm);
     void Delete(EnvironmentConfig vm);
+
+    /// <summary>True if this Environment was saved by a build newer than
+    /// this one - see EnvironmentMigration.IsFromNewerSchema's own
+    /// remarks. Callers should check this before offering to edit/Save,
+    /// not only rely on Save's own refusal, so the UI can show a clear
+    /// message up front instead of an exception.</summary>
+    bool IsReadOnlyNewerSchema(EnvironmentConfig vm);
 
     /// <summary>A new EnvironmentConfig of the given Kind, with that engine's own
     /// sensible defaults already applied (e.g. riscv-emu's 512 MB default,
@@ -109,6 +116,36 @@ public interface IVmService : IConsoleSource
     /// <summary>The "host:port" a running VM's GDB stub (Debug.GdbEnabled)
     /// is listening on, or null if that was not set or it is not running.</summary>
     string? GetGdbEndpoint(EnvironmentConfig vm);
+
+    /// <summary>"Reset UEFI variables" (EnvironmentDetail, roadmap item 4) -
+    /// deletes this Environment's own NVRAM file so the next Start copies
+    /// a fresh one from Firmware.UefiVarsTemplatePath again. Refuses while
+    /// running - see VmProcessManager.ResetUefiVariables's own remarks.
+    /// Harmless (and pointless) to call for a riscv-emu Environment; the
+    /// UI only ever offers this where EngineCapabilities.SupportsUefi and
+    /// Firmware.UefiProfile are both set, which excludes that engine
+    /// already.</summary>
+    string ResetUefiVariables(EnvironmentConfig vm);
+
+    /// <summary>Closes this Environment's own console connection (Display
+    /// == "console") without touching the Environment itself - QEMU's
+    /// own chardev socket keeps listening regardless, so a later
+    /// TryReattach can simply reconnect (see VmProcessManager's own
+    /// remarks on why this moved off a stdio pipe and onto a TCP socket
+    /// at all). A no-op otherwise. Not wired to any UI action today - a
+    /// real app restart already does this itself, from the OS side, the
+    /// instant the old process's own socket handle goes away; this
+    /// exists so QemuManager.SelfTest can exercise that same reconnect
+    /// deliberately, inside one continuously-running process where
+    /// nothing else ever would.</summary>
+    void DisconnectConsole(EnvironmentConfig vm);
+
+    /// <summary>Quits the real qemu-system-*.exe process cleanly via its
+    /// own QMP "quit" command, instead of SIGKILL (ForceStop) - see
+    /// VmProcessManager.QuitViaQmpAsync's own remarks. Not wired to any
+    /// UI action today; used by QemuManager.SelfTest to compare NVRAM
+    /// persistence across an abrupt kill vs. a clean exit.</summary>
+    Task<bool> QuitViaQmpAsync(EnvironmentConfig vm);
 
     /// <summary>Re-adopts this VM's OS process if a previous run of this
     /// app (or this one, after a crash) left it running - see

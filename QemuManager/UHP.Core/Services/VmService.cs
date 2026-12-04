@@ -346,11 +346,20 @@ public class VmService : IVmService, IDisposable
         lock (_configsLock) { if (!_configs.Any(c => c.Id == vm.Id)) _configs.Add(vm); }
     }
 
+    public bool IsReadOnlyNewerSchema(EnvironmentConfig vm) => EnvironmentMigration.IsFromNewerSchema(vm);
+
     public void Delete(EnvironmentConfig vm)
     {
         _store.Delete(vm);
         lock (_configsLock) { _configs.RemoveAll(c => c.Id == vm.Id); }
+        VmProcessManager.DeleteUefiState(vm.Id);
     }
+
+    public string ResetUefiVariables(EnvironmentConfig vm) => _qemu.ResetUefiVariables(vm);
+
+    public void DisconnectConsole(EnvironmentConfig vm) => _qemu.DisconnectConsole(vm.Id);
+
+    public Task<bool> QuitViaQmpAsync(EnvironmentConfig vm) => _qemu.QuitViaQmpAsync(vm.Id);
 
     public EnvironmentConfig CreateDraft(string kind) => _engines.Get(kind).CreateDraft();
 

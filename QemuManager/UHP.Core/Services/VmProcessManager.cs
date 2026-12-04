@@ -19,10 +19,32 @@ public class RunningVm
     public required Process Process { get; init; }
     public required int QmpPort { get; init; }
     public VmRunState State { get; set; } = VmRunState.Starting;
+
     /// <summary>True when this VM was started with Display == "console" -
-    /// stdio was redirected, so <see cref="VmProcessManager.SendInput"/> and
-    /// the output pump loops are meaningful for it.</summary>
+    /// its guest serial console is reachable over ConsolePort (a local TCP
+    /// chardev socket QEMU itself hosts), not the process's own stdio
+    /// pipes any more. <see cref="VmProcessManager.SendInput"/> and the
+    /// output pump loop are meaningful for it exactly when ConsoleClient
+    /// is actually connected - see BuildArguments's own remarks for why
+    /// this moved off stdio redirection entirely (a real, reproducible
+    /// Windows-specific bug, not a style preference), and TryReattach for
+    /// why a TCP socket - unlike a pipe, which belonged to the app
+    /// instance that originally started this process and is gone once
+    /// that instance restarts - can be reconnected by a LATER app
+    /// instance too.</summary>
     public bool ConsoleMode { get; init; }
+
+    /// <summary>The local TCP port QEMU's console chardev listens on, set
+    /// whenever ConsoleMode is true (independent of whether anyone is
+    /// connected right now - QEMU's own "server=on,wait=off" keeps
+    /// listening regardless). Null otherwise.</summary>
+    public int? ConsolePort { get; init; }
+
+    /// <summary>The actual live connection to ConsolePort, or null before
+    /// the first connect attempt or after it drops. Mutable (not init-only):
+    /// TryReattach replaces this wholesale with a freshly connected client
+    /// rather than ever reusing one from a previous app instance.</summary>
+    public TcpClient? ConsoleClient { get; set; }
 
     /// <summary>Set when this VM was started with Display == "vnc" - QEMU
     /// was given "-display none -vnc 127.0.0.1:&lt;port - 5900&gt;" instead of
@@ -84,7 +106,8 @@ public class VmProcessManager : IEngine
         SupportsSmp: true,
         SupportsGuestDetail: true,
         SupportsSpeedMetric: false,
-        SupportsBareMetalElf: true);
+        SupportsBareMetalElf: true,
+        SupportsUefi: true);
 
     public bool CanHandle(EnvironmentConfig env) => env.EngineId == Id;
 
@@ -126,6 +149,8 @@ public class VmProcessManager : IEngine
 
     private static bool IsLinuxKernel(EnvironmentConfig e) => e.Workload.Kind == WorkloadKind.LinuxKernel;
     private static bool IsBareMetalElf(EnvironmentConfig e) => e.Workload.Kind == WorkloadKind.BareMetalElf;
+    private static bool IsUefiApplication(EnvironmentConfig e) => e.Workload.Kind == WorkloadKind.UefiApplication;
+    private static bool HasUefiProfile(EnvironmentConfig e) => !string.IsNullOrWhiteSpace(e.Firmware.UefiProfile);
 
     public IReadOnlyList<ConfigField> GetConfigSchema() => new List<ConfigField>
     {
@@ -134,6 +159,11 @@ public class VmProcessManager : IEngine
         new() { Key = "Platform.MachineType", Label = "Machine type", Type = FieldType.Text, Group = "Platform",
             Get = e => e.Platform.MachineType, Set = (e, v) => e.Platform.MachineType = (string)v!,
             Hint = "QEMU's -M/-machine value, e.g. \"virt\". Empty lets QEMU pick its own default - several architectures (aarch64/arm/riscv*) have none and need this set explicitly.",
+            // Checked IN ADDITION to DependsOn.IsRequired below (see
+            // ConfigField.RequiredWhen's own remarks) - OVMF needs "q35"
+            // specifically, independent of whatever Architecture alone
+            // would otherwise suggest/require.
+            RequiredWhen = HasUefiProfile,
             DependsOn = new FieldDependency
             {
                 OnKey = "Platform.Architecture",
@@ -156,7 +186,22 @@ public class VmProcessManager : IEngine
             Choices = new[] { "user", "none" } },
         new() { Key = "Firmware.FirmwarePath", Label = "Firmware / BIOS", Type = FieldType.FilePath, Group = "Firmware",
             Get = e => e.Firmware.FirmwarePath, Set = (e, v) => e.Firmware.FirmwarePath = (string)v!,
-            FileFilter = "Firmware/BIOS images (*.fd;*.bin;*.rom;*.elf)|*.fd;*.bin;*.rom;*.elf|All files (*.*)|*.*" },
+            FileFilter = "Firmware/BIOS images (*.fd;*.bin;*.rom;*.elf)|*.fd;*.bin;*.rom;*.elf|All files (*.*)|*.*",
+            Hint = "Ignored whenever UEFI profile below is set - OVMF boots from UEFI code/vars below instead, not a plain -bios image." },
+        new() { Key = "Firmware.UefiProfile", Label = "UEFI profile", Type = FieldType.Choice, Group = "Firmware",
+            Get = e => e.Firmware.UefiProfile, Set = (e, v) => e.Firmware.UefiProfile = (string)v!,
+            Choices = new[] { "", "OVMF", "OVMF-SecureBoot" },
+            Hint = "\"\" = no UEFI (Firmware / BIOS above applies instead). OVMF needs Architecture = x86_64 and Machine type = q35 - starting refuses any other combination." },
+        new() { Key = "Firmware.UefiCodePath", Label = "UEFI code (OVMF_CODE.fd)", Type = FieldType.FilePath, Group = "Firmware",
+            Get = e => e.Firmware.UefiCodePath, Set = (e, v) => e.Firmware.UefiCodePath = (string)v!,
+            FileFilter = "OVMF code (*.fd)|*.fd|All files (*.*)|*.*",
+            Hint = "Mounted read-only. Only meaningful when UEFI profile is set.",
+            RequiredWhen = HasUefiProfile },
+        new() { Key = "Firmware.UefiVarsTemplatePath", Label = "UEFI vars template (OVMF_VARS.fd)", Type = FieldType.FilePath, Group = "Firmware",
+            Get = e => e.Firmware.UefiVarsTemplatePath, Set = (e, v) => e.Firmware.UefiVarsTemplatePath = (string)v!,
+            FileFilter = "OVMF vars (*.fd)|*.fd|All files (*.*)|*.*",
+            Hint = "Copied once into this Environment's own NVRAM file the first time it starts, then left alone - use \"Reset UEFI variables\" to copy it again. Only meaningful when UEFI profile is set.",
+            RequiredWhen = HasUefiProfile },
         new() { Key = "Workload.DiskPath", Label = "Disk image", Type = FieldType.FilePath, Group = "Workload",
             Get = e => e.Workload.DiskPath, Set = (e, v) => e.Workload.DiskPath = (string)v!,
             FileFilter = "Disk images (*.qcow2;*.img;*.raw;*.vmdk;*.vdi;*.vhdx)|*.qcow2;*.img;*.raw;*.vmdk;*.vdi;*.vhdx|All files (*.*)|*.*" },
@@ -186,6 +231,11 @@ public class VmProcessManager : IEngine
             FileFilter = "ELF files (*.elf)|*.elf|All files (*.*)|*.*",
             Hint = "Runs this ELF directly, no kernel/firmware/bootloader at all (-bios none -kernel).",
             VisibleWhen = IsBareMetalElf, RequiredWhen = IsBareMetalElf },
+        new() { Key = "Workload.EfiAppPath", Label = "UEFI application (.efi)", Type = FieldType.FilePath, Group = "Workload",
+            Get = e => e.Workload.EfiAppPath, Set = (e, v) => e.Workload.EfiAppPath = (string)v!,
+            FileFilter = "EFI applications (*.efi)|*.efi|All files (*.*)|*.*",
+            Hint = "Exposed to OVMF as EFI/BOOT/BOOTX64.EFI on a small virtual FAT disk, so it auto-boots. Leave empty to land in the UEFI Shell instead - also a valid Environment.",
+            VisibleWhen = IsUefiApplication },
         new() { Key = "Debug.Display", Label = "Display backend", Type = FieldType.Choice, Group = "Debug",
             Get = e => e.Debug.Display, Set = (e, v) => e.Debug.Display = (string)v!,
             Choices = new[] { "gtk", "sdl", "console", "vnc" } },
@@ -278,8 +328,16 @@ public class VmProcessManager : IEngine
         if (binary == null)
             return $"No qemu-system-{vm.Platform.Architecture}.exe found in {qemuDir}.";
 
+        var (uefiError, uefiNvramPath, uefiFatBootDir) = PrepareUefiState(vm);
+        if (uefiError != null) return uefiError;
+
         var qmpPort = GetFreeTcpPort();
         var consoleMode = vm.Debug.Display == "console";
+        // Resolved the same no-collision way as qmpPort above - see
+        // BuildArguments's own remarks for why this is a TCP chardev
+        // socket now, not "-serial stdio" tied to this process's own
+        // stdio pipes.
+        var consolePort = consoleMode ? GetFreeTcpPort() : (int?)null;
         // VNC display numbers are host-port-minus-5900 (QEMU's own
         // convention), not a port directly - picking a free TCP port first
         // and subtracting 5900 keeps this using the same no-collision
@@ -291,7 +349,7 @@ public class VmProcessManager : IEngine
         // as vncPort above - resolved once here, at Start time, never
         // written back into the saved Environment.
         var gdbPort = vm.Debug.GdbEnabled ? (vm.Debug.GdbPort != 0 ? vm.Debug.GdbPort : GetFreeTcpPort()) : (int?)null;
-        var args = BuildArguments(vm, qmpPort, vncPort, gdbPort);
+        var args = BuildArguments(vm, qmpPort, vncPort, gdbPort, consolePort, uefiNvramPath, uefiFatBootDir);
 
         var psi = new ProcessStartInfo
         {
@@ -299,9 +357,6 @@ public class VmProcessManager : IEngine
             UseShellExecute = false,
             CreateNoWindow = true,
             WorkingDirectory = qemuDir,
-            RedirectStandardOutput = consoleMode,
-            RedirectStandardInput = consoleMode,
-            RedirectStandardError = consoleMode,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
 
@@ -315,7 +370,7 @@ public class VmProcessManager : IEngine
             return $"Failed to start QEMU: {ex.Message}";
         }
 
-        var running = new RunningVm { Process = process, QmpPort = qmpPort, State = VmRunState.Starting, ConsoleMode = consoleMode, VncPort = vncPort, GdbPort = gdbPort };
+        var running = new RunningVm { Process = process, QmpPort = qmpPort, State = VmRunState.Starting, ConsoleMode = consoleMode, ConsolePort = consolePort, VncPort = vncPort, GdbPort = gdbPort };
         _running[vm.Id] = running;
         process.Exited += (_, _) => OnProcessExited(vm.Id);
         process.EnableRaisingEvents = true;
@@ -331,17 +386,21 @@ public class VmProcessManager : IEngine
             QmpPort = qmpPort,
             VncPort = vncPort,
             GdbPort = gdbPort,
+            ConsolePort = consolePort,
         });
 
-        if (consoleMode)
+        if (consolePort.HasValue)
         {
-            // QEMU's serial chardev ("-serial stdio") writes the guest's
-            // virtual COM1 straight through - raw guest bytes, not
-            // necessarily valid UTF-8, so these are read as a byte stream
-            // rather than through a text StreamReader, same as
-            // RiscvEmuProcessManager's pump.
-            _ = PumpAsync(vm.Id, process.StandardOutput.BaseStream);
-            _ = PumpAsync(vm.Id, process.StandardError.BaseStream);
+            // QEMU needs a brief moment to open this listener too - same
+            // retry budget as QMP below. Connects exactly once here, at
+            // Start; TryReattach does the same thing again later for a VM
+            // this app instance did not itself start.
+            running.ConsoleClient = await ConnectConsoleSocketWithRetryAsync(consolePort.Value, process);
+            if (running.ConsoleClient != null)
+                // Guest serial bytes - not necessarily valid UTF-8 - read
+                // as a byte stream rather than through a text StreamReader,
+                // same as RiscvEmuProcessManager's own pump.
+                _ = PumpAsync(vm.Id, running.ConsoleClient.GetStream());
         }
 
         var vncSuffix = vncPort.HasValue ? $" VNC: 127.0.0.1:{vncPort} - connect with any VNC client; closing that client (or never opening one) does not stop the VM." : "";
@@ -471,7 +530,12 @@ public class VmProcessManager : IEngine
     public void SendInput(string vmId, byte[] data)
     {
         if (!_running.TryGetValue(vmId, out var running) || !running.ConsoleMode || running.Process.HasExited) return;
-        var stream = running.Process.StandardInput.BaseStream;
+        // Null before the first connect attempt finishes, or after a
+        // dropped connection with no later reconnect (TryReattach) yet -
+        // a no-op in either case, the same as this always was for a VM
+        // not actually in console mode at all.
+        if (running.ConsoleClient is not { Connected: true } client) return;
+        var stream = client.GetStream();
         lock (running.WriteChainLock)
         {
             running.WriteChain = running.WriteChain.ContinueWith(_ => SendPacedAsync(stream, data)).Unwrap();
@@ -542,7 +606,10 @@ public class VmProcessManager : IEngine
         }
         catch
         {
-            // The pipe going away just means the process exited.
+            // The stream going away just means the process exited (or,
+            // for the console chardev socket, that the connection dropped -
+            // SendInput/OutputReceived simply go quiet until/unless a
+            // later TryReattach reconnects it).
         }
     }
 
@@ -597,6 +664,10 @@ public class VmProcessManager : IEngine
         {
             running.State = VmRunState.Stopped;
             _running.Remove(vmId);
+            // The console chardev socket dies with the process anyway
+            // (QEMU is gone) - disposing it here just closes our own end
+            // promptly instead of waiting on the OS to notice.
+            try { running.ConsoleClient?.Dispose(); } catch (Exception) { }
         }
         RuntimeStateStore.Delete(vmId);
         StateChanged?.Invoke();
@@ -645,12 +716,45 @@ public class VmProcessManager : IEngine
             return false;
         }
 
+        // Unlike the old "-serial stdio" pipe (which belonged to the app
+        // instance that originally started this process, gone the moment
+        // that instance exits), QEMU's console chardev is a plain TCP
+        // socket it keeps listening on ("server=on,wait=off") regardless
+        // of who - or whether anyone - is connected. A synchronous
+        // Connect with a short timeout, not the Start-time retry loop:
+        // this process has already been running for a while by the time
+        // anything reattaches to it, so the listener is either there
+        // already or genuinely never coming back - there is nothing here
+        // worth retrying for seconds over, the way a QEMU that JUST
+        // launched (Start) still might open its listener a moment late.
+        TcpClient? consoleClient = null;
+        if (state.ConsolePort is { } consolePort)
+        {
+            try
+            {
+                var client = new TcpClient();
+                if (client.ConnectAsync(IPAddress.Loopback, consolePort).Wait(TimeSpan.FromSeconds(2)) && client.Connected)
+                    consoleClient = client;
+                else
+                    client.Dispose();
+            }
+            catch (Exception)
+            {
+                // No console output after reattach is not fatal - Stop/
+                // Force Stop/live QMP status all still work regardless
+                // (see this method's own class remarks); the user can
+                // still restart the Environment to get a live console.
+            }
+        }
+
         var running = new RunningVm
         {
             Process = process,
             QmpPort = state.QmpPort ?? 0,
             State = VmRunState.Running,
-            ConsoleMode = false,
+            ConsoleMode = state.ConsolePort.HasValue,
+            ConsolePort = state.ConsolePort,
+            ConsoleClient = consoleClient,
             VncPort = state.VncPort,
             GdbPort = state.GdbPort,
             // A freshly-started process has accumulated ~0 CPU time, so
@@ -665,6 +769,9 @@ public class VmProcessManager : IEngine
         _running[vm.Id] = running;
         process.EnableRaisingEvents = true;
         process.Exited += (_, _) => OnProcessExited(vm.Id);
+
+        if (consoleClient != null)
+            _ = PumpAsync(vm.Id, consoleClient.GetStream());
 
         // Closes the narrow race where the process exited between
         // GetProcessById and EnableRaisingEvents - Exited would never fire
@@ -704,6 +811,33 @@ public class VmProcessManager : IEngine
         return null;
     }
 
+    /// <summary>Connects to QEMU's own console chardev socket - at Start
+    /// (passing the just-launched process, so a QEMU that fails to come
+    /// up at all is not retried for the full budget pointlessly) or at
+    /// TryReattach (no process handle needed there: the caller already
+    /// confirmed it is alive by PID). Same 30x200ms budget as
+    /// ConnectQmpWithRetryAsync, for the same reason (QEMU needs a
+    /// brief moment to open each of its listeners after the process
+    /// starts).</summary>
+    private static async Task<TcpClient?> ConnectConsoleSocketWithRetryAsync(int port, Process? process)
+    {
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            if (process?.HasExited == true) return null;
+            try
+            {
+                var client = new TcpClient();
+                await client.ConnectAsync(IPAddress.Loopback, port);
+                return client;
+            }
+            catch
+            {
+                await Task.Delay(200);
+            }
+        }
+        return null;
+    }
+
     private static int GetFreeTcpPort()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -713,7 +847,229 @@ public class VmProcessManager : IEngine
         return port;
     }
 
-    private static List<string> BuildArguments(EnvironmentConfig vm, int qmpPort, int? vncPort, int? gdbPort)
+    /// <summary>Everything the "Firmware / UEFI" template (roadmap item 4)
+    /// needs that is not pure argument-building: refuses incompatible
+    /// combinations (OVMF needs Architecture = x86_64 + Machine type =
+    /// q35 - its pflash-based boot does not work on QEMU's older "pc"
+    /// chipset the way a plain -bios image does, so GetConfigSchema's own
+    /// soft RequiredWhen hint is not enough on its own - ConfigField has
+    /// no mechanism for a hard cross-field save-time error, only this
+    /// start-time one), provisions this Environment's own NVRAM file
+    /// (copied once from Firmware.UefiVarsTemplatePath, then left alone
+    /// on every later start), and stages the UEFI application workload's
+    /// own virtual FAT disk (EFI/BOOT/BOOTX64.EFI) - refreshed on every
+    /// start, so an updated Workload.EfiAppPath is always picked up.
+    /// Returns (error, null, null) on any failure - BuildArguments is
+    /// never reached in that case, since the error is StartAsync's own
+    /// return value instead of a QEMU process ever launching.</summary>
+    private static (string? Error, string? NvramPath, string? FatBootDir) PrepareUefiState(EnvironmentConfig vm)
+    {
+        if (!HasUefiProfile(vm)) return (null, null, null);
+
+        if (!string.Equals(vm.Platform.Architecture, "x86_64", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(vm.Platform.MachineType, "q35", StringComparison.OrdinalIgnoreCase))
+        {
+            return ($"UEFI profile \"{vm.Firmware.UefiProfile}\" needs Architecture = x86_64 and Machine type = q35 (currently \"{vm.Platform.Architecture}\" / \"{vm.Platform.MachineType}\").", null, null);
+        }
+
+        if (string.IsNullOrWhiteSpace(vm.Firmware.UefiCodePath) || !File.Exists(vm.Firmware.UefiCodePath))
+            return ($"UEFI code file not found: \"{vm.Firmware.UefiCodePath}\".", null, null);
+
+        var nvramPath = Path.Combine(AppPaths.NvramDir, vm.Id + ".fd");
+        if (!File.Exists(nvramPath))
+        {
+            if (string.IsNullOrWhiteSpace(vm.Firmware.UefiVarsTemplatePath) || !File.Exists(vm.Firmware.UefiVarsTemplatePath))
+                return ($"UEFI vars template file not found: \"{vm.Firmware.UefiVarsTemplatePath}\".", null, null);
+            try
+            {
+                Directory.CreateDirectory(AppPaths.NvramDir);
+                File.Copy(vm.Firmware.UefiVarsTemplatePath, nvramPath, overwrite: false);
+            }
+            catch (Exception ex)
+            {
+                return ($"Could not create this Environment's own UEFI NVRAM file: {ex.Message}", null, null);
+            }
+        }
+
+        string? fatBootDir = null;
+        if (vm.Workload.Kind == WorkloadKind.UefiApplication)
+        {
+            // Workload.EfiAppPath itself, or - only when that is empty -
+            // a shell.efi conveniently sitting right next to UefiCodePath
+            // (true of the rust-osdev/ovmf-prebuilt layout this project's
+            // own scripts/fetch-ovmf.ps1 uses - see vision/NEXT.md) so
+            // "no workload" lands in an actual UEFI Shell rather than
+            // depending on any particular OVMF build's own internal menu
+            // (confirmed directly: the OVMF build fetch-ovmf.ps1 gets does
+            // not bake one in, only ships it as this separate file).
+            var sourceEfi = !string.IsNullOrWhiteSpace(vm.Workload.EfiAppPath) && File.Exists(vm.Workload.EfiAppPath)
+                ? vm.Workload.EfiAppPath
+                : FindShellEfiNextTo(vm.Firmware.UefiCodePath);
+            if (sourceEfi != null)
+            {
+                try
+                {
+                    var bootDir = Path.Combine(AppPaths.UefiBootDir, vm.Id);
+                    var efiBootDir = Path.Combine(bootDir, "EFI", "BOOT");
+                    Directory.CreateDirectory(efiBootDir);
+                    File.Copy(sourceEfi, Path.Combine(efiBootDir, "BOOTX64.EFI"), overwrite: true);
+                    fatBootDir = bootDir;
+                }
+                catch (Exception ex)
+                {
+                    return ($"Could not stage the UEFI application's own boot folder: {ex.Message}", null, null);
+                }
+            }
+            // Neither EfiAppPath nor a shell.efi next to UefiCodePath -
+            // no FAT disk at all; OVMF's own "no bootable option" screen
+            // is the result, still a valid (if less convenient)
+            // Environment - see WorkloadKind.UefiApplication's own
+            // remarks.
+        }
+
+        return (null, nvramPath, fatBootDir);
+    }
+
+    private static string? FindShellEfiNextTo(string uefiCodePath)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(uefiCodePath);
+            if (dir == null) return null;
+            var candidate = Path.Combine(dir, "shell.efi");
+            return File.Exists(candidate) ? candidate : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Deletes this Environment's own UEFI NVRAM file and FAT
+    /// boot staging folder, if either exists - called from VmService.Delete
+    /// (this is internal UEFI state with no meaning once its own
+    /// Environment is gone, unlike a disk, which deliberately survives -
+    /// see AppPaths.NvramDir/UefiBootDir's own remarks). A static method,
+    /// not an instance one: deleting an Environment never needs a running
+    /// VmProcessManager instance's own _running dictionary, only these two
+    /// paths.</summary>
+    /// <summary>The "Firmware / UEFI" New Environment template's own
+    /// defaults (roadmap item 4) - a plain static method, not inlined
+    /// into MainWindow.xaml.cs's own NewButton_Click, specifically so
+    /// QemuManager.SelfTest can exercise it directly: two real bugs
+    /// (Display staying "gtk" instead of "console", confirmed directly
+    /// by hand - and, separately, OvmfLocator never finding choco's own
+    /// bundled OVMF at all, fixed there) slipped through exactly
+    /// because nothing had ever created a draft Environment this way
+    /// and checked the result before this method existed. OVMF needs
+    /// q35/x86_64 specifically (see StartAsync's own compatibility
+    /// check); Kind = UefiApplication switches on Workload.EfiAppPath's
+    /// own VisibleWhen; Display = "console" because every bit of this
+    /// template's own UI/SelfTest/manual-test coverage is built around
+    /// seeing the Shell/hello.efi output in this app's own terminal, not
+    /// a separate QEMU window. UefiCodePath/UefiVarsTemplatePath are
+    /// only filled in when OvmfLocator actually finds a build next to
+    /// settings.QemuDir - left empty otherwise, same as every other
+    /// optional path field in this app, for the user to Browse to by
+    /// hand.</summary>
+    public static void ApplyUefiTemplateDefaults(EnvironmentConfig vm, AppSettings settings)
+    {
+        vm.Platform.Architecture = "x86_64";
+        vm.Platform.MachineType = "q35";
+        vm.Workload.Kind = WorkloadKind.UefiApplication;
+        vm.Firmware.UefiProfile = "OVMF";
+        vm.Debug.Display = "console";
+        if (OvmfLocator.FindDefault(settings.QemuDir, vm.Firmware.UefiProfile) is { } found)
+        {
+            vm.Firmware.UefiCodePath = found.CodePath;
+            vm.Firmware.UefiVarsTemplatePath = found.VarsPath;
+        }
+    }
+
+    public static void DeleteUefiState(string vmId)
+    {
+        // Recycled, not deleted outright - see CLAUDE.md's own "Real
+        // user data" section and RecycleBin's own remarks. The NVRAM
+        // file in particular can carry real, non-trivially-regenerable
+        // state (boot order, Secure Boot keys, ...); the FAT boot
+        // staging folder is only ever a disposable copy of the user's
+        // own EfiAppPath, but there is no reason to treat it
+        // differently here.
+        try { RecycleBin.Delete(Path.Combine(AppPaths.NvramDir, vmId + ".fd")); }
+        catch (Exception) { }
+        try { RecycleBin.Delete(Path.Combine(AppPaths.UefiBootDir, vmId)); }
+        catch (Exception) { }
+    }
+
+    /// <summary>Closes this Environment's own console connection (if any)
+    /// without touching the Environment itself - QEMU's own chardev
+    /// socket keeps listening regardless ("server=on,wait=off"), so a
+    /// later TryReattach can simply reconnect. Used by
+    /// QemuManager.SelfTest to accurately exercise that reconnect: a real
+    /// app restart closes this same socket from the OS side the instant
+    /// the old process's own handles go away, which nothing else would
+    /// ever do inside one continuously-running SelfTest process. A no-op
+    /// for a VM that is not running, or not in console mode.</summary>
+    /// <summary>Quits the real qemu-system-*.exe process cleanly via its
+    /// own QMP "quit" command, instead of SIGKILL (ForceStop) - lets the
+    /// process (and whatever pflash/disk writes it still had buffered)
+    /// exit through its own normal path rather than being killed
+    /// outright. Used by QemuManager.SelfTest to compare NVRAM
+    /// persistence across an abrupt kill vs. a clean exit specifically -
+    /// not wired to any UI action today: ForceStop (SIGKILL) remains
+    /// this app's own only real "stop it now" path for an Environment
+    /// with no graceful OS-level shutdown of its own to ask for instead
+    /// (see Workload.SupportsGracefulShutdown).</summary>
+    public async Task<bool> QuitViaQmpAsync(string vmId)
+    {
+        if (!_running.TryGetValue(vmId, out var running)) return false;
+        try
+        {
+            await using var qmp = new QmpClient();
+            await qmp.ConnectAsync(running.QmpPort);
+            await qmp.QuitAsync();
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    public void DisconnectConsole(string vmId)
+    {
+        if (!_running.TryGetValue(vmId, out var running)) return;
+        try { running.ConsoleClient?.Dispose(); } catch (Exception) { }
+        running.ConsoleClient = null;
+    }
+
+    /// <summary>"Reset UEFI variables" (EnvironmentDetail) - deletes this
+    /// Environment's own NVRAM file so the next Start copies a fresh one
+    /// from Firmware.UefiVarsTemplatePath again. Refuses while running:
+    /// a live QEMU process has that exact file open/mapped at that point,
+    /// and deleting it out from under one would be at best a no-op
+    /// (Windows keeps the open handle valid regardless) and at worst
+    /// surprising - same reasoning as EnvironmentEditWindow's own
+    /// Edit-while-running refusal.</summary>
+    public string ResetUefiVariables(EnvironmentConfig vm)
+    {
+        if (IsRunning(vm.Id)) return "Stop the Environment before resetting its UEFI variables.";
+        var nvramPath = Path.Combine(AppPaths.NvramDir, vm.Id + ".fd");
+        try
+        {
+            // Recycled, not deleted outright - see CLAUDE.md's own
+            // "Real user data" section.
+            if (!RecycleBin.Delete(nvramPath))
+                return "Could not reset UEFI variables: the Recycle Bin operation failed.";
+            return "UEFI variables reset - a fresh copy will be made from the vars template the next time this Environment starts.";
+        }
+        catch (Exception ex)
+        {
+            return $"Could not reset UEFI variables: {ex.Message}";
+        }
+    }
+
+    private static List<string> BuildArguments(EnvironmentConfig vm, int qmpPort, int? vncPort, int? gdbPort, int? consolePort, string? uefiNvramPath, string? uefiFatBootDir)
     {
         var args = new List<string>
         {
@@ -746,7 +1102,17 @@ public class VmProcessManager : IEngine
             args.Add("-M");
             args.Add(vm.Platform.MachineType);
         }
-        if (!string.IsNullOrWhiteSpace(vm.Workload.ElfPath))
+        if (uefiNvramPath != null)
+        {
+            // OVMF's own boot mechanism - two pflash drives, never -bios
+            // at all. PrepareUefiState already refused to start the
+            // process if UefiCodePath/the Architecture+MachineType
+            // combination were not all in order, so these are known-good
+            // by the time BuildArguments runs.
+            args.Add("-drive"); args.Add($"if=pflash,format=raw,readonly=on,file={vm.Firmware.UefiCodePath}");
+            args.Add("-drive"); args.Add($"if=pflash,format=raw,file={uefiNvramPath}");
+        }
+        else if (!string.IsNullOrWhiteSpace(vm.Workload.ElfPath))
         {
             // A bare-metal ELF has no firmware/bootloader at all -
             // Firmware.FirmwarePath has no meaning for this workload and
@@ -761,15 +1127,37 @@ public class VmProcessManager : IEngine
             args.Add(vm.Firmware.FirmwarePath);
         }
 
-        if (vm.Debug.Display == "console")
+        if (vm.Debug.Display == "console" && consolePort.HasValue)
         {
             // No gtk/sdl window at all - the guest's serial port (COM1)
-            // becomes this process's own stdio, which ConsoleWindow then
-            // shows live. "-monitor none" keeps QEMU's human monitor from
-            // also trying to multiplex onto the same stream; QMP (above)
-            // is this app's only control channel either way.
+            // is reachable over a local TCP chardev socket, which
+            // ConsoleWindow then shows live (StartAsync connects right
+            // after launching the process). Deliberately NOT "-serial
+            // stdio" with this process's own stdio redirected, the way
+            // this worked before: confirmed directly that on Windows, a
+            // bare \r or \n written to that redirected pipe is silently
+            // dropped before QEMU's own chardev ever sees it (every other
+            // byte, including Backspace, goes through fine) - harmless
+            // for a Linux guest's own tty (icrnl converts \r itself,
+            // guest-side, regardless), but fatal for a UEFI Shell
+            // Environment (roadmap item 4), which needs a bare CR to
+            // submit a command and has no tty layer to do that
+            // translation for it. The same bytes over this TCP socket
+            // instead (confirmed directly, both plain and through this
+            // app's own SendInput/SendPacedAsync) do not have this
+            // problem - see QemuManager/ARCHITECTURE_AUDIT.md's own note.
+            // A real bonus, not just a workaround: "server=on,wait=off"
+            // keeps this socket listening regardless of who (if anyone)
+            // is connected, so a VM reattached after this app restarts
+            // can reconnect and show live output again too (TryReattach) -
+            // something the old stdio pipe could never do, since that
+            // pipe belonged to the app instance that is now gone.
+            // "-monitor none" keeps QEMU's human monitor from also trying
+            // to multiplex onto this same chardev; QMP (above) is this
+            // app's only control channel either way.
             args.Add("-display"); args.Add("none");
-            args.Add("-serial"); args.Add("stdio");
+            args.Add("-chardev"); args.Add($"socket,id=consolesock,host=127.0.0.1,port={consolePort},server=on,wait=off");
+            args.Add("-serial"); args.Add("chardev:consolesock");
             args.Add("-monitor"); args.Add("none");
         }
         else if (vm.Debug.Display == "vnc" && vncPort.HasValue)
@@ -797,6 +1185,18 @@ public class VmProcessManager : IEngine
         {
             args.Add("-cdrom");
             args.Add(vm.Workload.CdromPath);
+        }
+
+        if (uefiFatBootDir != null)
+        {
+            // QEMU's own virtual FAT block device - the directory's
+            // contents (just EFI/BOOT/BOOTX64.EFI, see PrepareUefiState)
+            // served live as a FAT filesystem, no actual disk image file
+            // involved. if=virtio to match Workload.DiskPath's own
+            // interface choice above, for the same reason: one interface
+            // convention, not a different one just for this drive.
+            args.Add("-drive");
+            args.Add($"file=fat:rw:{uefiFatBootDir},format=raw,if=virtio");
         }
 
         // Boots this kernel directly, bypassing firmware/bootloader -

@@ -18,6 +18,15 @@ public enum WorkloadKind
     /// <summary>A bare ELF with no kernel/firmware at all (+ optional
     /// disk) - the "Bare-metal / Embedded" template, roadmap item 3.</summary>
     BareMetalElf,
+
+    /// <summary>A .efi application exposed to UEFI firmware via a
+    /// virtual FAT disk - the "Firmware / UEFI" template, roadmap item 4.
+    /// Only meaningful together with Firmware.UefiProfile set. EfiAppPath
+    /// itself may be empty: OVMF then has nothing of its own to auto-boot
+    /// and falls back to an actual UEFI Shell instead (see
+    /// VmProcessManager.StartAsync's own remarks) - also a valid
+    /// Environment, not an error.</summary>
+    UefiApplication,
 }
 
 /// <summary>What runs on the <see cref="Platform"/> - a disk/ISO (the
@@ -88,14 +97,23 @@ public class Workload
     /// leave empty for every other template.</summary>
     public string ElfPath { get; set; } = "";
 
-    /// <summary>False for Kind == BareMetalElf: a bare ELF has no OS/
-    /// shell to type ShutdownCommand into (riscv-emu's own graceful
-    /// shutdown) and no ACPI handler to react to a QMP power button
-    /// event either (QEMU's own graceful shutdown) - "Shut Down" has
-    /// nothing to actually ask the guest for in either case, only Force
-    /// Stop makes sense. A computed property, not stored state - derived
-    /// straight from Kind, so there is nothing here for a migration step
-    /// to keep in sync.</summary>
+    /// <summary>Path to a .efi application to expose to UEFI firmware
+    /// via a virtual FAT disk (EFI/BOOT/BOOTX64.EFI) so it auto-boots -
+    /// the "Firmware / UEFI" template (roadmap item 4). Empty is valid:
+    /// see WorkloadKind.UefiApplication's own remarks. Only meaningful
+    /// for Kind == UefiApplication.</summary>
+    public string EfiAppPath { get; set; } = "";
+
+    /// <summary>False for Kind == BareMetalElf or UefiApplication: a bare
+    /// ELF has no OS/shell to type ShutdownCommand into (riscv-emu's own
+    /// graceful shutdown) and no ACPI handler to react to a QMP power
+    /// button event either (QEMU's own graceful shutdown); a .efi
+    /// application or the UEFI Shell it falls back to are no different -
+    /// neither is an OS with an ACPI power-button handler of its own.
+    /// "Shut Down" has nothing to actually ask the guest for in any of
+    /// these, only Force Stop makes sense. A computed property, not
+    /// stored state - derived straight from Kind, so there is nothing
+    /// here for a migration step to keep in sync.</summary>
     [JsonIgnore]
-    public bool SupportsGracefulShutdown => Kind != WorkloadKind.BareMetalElf;
+    public bool SupportsGracefulShutdown => Kind != WorkloadKind.BareMetalElf && Kind != WorkloadKind.UefiApplication;
 }

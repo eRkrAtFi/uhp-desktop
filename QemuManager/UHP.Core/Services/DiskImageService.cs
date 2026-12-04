@@ -123,7 +123,10 @@ public static class DiskImageService
         try
         {
             if (!File.Exists(path)) return $"{path} no longer exists.";
-            File.Delete(path);
+            // Recycled, not deleted outright - see CLAUDE.md's own "Real
+            // user data" section: a disk image is exactly the kind of
+            // file a future caller of this must be able to get back.
+            if (!RecycleBin.Delete(path)) return $"Could not delete {path}: the Recycle Bin operation failed.";
             return $"Deleted {path}.";
         }
         catch (Exception ex)

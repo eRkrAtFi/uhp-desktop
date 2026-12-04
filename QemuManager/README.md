@@ -236,13 +236,26 @@ second, freshly-constructed one (standing in for "the app restarted"), and
 confirming that instance can query it over QMP and stop it, neither of
 which it could do from empty in-memory state alone.
 
-One real limitation, not an oversight: a reattached VM has no stdio pipes -
-those belonged to the OS process handle the original app instance held,
-which is gone. `ConsoleMode` is always `false` for a reattached VM even if
-its `Display` is `"console"`, so console input/output stay inert until it
-is stopped and started again by this app. Stop, Force Stop, and live QMP
-status are unaffected - those only need the process handle and (for a real
-QEMU VM) the QMP port, both of which are reattached correctly.
+A real QEMU VM's console now reattaches too (PR #11): its guest serial
+console runs over a local TCP chardev socket QEMU itself keeps listening
+on (`server=on,wait=off`), not this process's own stdio pipe any more
+(see `ARCHITECTURE_AUDIT.md`'s own note on why that pipe had to go
+regardless - a real, reproducible Windows bug, not a style choice) - so a
+fresh `VmProcessManager` instance can simply reconnect to it, confirmed
+directly in `QemuManager.SelfTest` the same way QMP reattachment already
+was: start one with a first instance, hand it to a second (standing in
+for "the app restarted"), and watch live output flow again.
+
+One real limitation left, not an oversight: a reattached **riscv-emu**
+VM still has no stdio pipes - those belonged to the OS process handle
+the original app instance held, which is gone, and riscv-emu's own
+console has not moved off that pipe the way QEMU's just did.
+`ConsoleMode` is `false` for a reattached riscv-emu VM even though its
+`Display` is always `"console"` there, so console input/output stay
+inert until it is stopped and started again by this app. Stop, Force
+Stop, and live QMP status are unaffected for either engine - those only
+need the process handle and (for QEMU) the QMP port, both of which are
+reattached correctly regardless.
 
 ## Closing the audit's remaining low-priority items
 

@@ -27,7 +27,7 @@ namespace QemuManager;
 /// several VMs (the detail page, switching between them) does not re-pay
 /// WebView2's own startup cost each time.
 /// </summary>
-public partial class TerminalControl : UserControl
+public partial class TerminalControl : UserControl, IDisposable
 {
     private IConsoleSource? _source;
     private string? _vmId;
@@ -152,6 +152,22 @@ public partial class TerminalControl : UserControl
         }
         _source = null;
         _vmId = null;
+    }
+
+    /// <summary>Releases WebView2's own native resources (the
+    /// CoreWebView2Controller/browser-process connection) outright -
+    /// WPF does not cascade Dispose through its own visual tree the way
+    /// WinForms would, so without this call, they are only ever cleaned
+    /// up by a finalizer, on no particular schedule. Confirmed directly
+    /// to matter: this app's own main window taking noticeably longer
+    /// than it should to actually exit after being closed - every
+    /// TerminalControl this app ever creates (ConsoleWindow's own, and
+    /// the detail page's single reused preview instance) must have this
+    /// called once it is truly done with, not just Detach()ed.</summary>
+    public void Dispose()
+    {
+        Detach();
+        Webview.Dispose();
     }
 
     private void OnOutputReceived(string vmId, byte[] data)

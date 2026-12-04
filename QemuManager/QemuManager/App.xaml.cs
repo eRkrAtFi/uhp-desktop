@@ -41,7 +41,18 @@ public partial class App : Application
         // Shutdown() here, during Startup, keeps that from happening,
         // rather than flashing a second window briefly before closing
         // it.
-        var singleInstance = SingleInstanceGuard.TryAcquire(AppPaths.AppDataDir);
+        //
+        // WaitingForExit (not plain TryAcquire): a just-closed previous
+        // instance can take a few seconds to actually finish exiting
+        // (draining its own background VM-status polling, WebView2's
+        // own native teardown, ... - see VmService.Dispose/TerminalControl.
+        // Dispose's own remarks for what this app now disposes
+        // explicitly on Closing specifically to keep that window short).
+        // Reported directly: closing this app and immediately starting
+        // it again showed the "already running" behavior instead of
+        // just starting, because the previous process's own window was
+        // already gone but it had not quite finished exiting yet.
+        var singleInstance = SingleInstanceGuard.TryAcquireWaitingForExit(AppPaths.AppDataDir, TimeSpan.FromSeconds(5));
         if (!singleInstance.Acquired)
         {
             BringToForeground(singleInstance.OtherInstancePid);

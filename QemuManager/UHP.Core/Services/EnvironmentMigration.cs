@@ -56,8 +56,15 @@ public static class EnvironmentMigration
     /// 1: the original Environment/Platform/Workload/Debug split.
     /// 2 (v0.4.1): Workload.KernelPath/InitrdPath/KernelCmdline became
     /// real fields for QEMU too (see VmProcessManager's own
-    /// GetConfigSchema) - see MigrateV1ToV2 for what a v1 file needs.</summary>
-    public const int CurrentSchemaVersion = 2;
+    /// GetConfigSchema) - see MigrateV1ToV2 for what a v1 file needs.
+    /// 3 (UEFI development, roadmap item 4): Firmware.UefiProfile/
+    /// UefiCodePath/UefiVarsTemplatePath and Workload.EfiAppPath added -
+    /// see MigrateV2ToV3. No field transformation needed (an old v2 file
+    /// simply has none of these yet, and their own C# defaults already
+    /// cover that), only the version number itself moves forward - the
+    /// whole reason this bump exists at all is IsFromNewerSchema below,
+    /// not any migration step actually doing something.</summary>
+    public const int CurrentSchemaVersion = 3;
 
     /// <summary>True if the raw JSON for one config file predates this
     /// schema version and needs converting before use - checked directly
@@ -68,6 +75,20 @@ public static class EnvironmentMigration
         !root.TryGetProperty(nameof(EnvironmentConfig.SchemaVersion), out var v)
         || v.ValueKind != JsonValueKind.Number
         || v.GetInt32() < CurrentSchemaVersion;
+
+    /// <summary>True if this EnvironmentConfig was saved by a build newer
+    /// than this one (SchemaVersion ahead of what this build's own model
+    /// knows about) - confirmed directly as a real risk, not hypothetical:
+    /// System.Text.Json's default deserialization silently drops unknown
+    /// JSON properties rather than failing, so an older build can load a
+    /// newer-schema file (e.g. one with UEFI fields) without error and
+    /// then, on the very next Save, silently write it back out missing
+    /// everything it did not recognize. EnvironmentStore.Save refuses to
+    /// write such a config at all - this predicate is what callers (the
+    /// UI's own Edit flow in particular) should check first, so the
+    /// refusal shows up as a clear message rather than an exception from
+    /// deep inside Save.</summary>
+    public static bool IsFromNewerSchema(EnvironmentConfig env) => env.SchemaVersion > CurrentSchemaVersion;
 
     /// <summary>The actual field-by-field conversion - every
     /// LegacyVmConfig field lands in exactly one place in the v1 shape,
@@ -178,6 +199,19 @@ public static class EnvironmentMigration
         }
 
         env.SchemaVersion = 2;
+        return env;
+    }
+
+    /// <summary>UEFI development (roadmap item 4): Firmware.UefiProfile/
+    /// UefiCodePath/UefiVarsTemplatePath and Workload.EfiAppPath are new
+    /// fields, not a reshaping of anything that already existed - a v2
+    /// file simply never had them, and their own property defaults ("")
+    /// are exactly what a v2 Environment should get. Nothing to move or
+    /// rewrite, only the version number itself needs to move forward.</summary>
+    public static EnvironmentConfig MigrateV2ToV3(EnvironmentConfig env)
+    {
+        if (env.SchemaVersion >= 3) return env;
+        env.SchemaVersion = 3;
         return env;
     }
 }
