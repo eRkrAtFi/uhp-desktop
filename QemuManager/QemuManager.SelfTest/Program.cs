@@ -2058,6 +2058,15 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
             var survived = dumpOut.Contains("SelfTestVar");
             Console.WriteLine($"{label}: variable survives the restart: {survived} (expected: True)");
 
+            // ResetUefiVariables correctly refuses ("Stop the Environment
+            // before resetting its UEFI variables.") while the VM is
+            // still running - confirmed directly: without this stop, the
+            // call was a silent no-op and the variable never actually
+            // got reset, which looked like a persistence bug but was a
+            // bug in this test, not in ResetUefiVariables itself.
+            Console.WriteLine(persistSvc2.ForceStop(nvramVm));
+            var resetStopDeadline = DateTime.UtcNow.AddSeconds(8);
+            while (DateTime.UtcNow < resetStopDeadline && persistSvc2.GetState(nvramVm) != VmState.Stopped) await Task.Delay(100);
             Console.WriteLine($"{label}: {persistSvc2.ResetUefiVariables(nvramVm)}");
             IVmService persistSvc3 = new VmService();
             Console.WriteLine($"{label} (after reset): {await persistSvc3.StartAsync(nvramVm, uefiSettings)}");
