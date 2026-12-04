@@ -73,6 +73,20 @@ fix (add the missing `mount` lines to `/etc/inittab`) needs a new guest image
 release and is tracked for a future `fix/guest-network` branch targeting
 `guest-images-v2`, not done here.
 
+## Known issue: OVMF's own setup/front-page menu renders at a fixed 80x25, terminal has artifacts beyond that
+
+Noticed during PR #11's own manual testing: OVMF's Boot Manager Front
+Page (reached once `examples/uefi-hello`'s `hello.efi` returns and BDS
+finds no further boot option - expected OVMF behavior, not a bug) draws
+at a fixed 80x25 text-mode size. `TerminalControl`'s xterm.js instance
+auto-fits (`FitAddon`) to whatever pixel area the WebView2 control
+actually has, which is usually larger than exactly 80x25 cells once
+the console window is maximized/resized - the extra cells OVMF itself
+never draws into show up as uninitialized gray blocks in the bottom-
+right. Relevant once a fixed 80x25 terminal size for UEFI Environments
+specifically is implemented (planned) - that would also fix this
+artifact as a side effect, not just a cosmetic one.
+
 ## Known issue: `make gdb-test` skips on CI (lldb crashes there)
 
 CI's own choco-installed lldb.exe exits with an access violation
