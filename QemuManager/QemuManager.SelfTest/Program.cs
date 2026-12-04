@@ -2007,6 +2007,22 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         // under either stop method, until the user explicitly resets it.
         string CleanAnsi(string s) => Regex.Replace(s, "\u001b\\[[0-9;]*[A-Za-z]", "");
 
+        // Strips everything up to and including the first occurrence of the
+        // exact command text just sent - the UEFI Shell echoes typed input
+        // back character-by-character, the same way the riscv-emu console
+        // scenarios above do (see AfterEcho there for the full remarks).
+        // Without this, a raw post-send buffer for e.g.
+        // "dmpstore -guid ... SelfTestVar" always contains the literal text
+        // "SelfTestVar" from the echoed command itself, regardless of what
+        // dmpstore actually reports - exactly the bug that made the earlier
+        // "survives: True" result meaningless (it would have printed True
+        // even if the variable had never persisted at all).
+        string AfterEcho(string raw, string command)
+        {
+            var echoIndex = raw.IndexOf(command, StringComparison.Ordinal);
+            return echoIndex < 0 ? raw : raw.Substring(echoIndex + command.Length);
+        }
+
         async Task<string> RunShellCommand(IVmService svc, string vmId, string command, int waitMs = 2000)
         {
             var before = svc.GetConsoleBuffer(vmId).Length;
@@ -2014,8 +2030,22 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
             await Task.Delay(300);
             svc.SendInput(vmId, new byte[] { 0x0D });
             await Task.Delay(waitMs);
-            return CleanAnsi(svc.GetConsoleBuffer(vmId).Substring(before));
+            return AfterEcho(CleanAnsi(svc.GetConsoleBuffer(vmId).Substring(before)), command);
         }
+
+        const string NvramTestGuid = "12345678-1234-1234-1234-123456789abc";
+
+        // A bare .Contains("SelfTestVar") would still match even after
+        // AfterEcho strips the typed command line itself - the Shell's own
+        // "ERROR: ... not found" text could in principle mention the name
+        // too. The real, structural signature of dmpstore having actually
+        // printed a stored value is the GUID-qualified variable name (only
+        // dmpstore's "found it" output ever prints the name this way) together
+        // with a "DataSize =" header, which only appears on a line reporting
+        // real stored data.
+        bool DmpstoreFoundVariable(string dumpOutput) =>
+            dumpOutput.Contains($"{NvramTestGuid}:SelfTestVar", StringComparison.OrdinalIgnoreCase)
+            && dumpOutput.Contains("DataSize =");
 
         async Task WaitForNvramShellPrompt(IVmService svc, string vmId)
         {
@@ -2024,8 +2054,6 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
                 await Task.Delay(100);
             await Task.Delay(1500); // settle, confirmed necessary earlier in this investigation
         }
-
-        const string NvramTestGuid = "12345678-1234-1234-1234-123456789abc";
 
         async Task<bool> RunNvramPersistenceCheck(string label, Func<IVmService, EnvironmentConfig, Task> stopAction)
         {
@@ -2045,9 +2073,18 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
 
             Console.WriteLine($"{label}: {await persistSvc1.StartAsync(nvramVm, uefiSettings)}");
             await WaitForNvramShellPrompt(persistSvc1, nvramVm.Id);
+
+            // Positive control for DmpstoreFoundVariable itself: on a fresh
+            // copy of the vars template, before setvar has ever run, the
+            // exact same dmpstore command must report nothing - proving
+            // this detector can actually fail, not just always find
+            // whatever it is told to look for (which is exactly how the
+            // earlier bare .Contains("SelfTestVar") check was broken).
+            var dumpBeforeSet = await RunShellCommand(persistSvc1, nvramVm.Id, $"dmpstore -guid {NvramTestGuid} SelfTestVar");
+            var baselineOk = Check(DmpstoreFoundVariable(dumpBeforeSet), false, $"{label}: positive control - dmpstore finds nothing for SelfTestVar before it is ever set");
+
             var setOut = await RunShellCommand(persistSvc1, nvramVm.Id, $"setvar SelfTestVar -guid {NvramTestGuid} -nv -bs =01");
-            var setOk = setOut.Contains("Shell>") && !setOut.Contains("Unable to set");
-            Console.WriteLine($"{label}: setvar succeeded: {setOk} (expected: True)");
+            var setOk = Check(setOut.Contains("Shell>") && !setOut.Contains("Unable to set"), true, $"{label}: setvar succeeded");
 
             await stopAction(persistSvc1, nvramVm);
 
@@ -2055,30 +2092,35 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
             Console.WriteLine($"{label} (after stop): {await persistSvc2.StartAsync(nvramVm, uefiSettings)}");
             await WaitForNvramShellPrompt(persistSvc2, nvramVm.Id);
             var dumpOut = await RunShellCommand(persistSvc2, nvramVm.Id, $"dmpstore -guid {NvramTestGuid} SelfTestVar");
-            var survived = dumpOut.Contains("SelfTestVar");
-            Console.WriteLine($"{label}: variable survives the restart: {survived} (expected: True)");
+            var survived = Check(DmpstoreFoundVariable(dumpOut), true, $"{label}: variable survives the restart");
 
             // ResetUefiVariables correctly refuses ("Stop the Environment
             // before resetting its UEFI variables.") while the VM is
             // still running - confirmed directly: without this stop, the
             // call was a silent no-op and the variable never actually
             // got reset, which looked like a persistence bug but was a
-            // bug in this test, not in ResetUefiVariables itself.
+            // bug in this test, not in ResetUefiVariables itself. ForceStop
+            // here only requests termination - the loop below is what
+            // actually confirms the process is gone (GetState reads
+            // VmProcessManager's own _running dict, which only drops this
+            // VM once its real Process.Exited event has fired) before
+            // Reset is ever called.
             Console.WriteLine(persistSvc2.ForceStop(nvramVm));
             var resetStopDeadline = DateTime.UtcNow.AddSeconds(8);
             while (DateTime.UtcNow < resetStopDeadline && persistSvc2.GetState(nvramVm) != VmState.Stopped) await Task.Delay(100);
-            Console.WriteLine($"{label}: {persistSvc2.ResetUefiVariables(nvramVm)}");
+            var resetMsg = persistSvc2.ResetUefiVariables(nvramVm);
+            var resetOk = Check(resetMsg.StartsWith("UEFI variables reset", StringComparison.Ordinal), true, $"{label}: ResetUefiVariables succeeded", $" (actual: {resetMsg})");
+
             IVmService persistSvc3 = new VmService();
             Console.WriteLine($"{label} (after reset): {await persistSvc3.StartAsync(nvramVm, uefiSettings)}");
             await WaitForNvramShellPrompt(persistSvc3, nvramVm.Id);
             var dumpAfterReset = await RunShellCommand(persistSvc3, nvramVm.Id, $"dmpstore -guid {NvramTestGuid} SelfTestVar");
-            var goneAfterReset = !dumpAfterReset.Contains("SelfTestVar");
-            Console.WriteLine($"{label}: variable is gone after Reset UEFI variables: {goneAfterReset} (expected: True)");
+            var goneAfterReset = Check(DmpstoreFoundVariable(dumpAfterReset), false, $"{label}: variable is gone after Reset UEFI variables");
 
             persistSvc3.ForceStop(nvramVm);
             await Task.Delay(500);
             VmProcessManager.DeleteUefiState(nvramVm.Id);
-            return setOk && survived && goneAfterReset;
+            return baselineOk && setOk && survived && resetOk && goneAfterReset;
         }
 
         if (File.Exists(uefiCodePath) && File.Exists(uefiVarsTemplatePath))
