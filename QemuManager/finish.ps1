@@ -64,11 +64,26 @@ function Invoke-StepWithTimeout {
         [string[]]$ArgumentList = @(),
         [Parameter(Mandatory)] [int]$TimeoutMinutes
     )
-    $proc = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -NoNewWindow -PassThru -RedirectStandardInput "NUL"
+    # Start-Process's own -RedirectStandardInput validates the path
+    # through the FileSystem provider, which rejects the NUL device
+    # outright ("parameter ... has a value that is not valid") whether
+    # given bare or as a \\.\NUL device path - confirmed directly. Using
+    # System.Diagnostics.Process directly and immediately closing
+    # StandardInput achieves the same thing (any read gets instant EOF
+    # instead of blocking) without going through that validation at all.
+    # Stdout/stderr are left unredirected so they still inherit this
+    # script's own console handles, same as before.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    foreach ($a in $ArgumentList) { $psi.ArgumentList.Add($a) }
+    $psi.RedirectStandardInput = $true
+    $psi.UseShellExecute = $false
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $proc.StandardInput.Close()
     $finished = $proc.WaitForExit($TimeoutMinutes * 60 * 1000)
     if (-not $finished) {
-        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-        throw "'$StepName' did not finish within $TimeoutMinutes minute(s) and was killed. Stdin is redirected from NUL, so this is a real hang (or a genuinely stuck build/test), not a prompt waiting on input - investigate before re-running."
+        $proc.Kill($true)
+        throw "'$StepName' did not finish within $TimeoutMinutes minute(s) and was killed. Stdin is closed (immediate EOF for any read), so this is a real hang (or a genuinely stuck build/test), not a prompt waiting on input - investigate before re-running."
     }
     if ($proc.ExitCode -ne 0) { throw "'$StepName' exited with code $($proc.ExitCode)" }
 }
