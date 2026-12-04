@@ -47,15 +47,47 @@ if (-not $AllowDirty) {
     }
 }
 
+function Invoke-StepWithTimeout {
+    # Runs an external command with stdin explicitly redirected from NUL
+    # and a bounded wall-clock timeout, so a step that silently blocks on
+    # input (a NuGet credential prompt falling back to the console, or
+    # anything else) fails loudly instead of hanging this script forever
+    # under a non-interactive host - confirmed directly to happen: a
+    # finish.ps1 -AllowDirty run sat for 30+ minutes with zero CPU and no
+    # child process, with nothing in this script's own source reading
+    # from the console. Stdout/stderr are left attached to this script's
+    # own console handles (not captured here) so output still streams
+    # through unchanged, including into `finish.ps1 2>&1 | Out-File`.
+    param(
+        [Parameter(Mandatory)] [string]$StepName,
+        [Parameter(Mandatory)] [string]$FilePath,
+        [string[]]$ArgumentList = @(),
+        [Parameter(Mandatory)] [int]$TimeoutMinutes
+    )
+    $proc = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -NoNewWindow -PassThru -RedirectStandardInput "NUL"
+    $finished = $proc.WaitForExit($TimeoutMinutes * 60 * 1000)
+    if (-not $finished) {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        throw "'$StepName' did not finish within $TimeoutMinutes minute(s) and was killed. Stdin is redirected from NUL, so this is a real hang (or a genuinely stuck build/test), not a prompt waiting on input - investigate before re-running."
+    }
+    if ($proc.ExitCode -ne 0) { throw "'$StepName' exited with code $($proc.ExitCode)" }
+}
+
 Write-Host "`n=== Build ===" -ForegroundColor Cyan
-dotnet build QemuManager.SelfTest/QemuManager.SelfTest.csproj -c Release
-if ($LASTEXITCODE -ne 0) { throw "SelfTest build failed" }
-dotnet build QemuManager/QemuManager.csproj -c Release
-if ($LASTEXITCODE -ne 0) { throw "QemuManager build failed" }
+Invoke-StepWithTimeout -StepName "SelfTest build" -TimeoutMinutes 5 -FilePath "dotnet" `
+    -ArgumentList @("build", "QemuManager.SelfTest/QemuManager.SelfTest.csproj", "-c", "Release")
+Invoke-StepWithTimeout -StepName "QemuManager build" -TimeoutMinutes 5 -FilePath "dotnet" `
+    -ArgumentList @("build", "QemuManager/QemuManager.csproj", "-c", "Release")
 
 Write-Host "`n=== SelfTest ===" -ForegroundColor Cyan
-dotnet QemuManager.SelfTest/bin/Release/net8.0/QemuManager.SelfTest.dll $QemuDir $RiscvEmuDir
-if ($LASTEXITCODE -ne 0) { throw "SelfTest itself exited non-zero (a genuine assertion FAIL, or an unhandled exception - see its own 'N PASS / M FAIL' summary line above for which)" }
+# SelfTest has a real pass/fail exit code (nonzero on any FAIL or an
+# unhandled exception - see its own "N PASS / M FAIL / K KNOWN-FAIL"
+# summary line above for which), propagated by Invoke-StepWithTimeout's
+# own generic exit-code check below. Generous timeout: it boots several
+# real QEMU/OVMF VMs in sequence (UEFI Shell, NVRAM persistence round
+# trips, console reattach).
+Invoke-StepWithTimeout -StepName "SelfTest run" -TimeoutMinutes 20 -FilePath "dotnet" `
+    -ArgumentList @("QemuManager.SelfTest/bin/Release/net8.0/QemuManager.SelfTest.dll", $QemuDir, $RiscvEmuDir)
 
 Write-Host "`n=== Publish ===" -ForegroundColor Cyan
 # Explicit Git Bash, not whatever plain "bash" resolves to - on this
@@ -66,8 +98,7 @@ Write-Host "`n=== Publish ===" -ForegroundColor Cyan
 # script.
 $gitBash = "C:\Program Files\Git\bin\bash.exe"
 if (-not (Test-Path $gitBash)) { throw "Git Bash not found at '$gitBash' - publish-safely.sh needs it" }
-& $gitBash publish-safely.sh
-if ($LASTEXITCODE -ne 0) { throw "publish-safely.sh failed - publish/ may not reflect this change" }
+Invoke-StepWithTimeout -StepName "publish-safely.sh" -TimeoutMinutes 10 -FilePath $gitBash -ArgumentList @("publish-safely.sh")
 
 Write-Host "`n=== Published version ===" -ForegroundColor Cyan
 $publishedExe = Join-Path $PSScriptRoot "publish\QemuManager.exe"
