@@ -344,21 +344,51 @@ public class VmProcessManager : IEngine
             _ = PumpAsync(vm.Id, process.StandardError.BaseStream);
         }
 
+        var vncSuffix = vncPort.HasValue ? $" VNC: 127.0.0.1:{vncPort} - connect with any VNC client; closing that client (or never opening one) does not stop the VM." : "";
+
         // QEMU needs a brief moment to open its QMP listener after the
-        // process starts; poll instead of guessing a fixed delay.
-        var connected = await TryConnectQmpWithRetryAsync(qmpPort, process);
-        // Running either way, whether or not QMP came up in time: QMP is a
-        // control channel, not proof of guest health, so a guest that is
-        // actually fine but merely slow to open its QMP port should not be
-        // reported as anything other than Running (see the returned message
-        // below for how that distinction is still surfaced to the caller).
+        // process starts; poll instead of guessing a fixed delay. The
+        // guest's own vCPU cannot run yet (-S, above) - it is simply not
+        // possible for this to lose a race against guest completion any
+        // more, so a QMP connection that still never comes up within this
+        // budget means QEMU itself is genuinely broken, not "fine but
+        // slow": it must not be left sitting paused forever on a channel
+        // nothing can ever use to resume or control it.
+        var qmp = await ConnectQmpWithRetryAsync(qmpPort, process);
+        if (qmp == null)
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+            return "Could not start: QEMU's QMP control channel never came up, so the guest was never resumed - the process has been terminated." + vncSuffix;
+        }
+
+        try
+        {
+            await qmp.ContAsync();
+        }
+        catch (Exception ex)
+        {
+            await qmp.DisposeAsync();
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+            return $"Could not start: QMP connected but \"cont\" failed ({ex.Message}) - the process has been terminated." + vncSuffix;
+        }
+        await qmp.DisposeAsync();
+
+        // A guest that runs to completion in well under a second (the
+        // bare-metal-ELF case this whole change exists for) can still
+        // legitimately have already exited by the time cont's own round
+        // trip returns - that is a real, successful run, not a failure to
+        // report as "QMP did not come up" (which could no longer even be
+        // true at this point: cont just succeeded). OnProcessExited (wired
+        // above) owns _running/RuntimeStateStore/StateChanged either way;
+        // this only decides what message to return.
+        if (process.HasExited)
+        {
+            return $"Started and already exited (exit code {process.ExitCode})." + vncSuffix;
+        }
+
         running.State = VmRunState.Running;
         StateChanged?.Invoke();
-
-        var vncSuffix = vncPort.HasValue ? $" VNC: 127.0.0.1:{vncPort} - connect with any VNC client; closing that client (or never opening one) does not stop the VM." : "";
-        return connected
-            ? "Started." + vncSuffix
-            : "Started, but QEMU's QMP control channel did not come up in time; Stop will fall back to force-terminate." + vncSuffix;
+        return "Started." + vncSuffix;
     }
 
     /// <summary>The "host:port" a running VM's VNC server is listening on,
@@ -649,23 +679,29 @@ public class VmProcessManager : IEngine
         return true;
     }
 
-    private static async Task<bool> TryConnectQmpWithRetryAsync(int port, Process process)
+    /// <summary>Returns a connected, still-open QmpClient (the caller must
+    /// dispose it once done, same as every other QMP call site in this
+    /// class) rather than just a bool - StartAsync needs to send "cont" on
+    /// this exact connection once it is up, not merely confirm one was
+    /// briefly possible and then throw it away.</summary>
+    private static async Task<QmpClient?> ConnectQmpWithRetryAsync(int port, Process process)
     {
         for (var attempt = 0; attempt < 30; attempt++)
         {
-            if (process.HasExited) return false;
+            if (process.HasExited) return null;
+            var probe = new QmpClient();
             try
             {
-                await using var probe = new QmpClient();
                 await probe.ConnectAsync(port);
-                return true;
+                return probe;
             }
             catch
             {
+                await probe.DisposeAsync();
                 await Task.Delay(200);
             }
         }
-        return false;
+        return null;
     }
 
     private static int GetFreeTcpPort()
@@ -687,6 +723,16 @@ public class VmProcessManager : IEngine
             "-accel", vm.Platform.Accelerator,
             "-qmp", $"tcp:127.0.0.1:{qmpPort},server,nowait",
             "-boot", $"order={vm.Workload.BootOrder}",
+            // Every QEMU VM now starts paused at reset, resumed only once
+            // this app's own QMP connection is confirmed up (StartAsync's
+            // own cont call) - closes a real race where a very short-lived
+            // guest (e.g. a trivial bare-metal ELF) could run to completion
+            // and exit before the QMP retry loop ever connected at all,
+            // confirmed directly: that guest exits at ~360ms, well inside
+            // QMP's own several-second retry budget, yet QMP never once
+            // connected in 10+ seconds of trying - not a slow QMP, a guest
+            // that could never be seen running before it was already gone.
+            "-S",
         };
 
         // Several architectures have no usable default machine type/firmware
