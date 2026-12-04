@@ -36,6 +36,22 @@ only in that point-in-time document:
   the disk registry (PR #7) cover one engine's own local disks, not
   shared or remote storage.
 
+## Known issue: riscv-emu guest image never mounts /proc or /sys (quarantined test)
+
+[Issue #13](https://github.com/eRkrAtFi/uhp-desktop/issues/13) - the guest
+image's `/etc/inittab` (customized for getty autologin) dropped the standard
+Buildroot sysinit lines that mount `/proc` and `/sys` before `rcS` runs.
+Confirmed directly: `ps`/`ls /sys/class/net` are empty right up until either
+is mounted by hand, at which point `eth0`/`udhcpc` both work immediately with
+no further waiting - this is why boot-time DHCP (and `/etc/network/nfs_check`'s
+`sed /proc/mounts` line) never works, not a riscv-emu network-stack or
+udhcpc-retry bug. `QemuManager.SelfTest`'s Scenario 3 ping check is quarantined
+(named explicitly, see its own comment) pending a fix - it still runs every
+time and surfaces as a labeled KNOWN-FAIL rather than a silent skip. The actual
+fix (add the missing `mount` lines to `/etc/inittab`) needs a new guest image
+release and is tracked for a future `fix/guest-network` branch targeting
+`guest-images-v2`, not done here.
+
 ## Known issue: `make gdb-test` skips on CI (lldb crashes there)
 
 CI's own choco-installed lldb.exe exits with an access violation
