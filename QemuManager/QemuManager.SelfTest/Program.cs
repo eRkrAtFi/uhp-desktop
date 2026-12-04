@@ -77,13 +77,20 @@ bool CheckKnownFail(bool actual, bool expected, string label, string issueUrl, s
 try
 {
 
-var qemuDir = args.Length > 0 ? args[0] : @"C:\Program Files\qemu";
-// riscv-emu/ lives as a sibling of QemuManager/ in this repo, so this
-// relative guess resolves correctly when run the documented way (`dotnet
-// run` from the QemuManager.SelfTest directory) without hardcoding an
-// absolute path; pass it explicitly as a second argument if it lives
-// somewhere else.
-var riscvEmuDir = args.Length > 1 ? args[1] : Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "riscv-emu"));
+// Path.GetFullPath on both, regardless of where each came from: ci.yml
+// passes riscvEmuDir as the literal relative string "..\riscv-emu", and a
+// relative path means something different depending on which process's own
+// WorkingDirectory it is later resolved against. riscv-emu.exe's own
+// WorkingDirectory happens to be riscvEmuDir itself, so a relative elfPath/
+// kernelPath built from it still accidentally resolves - but qemu-system-*
+// .exe's WorkingDirectory is qemuDir, a completely unrelated directory, so
+// the exact same relative path resolves to nonsense there and QEMU exits
+// immediately with "could not load kernel", never reaching QMP at all.
+// This silently passed before the gate existed (nothing checked the exit
+// code), and still passes locally for anyone who only ever runs this from
+// the documented absolute-default working directory (the gap never shows).
+var qemuDir = Path.GetFullPath(args.Length > 0 ? args[0] : @"C:\Program Files\qemu");
+var riscvEmuDir = Path.GetFullPath(args.Length > 1 ? args[1] : Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "riscv-emu"));
 Console.WriteLine($"QEMU dir: {qemuDir}");
 Console.WriteLine($"LooksLikeQemuDir: {QemuLocator.LooksLikeQemuDir(qemuDir)}");
 
