@@ -30,11 +30,7 @@ if ($LASTEXITCODE -ne 0) { throw "QemuManager build failed" }
 
 Write-Host "`n=== SelfTest ===" -ForegroundColor Cyan
 dotnet QemuManager.SelfTest/bin/Release/net8.0/QemuManager.SelfTest.dll $QemuDir $RiscvEmuDir
-if ($LASTEXITCODE -ne 0) { throw "SelfTest itself exited non-zero" }
-# SelfTest has no single pass/fail exit code of its own today (it prints
-# True/False per assertion rather than failing the process) - its full
-# output above is what actually needs reading, this just confirms the
-# process ran to completion rather than crashing partway through.
+if ($LASTEXITCODE -ne 0) { throw "SelfTest itself exited non-zero (a genuine assertion FAIL, or an unhandled exception - see its own 'N PASS / M FAIL' summary line above for which)" }
 
 Write-Host "`n=== Publish ===" -ForegroundColor Cyan
 # Explicit Git Bash, not whatever plain "bash" resolves to - on this

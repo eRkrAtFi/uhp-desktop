@@ -30,6 +30,27 @@ Environment.SetEnvironmentVariable("QEMUMANAGER_DATA_DIR", Path.Combine(Path.Get
 // no trailing space and no separate banner text any more).
 const string GuestPrompt = "riscv-emu#";
 
+// The gate this whole file exists to be: before this, nothing here ever
+// incremented any counter or set a nonzero exit code on its own - every
+// failed assertion was just a "False" in printed text that finish.ps1 and
+// CI both only ever treated as "the process didn't crash," never as an
+// actual failure (confirmed directly: a run with several failing
+// assertions still exited 0). Check() is the one place a pass/fail is
+// ever recorded - every assertion in this file must go through it rather
+// than a bare Console.WriteLine, or it silently does not count.
+var passCount = 0;
+var failCount = 0;
+bool Check(bool actual, bool expected, string label, string note = "")
+{
+    var ok = actual == expected;
+    if (ok) passCount++; else failCount++;
+    Console.WriteLine($"{label}: {actual} (expected: {expected}{note})");
+    return ok;
+}
+
+try
+{
+
 var qemuDir = args.Length > 0 ? args[0] : @"C:\Program Files\qemu";
 // riscv-emu/ lives as a sibling of QemuManager/ in this repo, so this
 // relative guess resolves correctly when run the documented way (`dotnet
@@ -113,7 +134,7 @@ if (reattached)
 }
 
 var neverStartedVm = new EnvironmentConfig { Name = "selftest-never-started" };
-Console.WriteLine($"TryReattach for a VM that was never started: {secondInstanceManager.TryReattach(neverStartedVm)} (expected: False)");
+Check(secondInstanceManager.TryReattach(neverStartedVm), false, "TryReattach for a VM that was never started");
 
 Console.WriteLine($"\nriscv-emu dir: {riscvEmuDir}");
 Console.WriteLine("\n--- RiscvEmu engine (ARCHITECTURE_AUDIT.md recommendation #5) ---");
@@ -166,7 +187,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
         }
 
         var riscvNeverStarted = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-riscv-never-started" };
-        Console.WriteLine($"TryReattach for a RiscvEmu VM that was never started: {riscvManager2.TryReattach(riscvNeverStarted)} (expected: False)");
+        Check(riscvManager2.TryReattach(riscvNeverStarted), false, "TryReattach for a RiscvEmu VM that was never started");
 
         // --- Scenario coverage requested after Phase 0's UI overhaul: does
         // a real shell boot actually work end to end through the new
@@ -291,7 +312,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
                 var before = console.Length;
                 SendLine(mgr, vmId, "uname -a");
                 var reply = await WaitForNewText(console, before, "uname -a", 4000);
-                Console.WriteLine($"uname -a reply contains 'riscv64': {reply.Contains("riscv64")} (raw: {reply.Trim()})");
+                Check(reply.Contains("riscv64"), true, "uname -a reply contains 'riscv64'", $" (raw: {reply.Trim()})");
             }
             mgr.ForceStop(vm1);
             await Task.Delay(300);
@@ -317,7 +338,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             var oldVm = EnvironmentMigration.MigrateFromJson(oldJson);
             Console.WriteLine($"Deserialized old-format VM - DiskPath='{oldVm.Workload.DiskPath}' NetworkMode='{oldVm.Platform.NetworkMode}' MemoryMB={oldVm.Platform.MemoryMB}");
             var (vmId, console, mgr) = await BootToShell(oldVm, 100000);
-            Console.WriteLine($"Old-format VM reached '{GuestPrompt}' prompt: {console.ToString().Contains(GuestPrompt)}");
+            Check(console.ToString().Contains(GuestPrompt), true, $"Old-format VM reached '{GuestPrompt}' prompt");
             mgr.ForceStop(oldVm);
             await Task.Delay(300);
         }
@@ -351,7 +372,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
                 // boot-time DHCP) before pinging at all; ping run with no
                 // address yet is this test's own race, not a network bug.
                 var gotIpv4 = await WaitForEth0Ipv4Async(console, vmId, mgr, 20000);
-                Console.WriteLine($"eth0 has an IPv4 address within 20s of reaching the shell (BR2_SYSTEM_DHCP finished on its own): {gotIpv4} (expected: True)");
+                Check(gotIpv4, true, "eth0 has an IPv4 address within 20s of reaching the shell (BR2_SYSTEM_DHCP finished on its own)");
 
                 if (!gotIpv4)
                 {
@@ -370,7 +391,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
                     before = console.Length;
                     SendLine(mgr, vmId, "ping -c 1 10.0.2.2");
                     var pingReply = await WaitForText(console, before, "ping -c 1 10.0.2.2", 8000, t => t.Contains("1 packets transmitted"));
-                    Console.WriteLine($"ping -c 1 10.0.2.2 reply contains '1 packets transmitted': {pingReply.Contains("1 packets transmitted")} (raw: {pingReply.Trim()})");
+                    Check(pingReply.Contains("1 packets transmitted"), true, "ping -c 1 10.0.2.2 reply contains '1 packets transmitted'", $" (raw: {pingReply.Trim()})");
                 }
             }
             mgr.ForceStop(vm3);
@@ -444,12 +465,12 @@ if (QemuLocator.ListArchitectures(qemuDir).Contains("aarch64", StringComparer.Or
     var armManager1 = new VmProcessManager();
     Console.WriteLine($"aarch64, no MachineType set: {await armManager1.StartAsync(armNoMachine, qemuDir)}");
     await Task.Delay(500);
-    Console.WriteLine($"State (expected: Stopped - qemu-system-aarch64 refuses to start with no machine type): {armManager1.GetState(armNoMachine.Id)}");
+    Check(armManager1.GetState(armNoMachine.Id) == VmRunState.Stopped, true, $"State is Stopped - qemu-system-aarch64 refuses to start with no machine type", $" (actual: {armManager1.GetState(armNoMachine.Id)})");
 
     var armWithMachine = new EnvironmentConfig { Name = "selftest-arm-virt", Platform = new Platform { Architecture = "aarch64", MachineType = "virt", MemoryMB = 256, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "none" } };
     var armManager2 = new VmProcessManager();
     Console.WriteLine($"aarch64, MachineType \"virt\": {await armManager2.StartAsync(armWithMachine, qemuDir)}");
-    Console.WriteLine($"State (expected: Running): {armManager2.GetState(armWithMachine.Id)}");
+    Check(armManager2.GetState(armWithMachine.Id) == VmRunState.Running, true, "State is Running", $" (actual: {armManager2.GetState(armWithMachine.Id)})");
     if (armManager2.GetState(armWithMachine.Id) == VmRunState.Running)
         Console.WriteLine($"query-status: {await armManager2.QueryGuestStatusAsync(armWithMachine)}");
     Console.WriteLine(armManager2.ForceStop(armWithMachine));
@@ -539,23 +560,23 @@ Console.WriteLine("\n--- QMP timeout, the VmService-level half (DetectQmpTimeout
     var qmpTimeoutVm = new EnvironmentConfig { Name = "selftest-qmp-timeout" };
 
     var translated = qmpTimeoutService.DetectQmpTimeout(qmpTimeoutVm, "qmp-timeout");
-    Console.WriteLine($"\"qmp-timeout\" is translated to \"unknown\" for StatsReceived's own GuestDetail: {translated == "unknown"} (expected: True, actual: {translated})");
+    Check(translated == "unknown", true, "\"qmp-timeout\" is translated to \"unknown\" for StatsReceived's own GuestDetail", $", actual: {translated}");
     var timeoutRow = qmpTimeoutService.GetRecentTasks()[0];
-    Console.WriteLine($"Newest Recent Tasks row is the transition into timeout - Name == \"QMP timeout\", Target == the Environment's Name, Status == Failed: {timeoutRow.Name == "QMP timeout" && timeoutRow.Target == qmpTimeoutVm.Name && timeoutRow.Status == "Failed"} (expected: True)");
+    Check(timeoutRow.Name == "QMP timeout" && timeoutRow.Target == qmpTimeoutVm.Name && timeoutRow.Status == "Failed", true, "Newest Recent Tasks row is the transition into timeout - Name == \"QMP timeout\", Target == the Environment's Name, Status == Failed");
 
     qmpTimeoutService.DetectQmpTimeout(qmpTimeoutVm, "qmp-timeout");
     var afterRepeatRow = qmpTimeoutService.GetRecentTasks()[0];
-    Console.WriteLine($"A SECOND tick still reporting \"qmp-timeout\" adds no further row (no 2-second-interval spam) - newest row is still the same one: {afterRepeatRow.Id == timeoutRow.Id} (expected: True)");
+    Check(afterRepeatRow.Id == timeoutRow.Id, true, "A SECOND tick still reporting \"qmp-timeout\" adds no further row (no 2-second-interval spam) - newest row is still the same one");
 
     var recovered = qmpTimeoutService.DetectQmpTimeout(qmpTimeoutVm, "running");
-    Console.WriteLine($"Once QMP answers again, the real detail passes through unchanged: {recovered == "running"} (expected: True, actual: {recovered})");
+    Check(recovered == "running", true, "Once QMP answers again, the real detail passes through unchanged", $", actual: {recovered}");
     var recoveryRow = qmpTimeoutService.GetRecentTasks()[0];
-    Console.WriteLine($"A new, different row records the recovery itself, succeeded: {recoveryRow.Id != timeoutRow.Id && recoveryRow.Status == "Succeeded"} (expected: True)");
+    Check(recoveryRow.Id != timeoutRow.Id && recoveryRow.Status == "Succeeded", true, "A new, different row records the recovery itself, succeeded");
 
     var normalVm = new EnvironmentConfig { Name = "selftest-qmp-no-timeout" };
     var neverTimedOut = qmpTimeoutService.DetectQmpTimeout(normalVm, "running");
     var afterNoTimeoutRow = qmpTimeoutService.GetRecentTasks()[0];
-    Console.WriteLine($"An Environment that was never timed out gets no row at all for an ordinary tick - newest row is still the recovery one above: {afterNoTimeoutRow.Id == recoveryRow.Id && neverTimedOut == "running"} (expected: True)");
+    Check(afterNoTimeoutRow.Id == recoveryRow.Id && neverTimedOut == "running", true, "An Environment that was never timed out gets no row at all for an ordinary tick - newest row is still the recovery one above");
 }
 
 Console.WriteLine("\n--- VNC headless display mode ---");
@@ -622,10 +643,12 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
         draft.Name = "selftest-facade-crud";
         service.Save(draft);
         var afterSave = service.LoadAll();
-        Console.WriteLine($"LoadAll count after Save: {afterSave.Count} (expected: {before + 1}), contains the new VM: {afterSave.Any(v => v.Id == draft.Id)}");
+        Check(afterSave.Count == before + 1, true, $"LoadAll count after Save is {before + 1}", $", actual: {afterSave.Count}");
+        Check(afterSave.Any(v => v.Id == draft.Id), true, "LoadAll after Save contains the new VM");
         service.Delete(draft);
         var afterDelete = service.LoadAll();
-        Console.WriteLine($"LoadAll count after Delete: {afterDelete.Count} (expected: {before}), contains the deleted VM: {afterDelete.Any(v => v.Id == draft.Id)} (expected: False)");
+        Check(afterDelete.Count == before, true, $"LoadAll count after Delete is back to {before}", $", actual: {afterDelete.Count}");
+        Check(afterDelete.Any(v => v.Id == draft.Id), false, "LoadAll count after Delete contains the deleted VM");
     }
 
     var facadeKernelPath = Path.Combine(riscvEmuDir, "boot", "KernelImage");
@@ -635,17 +658,22 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
 
         var hw = service.GetHardwareDescription(facadeVmRiscv);
         Console.WriteLine($"GetHardwareDescription (riscv-emu): Engine={hw.EngineDisplayName}, Architecture={hw.Architecture}, CPU={hw.CpuDescription}, Accelerator={hw.AcceleratorDescription}, SupportsGuestDetail={hw.SupportsGuestDetail}, SupportsSpeedMetric={hw.SupportsSpeedMetric}");
-        Console.WriteLine($"  EngineDisplayName == riscv-emu: {hw.EngineDisplayName == "riscv-emu"}, Architecture == riscv64: {hw.Architecture == "riscv64"}, CPU mentions 1 hart: {hw.CpuDescription.Contains("1 hart")}, Accelerator mentions Interpreter: {hw.AcceleratorDescription.Contains("Interpreter")}, SupportsGuestDetail == False (no QMP-equivalent channel): {hw.SupportsGuestDetail == false}, SupportsSpeedMetric == True (own MIPS stats line): {hw.SupportsSpeedMetric == true}");
+        Check(hw.EngineDisplayName == "riscv-emu", true, "EngineDisplayName == riscv-emu");
+        Check(hw.Architecture == "riscv64", true, "Architecture == riscv64");
+        Check(hw.CpuDescription.Contains("1 hart"), true, "CPU mentions 1 hart");
+        Check(hw.AcceleratorDescription.Contains("Interpreter"), true, "Accelerator mentions Interpreter");
+        Check(hw.SupportsGuestDetail, false, "SupportsGuestDetail (no QMP-equivalent channel)");
+        Check(hw.SupportsSpeedMetric, true, "SupportsSpeedMetric (own MIPS stats line)");
 
-        Console.WriteLine($"GetConsoleAvailability before start: {service.GetConsoleAvailability(facadeVmRiscv).kind} (expected: NotRunning)");
+        Check(service.GetConsoleAvailability(facadeVmRiscv).kind == ConsoleAvailability.NotRunning, true, "GetConsoleAvailability before start", $" (actual: {service.GetConsoleAvailability(facadeVmRiscv).kind})");
 
         VmStats? lastStats = null;
         service.StatsReceived += (vmId, s) => { if (vmId == facadeVmRiscv.Id) lastStats = s; };
 
         var settings = new AppSettings { QemuDir = qemuDir, RiscvEmuDir = riscvEmuDir };
         Console.WriteLine(await service.StartAsync(facadeVmRiscv, settings));
-        Console.WriteLine($"GetState: {service.GetState(facadeVmRiscv)} (expected: Running)");
-        Console.WriteLine($"GetConsoleAvailability while running: {service.GetConsoleAvailability(facadeVmRiscv).kind} (expected: Stream - riscv-emu has no other display)");
+        Check(service.GetState(facadeVmRiscv) == VmState.Running, true, "GetState", $" (actual: {service.GetState(facadeVmRiscv)})");
+        Check(service.GetConsoleAvailability(facadeVmRiscv).kind == ConsoleAvailability.Stream, true, "GetConsoleAvailability while running (riscv-emu has no other display)", $" (actual: {service.GetConsoleAvailability(facadeVmRiscv).kind})");
 
         // VmService's own stats timer ticks every 2s - 3s guarantees at
         // least one tick, and riscv-emu's own stderr stats line (tied to
@@ -664,12 +692,13 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
         // once a window asks, so both already have data here with no
         // ConsoleWindow/detail page ever having been opened.
         var riscvHistory = service.GetCpuHistory(facadeVmRiscv.Id);
-        Console.WriteLine($"GetCpuHistory for riscv-emu: {riscvHistory.Count} sample(s) (expected: at least 1, since StatsReceived already fired above)");
+        Check(riscvHistory.Count >= 1, true, "GetCpuHistory for riscv-emu has at least 1 sample (StatsReceived already fired above)", $" (actual: {riscvHistory.Count})");
         var riscvConsole = service.GetConsoleBuffer(facadeVmRiscv.Id);
-        Console.WriteLine($"GetConsoleBuffer for riscv-emu: {riscvConsole.Length} char(s) captured (expected: > 0 - riscv-emu's own boot/SBI output)");
+        Check(riscvConsole.Length > 0, true, "GetConsoleBuffer for riscv-emu captured output (riscv-emu's own boot/SBI output)", $" (actual length: {riscvConsole.Length})");
         var riscvPreview = service.GetConsolePreview(facadeVmRiscv.Id, 15);
         var riscvPreviewLines = riscvPreview.Length == 0 ? 0 : riscvPreview.Split('\n').Length;
-        Console.WriteLine($"GetConsolePreview(15) line count: {riscvPreviewLines} (expected: <= 15), is a suffix of the full buffer: {riscvConsole.EndsWith(riscvPreview)}");
+        Check(riscvPreviewLines <= 15, true, "GetConsolePreview(15) line count", $" (actual: {riscvPreviewLines})");
+        Check(riscvConsole.EndsWith(riscvPreview), true, "GetConsolePreview(15) is a suffix of the full buffer");
 
         // facadeVmRiscv has no InitrdPath - it never reaches an
         // interactive shell at all, so it can never act on
@@ -683,11 +712,12 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
         // the same as the UI's own Force-Stop-on-timeout offer would.
         var shortTimeoutSettings = new AppSettings { QemuDir = qemuDir, RiscvEmuDir = riscvEmuDir, RiscvShutdownTimeoutSeconds = 5 };
         var shutdownResult = await service.ShutdownAsync(facadeVmRiscv, shortTimeoutSettings);
-        Console.WriteLine($"ShutdownAsync (no initrd, never reaches a shell): \"{shutdownResult.Message}\", TimedOut={shutdownResult.TimedOut} (expected: True)");
-        Console.WriteLine($"GetState right after timeout: {service.GetState(facadeVmRiscv)} (expected: Running - NOT auto-force-stopped)");
+        Console.WriteLine($"ShutdownAsync (no initrd, never reaches a shell): \"{shutdownResult.Message}\"");
+        Check(shutdownResult.TimedOut, true, "ShutdownAsync (no initrd, never reaches a shell) TimedOut");
+        Check(service.GetState(facadeVmRiscv) == VmState.Running, true, "GetState right after timeout (NOT auto-force-stopped)", $" (actual: {service.GetState(facadeVmRiscv)})");
         Console.WriteLine(service.ForceStop(facadeVmRiscv));
         await Task.Delay(300);
-        Console.WriteLine($"GetState after the explicit ForceStop cleanup: {service.GetState(facadeVmRiscv)} (expected: Stopped)");
+        Check(service.GetState(facadeVmRiscv) == VmState.Stopped, true, "GetState after the explicit ForceStop cleanup", $" (actual: {service.GetState(facadeVmRiscv)})");
 
         Console.WriteLine("\n--- ShutdownAsync: a real, responsive guest shuts itself down (process exits on its own, not via kill) ---");
         // facadeKernelPath/facadeInitrdPath, not the earlier kernelPath/
@@ -711,8 +741,9 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
             if (reachedShell)
             {
                 var graceful = await service.ShutdownAsync(shutdownVm, settings);
-                Console.WriteLine($"ShutdownAsync (\"{shutdownVm.Workload.ShutdownCommand}\"): \"{graceful.Message}\", TimedOut={graceful.TimedOut} (expected: False)");
-                Console.WriteLine($"GetState after a successful graceful shutdown: {service.GetState(shutdownVm)} (expected: Stopped - the guest exited on its own, nothing force-stopped it)");
+                Console.WriteLine($"ShutdownAsync (\"{shutdownVm.Workload.ShutdownCommand}\"): \"{graceful.Message}\"");
+                Check(graceful.TimedOut, false, "ShutdownAsync (real responsive guest) TimedOut");
+                Check(service.GetState(shutdownVm) == VmState.Stopped, true, "GetState after a successful graceful shutdown (the guest exited on its own, nothing force-stopped it)", $" (actual: {service.GetState(shutdownVm)})");
             }
             else
             {
@@ -738,17 +769,22 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
 
         var hw = service.GetHardwareDescription(facadeVmQemu);
         Console.WriteLine($"GetHardwareDescription (QEMU): Engine={hw.EngineDisplayName}, Architecture={hw.Architecture}, CPU={hw.CpuDescription}, Accelerator={hw.AcceleratorDescription}, SupportsGuestDetail={hw.SupportsGuestDetail}, SupportsSpeedMetric={hw.SupportsSpeedMetric}");
-        Console.WriteLine($"  EngineDisplayName == QEMU: {hw.EngineDisplayName == "QEMU"}, Architecture == x86_64: {hw.Architecture == "x86_64"}, CPU mentions core count: {hw.CpuDescription.Contains("1 core")}, Accelerator == tcg: {hw.AcceleratorDescription == "tcg"}, SupportsGuestDetail == True (QMP): {hw.SupportsGuestDetail == true}, SupportsSpeedMetric == False (no self-reported speed): {hw.SupportsSpeedMetric == false}");
+        Check(hw.EngineDisplayName == "QEMU", true, "EngineDisplayName == QEMU");
+        Check(hw.Architecture == "x86_64", true, "Architecture == x86_64");
+        Check(hw.CpuDescription.Contains("1 core"), true, "CPU mentions core count");
+        Check(hw.AcceleratorDescription == "tcg", true, "Accelerator == tcg");
+        Check(hw.SupportsGuestDetail, true, "SupportsGuestDetail (QMP)");
+        Check(hw.SupportsSpeedMetric, false, "SupportsSpeedMetric (no self-reported speed)");
 
         VmStats? lastStats = null;
         service.StatsReceived += (vmId, s) => { if (vmId == facadeVmQemu.Id) lastStats = s; };
 
         var settings = new AppSettings { QemuDir = qemuDir, RiscvEmuDir = riscvEmuDir };
         Console.WriteLine(await service.StartAsync(facadeVmQemu, settings));
-        Console.WriteLine($"GetState: {service.GetState(facadeVmQemu)} (expected: Running)");
-        Console.WriteLine($"GetConsoleAvailability with Display=none: {service.GetConsoleAvailability(facadeVmQemu).kind} (expected: ExternalWindow)");
+        Check(service.GetState(facadeVmQemu) == VmState.Running, true, "GetState", $" (actual: {service.GetState(facadeVmQemu)})");
+        Check(service.GetConsoleAvailability(facadeVmQemu).kind == ConsoleAvailability.ExternalWindow, true, "GetConsoleAvailability with Display=none", $" (actual: {service.GetConsoleAvailability(facadeVmQemu).kind})");
         var detail = await service.GetGuestDetailAsync(facadeVmQemu);
-        Console.WriteLine($"GetGuestDetailAsync for a real QEMU VM (expected: non-null, e.g. 'running'): {detail ?? "<null - unexpected>"}");
+        Check(detail != null, true, "GetGuestDetailAsync for a real QEMU VM is non-null (e.g. 'running')", $" (actual: {detail ?? "<null>"})");
 
         await Task.Delay(3000);
         Console.WriteLine(lastStats is { } s2
@@ -764,12 +800,12 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
         // same headless smoke-test setting the rest of this file's QEMU
         // VMs use), so an empty buffer here is expected, not a bug.
         var qemuHistory = service.GetCpuHistory(facadeVmQemu.Id);
-        Console.WriteLine($"GetCpuHistory for QEMU: {qemuHistory.Count} sample(s) (expected: at least 1)");
+        Check(qemuHistory.Count >= 1, true, "GetCpuHistory for QEMU has at least 1 sample", $" (actual: {qemuHistory.Count})");
         Console.WriteLine($"GetConsoleBuffer for QEMU (Display=none, no output expected): {service.GetConsoleBuffer(facadeVmQemu.Id).Length} char(s)");
 
         Console.WriteLine(service.ForceStop(facadeVmQemu));
         await Task.Delay(300);
-        Console.WriteLine($"GetState after ForceStop: {service.GetState(facadeVmQemu)} (expected: Stopped)");
+        Check(service.GetState(facadeVmQemu) == VmState.Stopped, true, "GetState after ForceStop", $" (actual: {service.GetState(facadeVmQemu)})");
     }
     else
     {
@@ -820,7 +856,7 @@ Console.WriteLine("\n--- Recent Tasks: TaskHistoryService itself (begin/complete
     for (var i = 0; i < 210; i++)
         history.RecordInstant("Capacity test", $"item-{i}", true, "ok");
     var capped = history.GetRecent(500); // deliberately asks for more than the cap
-    Console.WriteLine($"GetRecent never exceeds 200 even when more are asked for: {capped.Count} (expected: 200)");
+    Check(capped.Count == 200, true, "GetRecent never exceeds 200 even when more are asked for", $" (actual: {capped.Count})");
     Console.WriteLine($"Newest-first order preserved (the very last capacity-test item recorded is first): {capped[0].Target == "item-209"}");
 }
 
@@ -855,7 +891,7 @@ Console.WriteLine("\n--- Recent Tasks: a VM's process exiting on its own is reco
         var stopTestVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-unexpected-stop", Workload = new Workload { KernelPath = kernelPath } };
         var settings = new AppSettings { QemuDir = qemuDir, RiscvEmuDir = riscvEmuDir };
         Console.WriteLine(await svc.StartAsync(stopTestVm, settings));
-        Console.WriteLine($"Running: {svc.IsRunning(stopTestVm)} (expected: True)");
+        Check(svc.IsRunning(stopTestVm), true, "Running");
 
         var proc = System.Diagnostics.Process.GetProcessesByName("riscv-emu").FirstOrDefault();
         Console.WriteLine($"Found the real OS process to kill from outside: {proc != null}");
@@ -892,11 +928,11 @@ Console.WriteLine("\n--- Idempotency guards (bug report: double-clicking Console
         const string fakeVmId = "selftest-console-guard-vm";
         var first = guardService.TryBeginConsoleSession(fakeVmId);
         var second = guardService.TryBeginConsoleSession(fakeVmId); // simulates the second click of a double-click
-        Console.WriteLine($"First TryBeginConsoleSession: {first} (expected: True)");
-        Console.WriteLine($"Second TryBeginConsoleSession before EndConsoleSession: {second} (expected: False - this is what stops a second ConsoleWindow from ever being created)");
+        Check(first, true, "First TryBeginConsoleSession");
+        Check(second, false, "Second TryBeginConsoleSession before EndConsoleSession", " - this is what stops a second ConsoleWindow from ever being created");
         guardService.EndConsoleSession(fakeVmId);
         var third = guardService.TryBeginConsoleSession(fakeVmId);
-        Console.WriteLine($"TryBeginConsoleSession after EndConsoleSession: {third} (expected: True - a closed console's session was actually released)");
+        Check(third, true, "TryBeginConsoleSession after EndConsoleSession", " - a closed console's session was actually released");
         guardService.EndConsoleSession(fakeVmId);
     }
 
@@ -920,19 +956,19 @@ Console.WriteLine("\n--- Idempotency guards (bug report: double-clicking Console
         // Fire both "clicks" the way a real double-click would: the second
         // call happens before the first has been awaited at all, not after.
         var firstStart = guardService.StartAsync(vmGuard, settings);
-        Console.WriteLine($"IsActionInProgress immediately after the first StartAsync call (before awaiting it): {guardService.IsActionInProgress(vmGuard.Id)} (expected: True)");
+        Check(guardService.IsActionInProgress(vmGuard.Id), true, "IsActionInProgress immediately after the first StartAsync call (before awaiting it)");
         var secondStart = guardService.StartAsync(vmGuard, settings); // the "double click"
 
         var firstResult = await firstStart;
         var secondResult = await secondStart;
         Console.WriteLine($"First StartAsync result: {firstResult}");
-        Console.WriteLine($"Second (overlapping) StartAsync result: {secondResult} (expected: \"Another action is already in progress for this VM.\")");
-        Console.WriteLine($"IsActionInProgress after both completed: {guardService.IsActionInProgress(vmGuard.Id)} (expected: False)");
-        Console.WriteLine($"GetState: {guardService.GetState(vmGuard)} (expected: Running - exactly one qemu-system-x86_64.exe actually started, not two)");
+        Check(secondResult == "Another action is already in progress for this VM.", true, "Second (overlapping) StartAsync result", $" (actual: {secondResult})");
+        Check(guardService.IsActionInProgress(vmGuard.Id), false, "IsActionInProgress after both completed");
+        Check(guardService.GetState(vmGuard) == VmState.Running, true, "GetState (exactly one qemu-system-x86_64.exe actually started, not two)", $" (actual: {guardService.GetState(vmGuard)})");
 
         Console.WriteLine(guardService.ForceStop(vmGuard));
         await Task.Delay(300);
-        Console.WriteLine($"GetState after cleanup: {guardService.GetState(vmGuard)} (expected: Stopped)");
+        Check(guardService.GetState(vmGuard) == VmState.Stopped, true, "GetState after cleanup", $" (actual: {guardService.GetState(vmGuard)})");
     }
     else
     {
@@ -947,12 +983,12 @@ Console.WriteLine("\n--- CrashLogger (global unhandled-exception logging) ---");
     try { throw new InvalidOperationException(marker); } // actually throw/catch it, not just construct it - an Exception that was never thrown has no StackTrace at all, which would make this test pass without ever proving the real "a full stack trace" requirement
     catch (Exception ex) { path = CrashLogger.LogException(ex, "SelfTest"); }
 
-    Console.WriteLine($"LogException returned a path: {!string.IsNullOrEmpty(path)}");
-    Console.WriteLine($"File exists: {File.Exists(path)}");
+    Check(!string.IsNullOrEmpty(path), true, "LogException returned a path");
+    Check(File.Exists(path), true, "Logged file exists");
     var contents = File.Exists(path) ? File.ReadAllText(path) : "";
-    Console.WriteLine($"Logged file contains the exception message: {contents.Contains(marker)}");
-    Console.WriteLine($"Logged file contains a real stack trace: {contents.Contains(" at ")}");
-    Console.WriteLine($"LogsDir is AppPaths.AppDataDir's own 'logs' subfolder (so it follows portable mode, and this test's own QEMUMANAGER_DATA_DIR override - never the real %APPDATA% even transiently): {CrashLogger.LogsDir == Path.Combine(AppPaths.AppDataDir, "logs")}");
+    Check(contents.Contains(marker), true, "Logged file contains the exception message");
+    Check(contents.Contains(" at "), true, "Logged file contains a real stack trace");
+    Check(CrashLogger.LogsDir == Path.Combine(AppPaths.AppDataDir, "logs"), true, "LogsDir is AppPaths.AppDataDir's own 'logs' subfolder (follows portable mode / QEMUMANAGER_DATA_DIR override, never the real %APPDATA% even transiently)");
     if (File.Exists(path)) File.Delete(path);
 }
 
@@ -968,10 +1004,10 @@ Console.WriteLine("\n--- SingleInstanceGuard (a second launch for the same data 
     // process here, same as two real app instances started from the
     // same build would each report their own real pid).
     var firstForA = SingleInstanceGuard.TryAcquire(dirA);
-    Console.WriteLine($"First TryAcquire for dirA succeeds: {firstForA.Acquired} (expected: True)");
+    Check(firstForA.Acquired, true, "First TryAcquire for dirA succeeds");
     var secondForA = SingleInstanceGuard.TryAcquire(dirA);
-    Console.WriteLine($"Second TryAcquire for the SAME dirA fails: {!secondForA.Acquired} (expected: True)");
-    Console.WriteLine($"  ...and reports the first instance's own pid: {secondForA.OtherInstancePid == Environment.ProcessId} (expected: True, actual: {secondForA.OtherInstancePid})");
+    Check(!secondForA.Acquired, true, "Second TryAcquire for the SAME dirA fails");
+    Check(secondForA.OtherInstancePid == Environment.ProcessId, true, "  ...and reports the first instance's own pid", $", actual: {secondForA.OtherInstancePid}");
 
     // A different data folder is a fully independent instance - must
     // succeed on its own, never blocked by dirA's own lock (this is
@@ -979,8 +1015,8 @@ Console.WriteLine("\n--- SingleInstanceGuard (a second launch for the same data 
     // own-QEMUMANAGER_DATA_DIR scenario the whole point of scoping by
     // data folder, not by the app in general, is for).
     var firstForB = SingleInstanceGuard.TryAcquire(dirB);
-    Console.WriteLine($"A DIFFERENT data folder (dirB) acquires independently while dirA is still held: {firstForB.Acquired} (expected: True)");
-    Console.WriteLine($"MutexNameFor differs between dirA and dirB: {SingleInstanceGuard.MutexNameFor(dirA) != SingleInstanceGuard.MutexNameFor(dirB)} (expected: True)");
+    Check(firstForB.Acquired, true, "A DIFFERENT data folder (dirB) acquires independently while dirA is still held");
+    Check(SingleInstanceGuard.MutexNameFor(dirA) != SingleInstanceGuard.MutexNameFor(dirB), true, "MutexNameFor differs between dirA and dirB");
 
     // Releasing the first dirA lock must actually free it - not a
     // one-shot check that happened to pass once, something a later
@@ -988,7 +1024,7 @@ Console.WriteLine("\n--- SingleInstanceGuard (a second launch for the same data 
     // registry history) could silently break again.
     firstForA.Handle?.Dispose();
     var thirdForA = SingleInstanceGuard.TryAcquire(dirA);
-    Console.WriteLine($"After the first dirA lock is released, a new TryAcquire for dirA succeeds again: {thirdForA.Acquired} (expected: True)");
+    Check(thirdForA.Acquired, true, "After the first dirA lock is released, a new TryAcquire for dirA succeeds again");
 
     thirdForA.Handle?.Dispose();
     firstForB.Handle?.Dispose();
@@ -1086,17 +1122,17 @@ Console.WriteLine("\n--- AppPaths legacy-data import (Import/Start empty, not a 
         Console.WriteLine($"Portable, legacy vms/ has a VM, portable data/ doesn't exist yet -> HasUnimportedLegacyData is True: {hasLegacy}");
 
         var overrideSet = AppPaths.HasUnimportedLegacyData(fakeBaseDir, "C:\\some\\override", fakeRoaming);
-        Console.WriteLine($"QEMUMANAGER_DATA_DIR override set -> never prompts regardless: {!overrideSet}");
+        Check(!overrideSet, true, "QEMUMANAGER_DATA_DIR override set -> never prompts regardless");
 
         var imported = AppPaths.ImportLegacyConfigs(fakeBaseDir, fakeRoaming);
-        Console.WriteLine($"ImportLegacyConfigs returned: {imported} (expected: 1)");
+        Check(imported == 1, true, "ImportLegacyConfigs returned", $" (actual: {imported})");
 
         var portableVmsDir = Path.Combine(fakeBaseDir, "data", "vms");
         var importedVmFile = Path.Combine(portableVmsDir, "selftest-legacy-vm.json");
         Console.WriteLine($"VM config copied to portable data/vms: {File.Exists(importedVmFile)}");
 
         var importedContents = File.Exists(importedVmFile) ? File.ReadAllText(importedVmFile) : "";
-        Console.WriteLine($"Copied VM's own DiskPath still points at the ORIGINAL (uncopied) legacy file: {importedContents.Contains(legacyDiskPath.Replace("\\", "\\\\"))}");
+        Check(importedContents.Contains(legacyDiskPath.Replace("\\", "\\\\")), true, "Copied VM's own DiskPath still points at the ORIGINAL (uncopied) legacy file");
 
         Console.WriteLine($"settings.json copied: {File.Exists(Path.Combine(fakeBaseDir, "data", "settings.json"))}");
 
@@ -1176,8 +1212,8 @@ Console.WriteLine("\n--- EnvironmentStore: a riscv-emu VM saved before MemoryMB 
         var oldFormatBackupPath = Path.Combine(AppPaths.VmsMigrationBackupDir, oldFormatId + ".json");
         Console.WriteLine($"Original pre-migration bytes backed up to VmsMigrationBackupDir: {File.Exists(oldFormatBackupPath)}");
         if (File.Exists(oldFormatBackupPath))
-            Console.WriteLine($"  backup still has the old flat shape (no \"Platform\" property): {!File.ReadAllText(oldFormatBackupPath).Contains("\"Platform\"")}");
-        Console.WriteLine($"File on disk is now the migrated (new-shape) JSON, not the old one: {File.ReadAllText(oldFormatPath).Contains("\"Platform\"")}");
+            Check(!File.ReadAllText(oldFormatBackupPath).Contains("\"Platform\""), true, "backup still has the old flat shape (no \"Platform\" property)");
+        Check(File.ReadAllText(oldFormatPath).Contains("\"Platform\""), true, "File on disk is now the migrated (new-shape) JSON, not the old one");
 
         var migratedOnceMore = store.LoadAll();
         var reloadedOldFormatVm = migratedOnceMore.FirstOrDefault(v => v.Id == oldFormatId);
@@ -1268,8 +1304,8 @@ Console.WriteLine("\n--- EnvironmentMigration.MigrateV1ToV2: QEMU's -kernel/-ini
         var v1Backup = Path.Combine(AppPaths.VmsMigrationBackupDir, v1FileId + ".json");
         Console.WriteLine($"Original v1 bytes backed up before rewrite: {File.Exists(v1Backup)}");
         if (File.Exists(v1Backup))
-            Console.WriteLine($"  backup still has the v1 shape (SchemaVersion 1, kernel flags still in ExtraArgs): {File.ReadAllText(v1Backup).Contains("\"SchemaVersion\": 1")}");
-        Console.WriteLine($"File on disk is now SchemaVersion 2: {File.ReadAllText(v1FilePath).Contains($"\"SchemaVersion\": {EnvironmentMigration.CurrentSchemaVersion}")}");
+            Check(File.ReadAllText(v1Backup).Contains("\"SchemaVersion\": 1"), true, "backup still has the v1 shape (SchemaVersion 1, kernel flags still in ExtraArgs)");
+        Check(File.ReadAllText(v1FilePath).Contains($"\"SchemaVersion\": {EnvironmentMigration.CurrentSchemaVersion}"), true, $"File on disk is now SchemaVersion {EnvironmentMigration.CurrentSchemaVersion}");
 
         var reloadedAgain = store.LoadAll().FirstOrDefault(v => v.Id == v1FileId);
         Console.WriteLine($"Loading it again is a no-op, not a second migration: {reloadedAgain?.Workload.KernelPath == "k.bin" && reloadedAgain.SchemaVersion == EnvironmentMigration.CurrentSchemaVersion}");
@@ -1302,11 +1338,11 @@ Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md r
     // launching riscv-emu with a literal empty `--kernel ""` argument
     // (see RiscvEmuBoot.Build's own guard, added alongside this test).
     var kernelField = riscvSchema.First(f => f.Key == "Workload.KernelPath");
-    Console.WriteLine($"riscv-emu schema's Workload.KernelPath is NOT unconditionally required (RequiredWhen = IsLinuxKernel instead): {!kernelField.Required} (expected: True)");
+    Check(!kernelField.Required, true, "riscv-emu schema's Workload.KernelPath is NOT unconditionally required (RequiredWhen = IsLinuxKernel instead)");
     {
         var neitherVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-neither-kernel-nor-elf", Workload = new Workload { Kind = WorkloadKind.LinuxKernel } };
         var neitherResult = new RiscvEmuProcessManager().Start(neitherVm, riscvEmuDir);
-        Console.WriteLine($"Start() with neither Kernel Image nor Bare-metal ELF set fails cleanly, rather than launching with an empty path: {neitherResult.Contains("Needs either a Bare-metal ELF or a Kernel Image")} (actual: {neitherResult})");
+        Check(neitherResult.Contains("Needs either a Bare-metal ELF or a Kernel Image"), true, "Start() with neither Kernel Image nor Bare-metal ELF set fails cleanly, rather than launching with an empty path", $" (actual: {neitherResult})");
     }
 
     var qemuSchema = schemaService.GetConfigSchema("Qemu");
@@ -1350,11 +1386,11 @@ Console.WriteLine("\n--- ConfigField.DependsOn: Platform.MachineType required+de
     // DependsOn.IsRequired evaluated against the other field's current
     // value.
     bool IsRequiredFor(string arch) => machineTypeField.Required || (dep?.IsRequired?.Invoke(arch) ?? false);
-    Console.WriteLine($"aarch64 requires Platform.MachineType: {IsRequiredFor("aarch64")} (expected: True)");
-    Console.WriteLine($"arm requires Platform.MachineType: {IsRequiredFor("arm")} (expected: True)");
-    Console.WriteLine($"riscv64 requires Platform.MachineType: {IsRequiredFor("riscv64")} (expected: True)");
-    Console.WriteLine($"riscv32 requires Platform.MachineType: {IsRequiredFor("riscv32")} (expected: True)");
-    Console.WriteLine($"x86_64 does NOT require Platform.MachineType: {!IsRequiredFor("x86_64")} (expected: True)");
+    Check(IsRequiredFor("aarch64"), true, "aarch64 requires Platform.MachineType");
+    Check(IsRequiredFor("arm"), true, "arm requires Platform.MachineType");
+    Check(IsRequiredFor("riscv64"), true, "riscv64 requires Platform.MachineType");
+    Check(IsRequiredFor("riscv32"), true, "riscv32 requires Platform.MachineType");
+    Check(!IsRequiredFor("x86_64"), true, "x86_64 does NOT require Platform.MachineType");
 
     // "aarch64 bez machine type neprejde validaciou, s 'virt' ano" - the
     // exact save-time check EnvironmentEditWindow.OkButton_Click applies
@@ -1362,9 +1398,9 @@ Console.WriteLine("\n--- ConfigField.DependsOn: Platform.MachineType required+de
     // passes.
     bool PassesValidation(string arch, string? machineType) =>
         !(IsRequiredFor(arch) && string.IsNullOrWhiteSpace(machineType));
-    Console.WriteLine($"aarch64 with an empty Machine type fails validation: {!PassesValidation("aarch64", "")} (expected: True)");
-    Console.WriteLine($"aarch64 with Machine type \"virt\" passes validation: {PassesValidation("aarch64", "virt")} (expected: True)");
-    Console.WriteLine($"x86_64 with an empty Machine type still passes validation (not required for it): {PassesValidation("x86_64", "")} (expected: True)");
+    Check(!PassesValidation("aarch64", ""), true, "aarch64 with an empty Machine type fails validation");
+    Check(PassesValidation("aarch64", "virt"), true, "aarch64 with Machine type \"virt\" passes validation");
+    Check(PassesValidation("x86_64", ""), true, "x86_64 with an empty Machine type still passes validation (not required for it)");
 
     // "zmena architektury doplni predvolenu hodnotu" - DependsOn.SuggestedDefault
     // is exactly what EnvironmentEditWindow.OnFieldChanged offers into an
@@ -1380,7 +1416,7 @@ Console.WriteLine("\n--- ConfigField.DependsOn: Platform.MachineType required+de
     // (ResolveHint/OnFieldChanged's own "?? row.Field.Hint" fallback).
     var hintForAarch64 = dep?.Hint?.Invoke("aarch64");
     var hintForX86 = dep?.Hint?.Invoke("x86_64");
-    Console.WriteLine($"Hint for aarch64 mentions \"virt\": {hintForAarch64?.Contains("virt") == true}");
+    Check(hintForAarch64?.Contains("virt") == true, true, "Hint for aarch64 mentions \"virt\"");
     Console.WriteLine($"Hint for x86_64 is null (falls back to the field's own static Hint): {hintForX86 == null}");
 
     // riscv-emu has no Platform.MachineType field at all (its own
@@ -1413,10 +1449,10 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Workload.Kind swi
         var bareMetalEnv = new EnvironmentConfig { EngineId = engineId, Workload = new Workload { Kind = WorkloadKind.BareMetalElf } };
         var linuxKernelEnv = new EnvironmentConfig { EngineId = engineId, Workload = new Workload { Kind = WorkloadKind.LinuxKernel } };
 
-        Console.WriteLine($"{engineId}: Bare-metal ELF visible for BareMetalElf: {IsVisible(elfField, bareMetalEnv)} (expected: True)");
-        Console.WriteLine($"{engineId}: Bare-metal ELF hidden for LinuxKernel: {!IsVisible(elfField, linuxKernelEnv)} (expected: True)");
-        Console.WriteLine($"{engineId}: Kernel Image hidden for BareMetalElf: {!IsVisible(kernelField, bareMetalEnv)} (expected: True)");
-        Console.WriteLine($"{engineId}: Kernel Image visible for LinuxKernel: {IsVisible(kernelField, linuxKernelEnv)} (expected: True)");
+        Check(IsVisible(elfField, bareMetalEnv), true, $"{engineId}: Bare-metal ELF visible for BareMetalElf");
+        Check(!IsVisible(elfField, linuxKernelEnv), true, $"{engineId}: Bare-metal ELF hidden for LinuxKernel");
+        Check(!IsVisible(kernelField, bareMetalEnv), true, $"{engineId}: Kernel Image hidden for BareMetalElf");
+        Check(IsVisible(kernelField, linuxKernelEnv), true, $"{engineId}: Kernel Image visible for LinuxKernel");
 
         // "bare-metal prostredie bez ELF suboru sa neda ulozit" - an
         // empty Bare-metal ELF field on a BareMetalElf Environment fails
@@ -1424,10 +1460,10 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Workload.Kind swi
         // every field.
         var elfValue = (string?)elfField.Get(bareMetalEnv);
         var failsValidation = IsRequiredNow(elfField, bareMetalEnv) && string.IsNullOrWhiteSpace(elfValue);
-        Console.WriteLine($"{engineId}: BareMetalElf with an empty Bare-metal ELF field fails validation: {failsValidation} (expected: True)");
+        Check(failsValidation, true, $"{engineId}: BareMetalElf with an empty Bare-metal ELF field fails validation");
         elfField.Set(bareMetalEnv, "some.elf");
         var passesOnceSet = !(IsRequiredNow(elfField, bareMetalEnv) && string.IsNullOrWhiteSpace((string?)elfField.Get(bareMetalEnv)));
-        Console.WriteLine($"{engineId}: BareMetalElf with the Bare-metal ELF field set passes validation: {passesOnceSet} (expected: True)");
+        Check(passesOnceSet, true, $"{engineId}: BareMetalElf with the Bare-metal ELF field set passes validation");
 
         if (engineId == "RiscvEmu")
         {
@@ -1435,11 +1471,11 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Workload.Kind swi
             // LinuxKernel (every pre-M4 Environment already had it set -
             // QEMU's own Workload.KernelPath was never required, -kernel
             // has always been optional there).
-            Console.WriteLine($"riscv-emu: Kernel Image required for LinuxKernel: {IsRequiredNow(kernelField, linuxKernelEnv)} (expected: True)");
+            Check(IsRequiredNow(kernelField, linuxKernelEnv), true, "riscv-emu: Kernel Image required for LinuxKernel");
             var initrdField = schema.First(f => f.Key == "Workload.InitrdPath");
             var cmdlineField = schema.First(f => f.Key == "Workload.KernelCmdline");
             var shutdownField = schema.First(f => f.Key == "Workload.ShutdownCommand");
-            Console.WriteLine($"riscv-emu: Initramfs/Kernel command line/Shutdown command all hidden for BareMetalElf: {!IsVisible(initrdField, bareMetalEnv) && !IsVisible(cmdlineField, bareMetalEnv) && !IsVisible(shutdownField, bareMetalEnv)} (expected: True)");
+            Check(!IsVisible(initrdField, bareMetalEnv) && !IsVisible(cmdlineField, bareMetalEnv) && !IsVisible(shutdownField, bareMetalEnv), true, "riscv-emu: Initramfs/Kernel command line/Shutdown command all hidden for BareMetalElf");
         }
     }
 
@@ -1447,8 +1483,8 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Workload.Kind swi
     // leaving only Force Stop, for a bare-metal ELF - there is no OS/
     // shell to type ShutdownCommand into and no ACPI handler to react to
     // a QMP power button event either).
-    Console.WriteLine($"Workload.SupportsGracefulShutdown for BareMetalElf: {!new Workload { Kind = WorkloadKind.BareMetalElf }.SupportsGracefulShutdown} (expected: True - i.e. SupportsGracefulShutdown itself is False)");
-    Console.WriteLine($"Workload.SupportsGracefulShutdown for LinuxKernel: {new Workload { Kind = WorkloadKind.LinuxKernel }.SupportsGracefulShutdown} (expected: True)");
+    Check(!new Workload { Kind = WorkloadKind.BareMetalElf }.SupportsGracefulShutdown, true, "Workload.SupportsGracefulShutdown for BareMetalElf", " - i.e. SupportsGracefulShutdown itself is False");
+    Check(new Workload { Kind = WorkloadKind.LinuxKernel }.SupportsGracefulShutdown, true, "Workload.SupportsGracefulShutdown for LinuxKernel");
 }
 
 Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on BOTH engines via IEngine/the schema (no EngineId branching), UART output matches (roadmap item 3, M4) ---");
@@ -1470,7 +1506,7 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             while (DateTime.UtcNow < deadline && bareMetalService.GetState(env) != VmState.Stopped)
                 await Task.Delay(100);
             var stopped = bareMetalService.GetState(env) == VmState.Stopped;
-            Console.WriteLine($"{label} ran the bare-metal ELF to completion: {stopped} (expected: True)");
+            Check(stopped, true, $"{label} ran the bare-metal ELF to completion");
             if (!stopped) Console.WriteLine(bareMetalService.ForceStop(env));
             return bareMetalService.GetConsoleBuffer(env.Id);
         }
@@ -1510,10 +1546,10 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             const string expectedBanner = "hello from bare-metal RISC-V";
             var riscvLooksReal = riscvOutput.Contains(expectedBanner);
             var qemuLooksReal = qemuOutput.Contains(expectedBanner);
-            Console.WriteLine($"riscv-emu UART output actually contains the program's own banner ('{expectedBanner}'): {riscvLooksReal} (expected: True)");
-            Console.WriteLine($"QEMU UART output actually contains the program's own banner ('{expectedBanner}'): {qemuLooksReal} (expected: True)");
+            Check(riscvLooksReal, true, $"riscv-emu UART output actually contains the program's own banner ('{expectedBanner}')");
+            Check(qemuLooksReal, true, $"QEMU UART output actually contains the program's own banner ('{expectedBanner}')");
             var uartMatches = riscvLooksReal && qemuLooksReal && riscvOutput.EndsWith(qemuOutput);
-            Console.WriteLine($"UART output matches between riscv-emu and QEMU (riscv-emu's own buffer ends with QEMU's pure UART output, both actually non-empty and real): {uartMatches} (expected: True)");
+            Check(uartMatches, true, "UART output matches between riscv-emu and QEMU (riscv-emu's own buffer ends with QEMU's pure UART output, both actually non-empty and real)");
         }
         else
         {
@@ -1545,7 +1581,7 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
                 var output = await RunToCompletion(qemuVmRepeat, $"QEMU run {i}/{repeatRuns}");
                 if (output.Contains("hello from bare-metal RISC-V")) uartBannerHits++;
             }
-            Console.WriteLine($"QEMU bare-metal ELF produced full UART output in {uartBannerHits}/{repeatRuns} consecutive runs (expected: {repeatRuns}/{repeatRuns})");
+            Check(uartBannerHits == repeatRuns, true, $"QEMU bare-metal ELF produced full UART output in all {repeatRuns} consecutive runs", $" (actual: {uartBannerHits}/{repeatRuns})");
         }
     }
 }
@@ -1595,8 +1631,8 @@ Console.WriteLine("\n--- No DataGrid in the app is editable unless explicitly in
                 .FirstOrDefault(s => (string?)s.Attribute("TargetType") == "DataGrid");
             var isReadOnlySetter = dataGridStyle?.Descendants(xaml + "Setter")
                 .FirstOrDefault(s => (string?)s.Attribute("Property") == "IsReadOnly");
-            Console.WriteLine($"App.xaml's default DataGrid style exists: {dataGridStyle != null}");
-            Console.WriteLine($"  ...and sets IsReadOnly=\"True\": {(string?)isReadOnlySetter?.Attribute("Value") == "True"}");
+            Check(dataGridStyle != null, true, "App.xaml's default DataGrid style exists");
+            Check((string?)isReadOnlySetter?.Attribute("Value") == "True", true, "...and sets IsReadOnly=\"True\"");
         }
         else
         {
@@ -1618,7 +1654,7 @@ Console.WriteLine("\n--- No DataGrid in the app is editable unless explicitly in
                     offenders.Add($"{Path.GetFileName(xamlFile)}: a <DataGrid> explicitly overrides IsReadOnly=\"False\" (editable) - intended, or a regression?");
             }
         }
-        Console.WriteLine($"DataGrid elements found across all .xaml files: {gridCount} (expected: at least 1 - MainWindow.xaml's VmList)");
+        Check(gridCount >= 1, true, "DataGrid elements found across all .xaml files (at least 1 - MainWindow.xaml's VmList)", $" (actual: {gridCount})");
         if (offenders.Count == 0)
         {
             Console.WriteLine("No DataGrid explicitly overrides IsReadOnly=\"False\" - every one of them is read-only via App.xaml's own default.");
@@ -1711,13 +1747,14 @@ Console.WriteLine("\n--- Phase 6: Host page data gathering (IVmService.GetHostIn
     Console.WriteLine($"MemoryDescription: {host.MemoryDescription}");
     Console.WriteLine($"FreeDiskSpaceDescription: {host.FreeDiskSpaceDescription}");
     Console.WriteLine($"WhpxEnabled: {host.WhpxEnabled} (host-dependent - not asserted either way)");
-    Console.WriteLine($"RunningEnvironments/TotalEnvironments: {host.RunningEnvironments}/{host.TotalEnvironments} (expected: 0 running - nothing started yet in this run)");
+    Console.WriteLine($"RunningEnvironments/TotalEnvironments: {host.RunningEnvironments}/{host.TotalEnvironments}");
+    Check(host.RunningEnvironments == 0, true, "RunningEnvironments (nothing started yet in this run)");
     var reasonable = !string.IsNullOrWhiteSpace(host.OperatingSystem)
                    && !string.IsNullOrWhiteSpace(host.CpuDescription)
                    && host.MemoryDescription.EndsWith("GB")
                    && host.RunningEnvironments == 0
                    && host.TotalCpuPercent == 0 && host.TotalMemoryBytes == 0;
-    Console.WriteLine($"Every field looks like a real value, and nothing running yet reports zero totals: {reasonable} (expected: True)");
+    Check(reasonable, true, "Every field looks like a real value, and nothing running yet reports zero totals");
 }
 
 Console.WriteLine("\n--- Phase 6: Engines page data gathering (IVmService.GetEngineStatusesAsync) ---");
@@ -1735,17 +1772,17 @@ Console.WriteLine("\n--- Phase 6: Engines page data gathering (IVmService.GetEng
     enginesService.Save(riscvCountEnv);
 
     var statuses = await enginesService.GetEngineStatusesAsync(envSettings);
-    Console.WriteLine($"Engines reported: {statuses.Count} (expected: 2 - Qemu and RiscvEmu)");
+    Check(statuses.Count == 2, true, "Engines reported (Qemu and RiscvEmu)", $" (actual: {statuses.Count})");
     foreach (var status in statuses)
     {
         Console.WriteLine($"{status.EngineId}: Status={status.Status}, Path={status.Path}, Version={status.VersionText ?? "(none)"}, Architectures=[{string.Join(", ", status.SupportedArchitectures)}], EnvironmentCount={status.EnvironmentCount}");
     }
     var qemuStatus = statuses.FirstOrDefault(s => s.EngineId == "Qemu");
     var riscvStatus = statuses.FirstOrDefault(s => s.EngineId == "RiscvEmu");
-    Console.WriteLine($"QEMU's own EnvironmentCount includes the Environment just saved for it: {qemuStatus?.EnvironmentCount >= 1} (expected: True)");
-    Console.WriteLine($"riscv-emu's own EnvironmentCount includes the Environment just saved for it: {riscvStatus?.EnvironmentCount >= 1} (expected: True)");
-    Console.WriteLine($"QEMU found at '{qemuDir}' reports Status == Found: {qemuStatus?.Status == EngineStatus.Found} (expected: {QemuLocator.LooksLikeQemuDir(qemuDir)})");
-    Console.WriteLine($"riscv-emu found at '{riscvEmuDir}' reports Status == Found: {riscvStatus?.Status == EngineStatus.Found} (expected: {RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir)})");
+    Check(qemuStatus?.EnvironmentCount >= 1, true, "QEMU's own EnvironmentCount includes the Environment just saved for it");
+    Check(riscvStatus?.EnvironmentCount >= 1, true, "riscv-emu's own EnvironmentCount includes the Environment just saved for it");
+    Check((qemuStatus?.Status == EngineStatus.Found) == QemuLocator.LooksLikeQemuDir(qemuDir), true, $"QEMU found at '{qemuDir}' reports Status == Found exactly when LooksLikeQemuDir does", $" (actual: {qemuStatus?.Status == EngineStatus.Found})");
+    Check((riscvStatus?.Status == EngineStatus.Found) == RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir), true, $"riscv-emu found at '{riscvEmuDir}' reports Status == Found exactly when LooksLikeRiscvEmuDir does", $" (actual: {riscvStatus?.Status == EngineStatus.Found})");
 
     enginesService.Delete(qemuCountEnv);
     enginesService.Delete(riscvCountEnv);
@@ -1777,8 +1814,8 @@ Console.WriteLine("\n--- Phase 6/PR #7: Storage page data gathering (IVmService.
     var disks = await storageService.GetDiskInventoryAsync(storageSettings);
     var referenced = disks.FirstOrDefault(d => string.Equals(Path.GetFullPath(d.Path), Path.GetFullPath(referencedDiskPath), StringComparison.OrdinalIgnoreCase));
     var registered = disks.FirstOrDefault(d => string.Equals(Path.GetFullPath(d.Path), Path.GetFullPath(registeredDiskPath), StringComparison.OrdinalIgnoreCase));
-    Console.WriteLine($"Referenced disk found in inventory, Exists=True, UsedBy=[{string.Join(", ", referenced?.UsedByEnvironmentNames ?? new List<string>())}]: {referenced != null && referenced.Exists && referenced.UsedByEnvironmentNames.Contains(diskEnv.Name)} (expected: True)");
-    Console.WriteLine($"Registered-but-unreferenced disk found in inventory with no Environment using it: {registered != null && registered.Exists && registered.UsedByEnvironmentNames.Count == 0} (expected: True)");
+    Check(referenced != null && referenced.Exists && referenced.UsedByEnvironmentNames.Contains(diskEnv.Name), true, $"Referenced disk found in inventory, Exists=True, UsedBy=[{string.Join(", ", referenced?.UsedByEnvironmentNames ?? new List<string>())}]");
+    Check(registered != null && registered.Exists && registered.UsedByEnvironmentNames.Count == 0, true, "Registered-but-unreferenced disk found in inventory with no Environment using it");
 
     var blockedRemove = await storageService.RemoveDiskFromListAsync(referencedDiskPath);
     Console.WriteLine($"Removing the referenced disk from the list is refused: {blockedRemove.StartsWith("Cannot remove")} (actual message: {blockedRemove})");
@@ -1788,9 +1825,9 @@ Console.WriteLine("\n--- Phase 6/PR #7: Storage page data gathering (IVmService.
     // The critical difference from the old behavior: the file itself is
     // left alone either way - "Remove from list" un-registers, it never
     // deletes (PR #7 feedback).
-    Console.WriteLine($"Its file is left untouched (Remove from list never deletes): {File.Exists(registeredDiskPath)} (expected: True)");
+    Check(File.Exists(registeredDiskPath), true, "Its file is left untouched (Remove from list never deletes)");
     var disksAfterRemove = await storageService.GetDiskInventoryAsync(storageSettings);
-    Console.WriteLine($"It no longer appears in the inventory now that it is un-registered and unreferenced: {!disksAfterRemove.Any(d => string.Equals(Path.GetFullPath(d.Path), Path.GetFullPath(registeredDiskPath), StringComparison.OrdinalIgnoreCase))} (expected: True)");
+    Check(!disksAfterRemove.Any(d => string.Equals(Path.GetFullPath(d.Path), Path.GetFullPath(registeredDiskPath), StringComparison.OrdinalIgnoreCase)), true, "It no longer appears in the inventory now that it is un-registered and unreferenced");
 
     storageService.Delete(diskEnv);
     File.Delete(referencedDiskPath);
@@ -1823,8 +1860,8 @@ Console.WriteLine("\n--- PR #7 feedback (regression fix, round 2): migration als
     legacyMigrationRegistry.MigrateIfNeeded(Array.Empty<string>());
 
     var afterLegacyMigration = legacyMigrationRegistry.LoadAll();
-    Console.WriteLine($"Entry already in the version-less disks.json survives migration: {afterLegacyMigration.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(alreadyRegisteredDisk), StringComparison.OrdinalIgnoreCase))} (expected: True)");
-    Console.WriteLine($"The disk missing from that legacy registry (but sitting in AppPaths.DisksDir) gets added: {afterLegacyMigration.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(missingDisk), StringComparison.OrdinalIgnoreCase))} (expected: True)");
+    Check(afterLegacyMigration.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(alreadyRegisteredDisk), StringComparison.OrdinalIgnoreCase)), true, "Entry already in the version-less disks.json survives migration");
+    Check(afterLegacyMigration.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(missingDisk), StringComparison.OrdinalIgnoreCase)), true, "The disk missing from that legacy registry (but sitting in AppPaths.DisksDir) gets added");
 
     // Stamped now - a later Remove must stick, not get silently
     // re-added by some future MigrateIfNeeded call the way a version-
@@ -1832,7 +1869,7 @@ Console.WriteLine("\n--- PR #7 feedback (regression fix, round 2): migration als
     legacyMigrationRegistry.Remove(missingDisk);
     legacyMigrationRegistry.MigrateIfNeeded(Array.Empty<string>());
     var afterSecondLegacyCall = legacyMigrationRegistry.LoadAll();
-    Console.WriteLine($"After being explicitly removed, it does not come back on a later MigrateIfNeeded call: {!afterSecondLegacyCall.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(missingDisk), StringComparison.OrdinalIgnoreCase))} (expected: True)");
+    Check(!afterSecondLegacyCall.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(missingDisk), StringComparison.OrdinalIgnoreCase)), true, "After being explicitly removed, it does not come back on a later MigrateIfNeeded call");
 
     File.Delete(alreadyRegisteredDisk);
     File.Delete(missingDisk);
@@ -1864,8 +1901,8 @@ Console.WriteLine("\n--- PR #7 feedback (regression fix): disk registry migratio
     migrationRegistry.MigrateIfNeeded(new[] { environmentOnlyDisk });
 
     var afterMigration = migrationRegistry.LoadAll();
-    Console.WriteLine($"Pre-existing AppPaths.DisksDir file is in the registry after migration: {afterMigration.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(preExistingDisk), StringComparison.OrdinalIgnoreCase))} (expected: True)");
-    Console.WriteLine($"Environment-only disk (outside DisksDir entirely) is in the registry too: {afterMigration.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(environmentOnlyDisk), StringComparison.OrdinalIgnoreCase))} (expected: True)");
+    Check(afterMigration.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(preExistingDisk), StringComparison.OrdinalIgnoreCase)), true, "Pre-existing AppPaths.DisksDir file is in the registry after migration");
+    Check(afterMigration.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(environmentOnlyDisk), StringComparison.OrdinalIgnoreCase)), true, "Environment-only disk (outside DisksDir entirely) is in the registry too");
 
     // Confirms this is genuinely a ONE-TIME migration, not something
     // that keeps re-asserting the same files back on every later call -
@@ -1873,7 +1910,7 @@ Console.WriteLine("\n--- PR #7 feedback (regression fix): disk registry migratio
     migrationRegistry.Remove(preExistingDisk);
     migrationRegistry.MigrateIfNeeded(new[] { environmentOnlyDisk });
     var afterSecondCall = migrationRegistry.LoadAll();
-    Console.WriteLine($"MigrateIfNeeded does not re-add something already explicitly removed, on a later call (registry file already exists): {!afterSecondCall.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(preExistingDisk), StringComparison.OrdinalIgnoreCase))} (expected: True)");
+    Check(!afterSecondCall.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(preExistingDisk), StringComparison.OrdinalIgnoreCase)), true, "MigrateIfNeeded does not re-add something already explicitly removed, on a later call (registry file already exists)");
 
     // End-to-end through the real facade: a fresh VmService (nothing of
     // its own registered yet) still reports the pre-existing disk via
@@ -1883,7 +1920,7 @@ Console.WriteLine("\n--- PR #7 feedback (regression fix): disk registry migratio
     IVmService migrationFacade = new VmService();
     migrationFacade.LoadAll();
     var inventoryAfterMigration = await migrationFacade.GetDiskInventoryAsync(new AppSettings { QemuDir = qemuDir, RiscvEmuDir = riscvEmuDir });
-    Console.WriteLine($"GetDiskInventoryAsync reports the environment-only disk through the real facade: {inventoryAfterMigration.Any(d => string.Equals(Path.GetFullPath(d.Path), Path.GetFullPath(environmentOnlyDisk), StringComparison.OrdinalIgnoreCase))} (expected: True)");
+    Check(inventoryAfterMigration.Any(d => string.Equals(Path.GetFullPath(d.Path), Path.GetFullPath(environmentOnlyDisk), StringComparison.OrdinalIgnoreCase)), true, "GetDiskInventoryAsync reports the environment-only disk through the real facade");
 
     migrationRegistry.Remove(environmentOnlyDisk);
     File.Delete(preExistingDisk);
@@ -1912,22 +1949,22 @@ Console.WriteLine("\n--- PR #7 feedback (serious bug): Create disk must never si
     Console.WriteLine($"First file is 64 MB: {firstSize == 64L * 1024 * 1024} (actual: {firstSize})");
 
     var second = DiskImageService.CreateRaw(sharedPath, 1L * 1024 * 1024 * 1024);
-    Console.WriteLine($"Second CreateRaw (1 GB, same path, overwrite not requested) is refused: {second.Contains("already exists")} (actual message: {second})");
+    Check(second.Contains("already exists"), true, "Second CreateRaw (1 GB, same path, overwrite not requested) is refused", $" (actual message: {second})");
     var sizeAfterRefusedCreate = new FileInfo(sharedPath).Length;
-    Console.WriteLine($"File is still exactly the original 64 MB - NOT silently truncated to 1 GB: {sizeAfterRefusedCreate == firstSize} (expected: True, actual: {sizeAfterRefusedCreate})");
+    Check(sizeAfterRefusedCreate == firstSize, true, "File is still exactly the original 64 MB - NOT silently truncated to 1 GB", $", actual: {sizeAfterRefusedCreate}");
 
     // Same guard on the qcow2 path (CreateQcow2Async/CreateAsync), and
     // on CreateAsync's own single entry point explicitly.
     var secondViaCreateAsync = await DiskImageService.CreateAsync(qemuDir, sharedPath, 1L * 1024 * 1024 * 1024, "raw");
-    Console.WriteLine($"CreateAsync (same path, overwrite not requested) is also refused: {secondViaCreateAsync.Contains("already exists")} (actual message: {secondViaCreateAsync})");
-    Console.WriteLine($"File is still untouched: {new FileInfo(sharedPath).Length == firstSize} (expected: True)");
+    Check(secondViaCreateAsync.Contains("already exists"), true, "CreateAsync (same path, overwrite not requested) is also refused", $" (actual message: {secondViaCreateAsync})");
+    Check(new FileInfo(sharedPath).Length == firstSize, true, "File is still untouched");
 
     // overwrite=true is still honored - this is a deliberate choice, not
     // a silent accident, and only ever reachable in the UI after the
     // caller has already confirmed the disk is used by no Environment.
     var overwritten = DiskImageService.CreateRaw(sharedPath, 2L * 1024 * 1024, overwrite: true);
     Console.WriteLine($"Explicit overwrite=true succeeds: {overwritten.StartsWith("Created")} (actual message: {overwritten})");
-    Console.WriteLine($"File is now the new 2 MB size: {new FileInfo(sharedPath).Length == 2L * 1024 * 1024} (expected: True, actual: {new FileInfo(sharedPath).Length})");
+    Check(new FileInfo(sharedPath).Length == 2L * 1024 * 1024, true, "File is now the new 2 MB size", $", actual: {new FileInfo(sharedPath).Length}");
 
     // GetEnvironmentsUsingDisk is what the real UI (CreateDiskWindow)
     // checks before ever offering that overwrite confirmation at all -
@@ -1935,7 +1972,7 @@ Console.WriteLine("\n--- PR #7 feedback (serious bug): Create disk must never si
     var usedEnv = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-overwrite-owner", Workload = new Workload { DiskPath = sharedPath } };
     overwriteService.Save(usedEnv);
     var usedBy = overwriteService.GetEnvironmentsUsingDisk(sharedPath);
-    Console.WriteLine($"GetEnvironmentsUsingDisk reports the owning Environment, so the UI never even offers to overwrite it: {usedBy.Contains(usedEnv.Name)} (expected: True)");
+    Check(usedBy.Contains(usedEnv.Name), true, "GetEnvironmentsUsingDisk reports the owning Environment, so the UI never even offers to overwrite it");
     overwriteService.Delete(usedEnv);
 
     File.Delete(sharedPath);
@@ -1953,7 +1990,7 @@ Console.WriteLine("\n--- PR #7 feedback: SuggestUniquePath never suggests an alr
 
         var second = DiskImageService.SuggestUniquePath(dir, "disk", ".qcow2");
         Console.WriteLine($"Second suggestion, after the first name is taken: {second} (expected to end with 'disk-2.qcow2')");
-        Console.WriteLine($"  Different from the first: {second != first} (expected: True)");
+        Check(second != first, true, "  Different from the first");
         File.WriteAllBytes(second, new byte[1]);
 
         var third = DiskImageService.SuggestUniquePath(dir, "disk", ".qcow2");
@@ -1977,25 +2014,25 @@ Console.WriteLine("\n--- PR #7 feedback: riscv-emu's own Workload.DiskPath rejec
         // content-based and not secretly still keyed on the name.
         var misnamedQcow2 = Path.Combine(scratchDir, "looks-like-raw.img");
         File.WriteAllBytes(misnamedQcow2, new byte[] { 0x51, 0x46, 0x49, 0xFB, 0, 0, 0, 0 });
-        Console.WriteLine($"A real qcow2 header saved as *.img is still detected: {DiskImageService.LooksLikeQcow2(misnamedQcow2)} (expected: True)");
+        Check(DiskImageService.LooksLikeQcow2(misnamedQcow2), true, "A real qcow2 header saved as *.img is still detected");
 
         // The reverse: a file actually named *.qcow2 but with plain raw
         // content (no magic) must NOT be flagged - the old extension-only
         // heuristic would have gotten this backwards too.
         var misnamedRaw = Path.Combine(scratchDir, "looks-like-qcow2.qcow2");
         File.WriteAllBytes(misnamedRaw, new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 });
-        Console.WriteLine($"A plain raw file saved as *.qcow2 is NOT flagged as qcow2: {!DiskImageService.LooksLikeQcow2(misnamedRaw)} (expected: True)");
+        Check(!DiskImageService.LooksLikeQcow2(misnamedRaw), true, "A plain raw file saved as *.qcow2 is NOT flagged as qcow2");
 
-        Console.WriteLine($"A path that does not exist yet is not flagged either (nothing to sniff): {!DiskImageService.LooksLikeQcow2(Path.Combine(scratchDir, "does-not-exist.qcow2"))} (expected: True)");
+        Check(!DiskImageService.LooksLikeQcow2(Path.Combine(scratchDir, "does-not-exist.qcow2")), true, "A path that does not exist yet is not flagged either (nothing to sniff)");
 
         IVmService validationService = new VmService();
         var riscvField = validationService.GetConfigSchema("RiscvEmu").First(f => f.Key == "Workload.DiskPath");
-        Console.WriteLine($"riscv-emu Workload.DiskPath rejects the real (misnamed) qcow2 file: {riscvField.Validate?.Invoke(misnamedQcow2) != null} (expected: True)");
-        Console.WriteLine($"riscv-emu Workload.DiskPath accepts the real (misnamed) raw file: {riscvField.Validate?.Invoke(misnamedRaw) == null} (expected: True)");
-        Console.WriteLine($"riscv-emu Workload.DiskPath accepts an empty path (no disk attached): {riscvField.Validate?.Invoke("") == null} (expected: True)");
+        Check(riscvField.Validate?.Invoke(misnamedQcow2) != null, true, "riscv-emu Workload.DiskPath rejects the real (misnamed) qcow2 file");
+        Check(riscvField.Validate?.Invoke(misnamedRaw) == null, true, "riscv-emu Workload.DiskPath accepts the real (misnamed) raw file");
+        Check(riscvField.Validate?.Invoke("") == null, true, "riscv-emu Workload.DiskPath accepts an empty path (no disk attached)");
 
         var qemuField = validationService.GetConfigSchema("Qemu").First(f => f.Key == "Workload.DiskPath");
-        Console.WriteLine($"QEMU's own Workload.DiskPath has no such restriction (qcow2 is its normal format): {qemuField.Validate?.Invoke(misnamedQcow2) == null} (expected: True)");
+        Check(qemuField.Validate?.Invoke(misnamedQcow2) == null, true, "QEMU's own Workload.DiskPath has no such restriction (qcow2 is its normal format)");
 
         // The same schema object is handed back for an Environment that
         // was already saved and just loaded again, not only for a
@@ -2007,7 +2044,7 @@ Console.WriteLine("\n--- PR #7 feedback: riscv-emu's own Workload.DiskPath rejec
         var existingRiscvEnv = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-existing-riscv", Workload = new Workload { DiskPath = misnamedQcow2 } };
         var existingJson = System.Text.Json.JsonSerializer.Serialize(existingRiscvEnv);
         var reloadedRiscvEnv = System.Text.Json.JsonSerializer.Deserialize<EnvironmentConfig>(existingJson)!;
-        Console.WriteLine($"An already-saved-and-reloaded riscv-emu Environment with a qcow2 DiskPath still fails the same Validate: {riscvField.Validate?.Invoke(reloadedRiscvEnv.Workload.DiskPath) != null} (expected: True)");
+        Check(riscvField.Validate?.Invoke(reloadedRiscvEnv.Workload.DiskPath) != null, true, "An already-saved-and-reloaded riscv-emu Environment with a qcow2 DiskPath still fails the same Validate");
     }
     finally
     {
@@ -2030,8 +2067,8 @@ Console.WriteLine("\n--- Phase 6: Networking page data gathering (IVmService.Get
     var none = networks.FirstOrDefault(n => n.EnvironmentName == noneEnv.Name);
     Console.WriteLine($"NAT Environment: Mode={nat?.Mode}, GuestAddress={nat?.GuestAddress}, GatewayAddress={nat?.GatewayAddress}");
     Console.WriteLine($"none Environment: Mode={none?.Mode}, GuestAddress={none?.GuestAddress}, GatewayAddress={none?.GatewayAddress}");
-    Console.WriteLine($"NAT Environment reports the real 10.0.2.x NAT addresses (riscv-emu's own net.c): {nat?.Mode == "NAT" && nat.GuestAddress == "10.0.2.15" && nat.GatewayAddress == "10.0.2.2"} (expected: True)");
-    Console.WriteLine($"none Environment reports no addresses at all: {none?.Mode == "none" && none.GuestAddress == null && none.GatewayAddress == null} (expected: True)");
+    Check(nat?.Mode == "NAT" && nat.GuestAddress == "10.0.2.15" && nat.GatewayAddress == "10.0.2.2", true, "NAT Environment reports the real 10.0.2.x NAT addresses (riscv-emu's own net.c)");
+    Check(none?.Mode == "none" && none.GuestAddress == null && none.GatewayAddress == null, true, "none Environment reports no addresses at all");
 
     networkService.Delete(natEnv);
     networkService.Delete(noneEnv);
@@ -2062,8 +2099,23 @@ Console.WriteLine("\n--- Version embedded in the built QemuManager.exe (SetSourc
         var productVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(exePath).ProductVersion ?? "";
         Console.WriteLine($"ProductVersion: {productVersion}");
         var looksRight = System.Text.RegularExpressions.Regex.IsMatch(productVersion, @"^\d+\.\d+\.\d+\+[0-9a-f]{7,8}(-dirty)?\.built-\d{8}-\d{6}Z$");
-        Console.WriteLine($"Matches <version>+<7-8 hex commit hash>[-dirty].built-<UTC timestamp>: {looksRight}");
+        Check(looksRight, true, "Matches <version>+<7-8 hex commit hash>[-dirty].built-<UTC timestamp>");
     }
 }
 
 Console.WriteLine("\nDone.");
+
+} // end try
+catch (Exception ex)
+{
+    // An unhandled exception must mean a non-zero exit code too, same as
+    // any ordinary Check() failure - counted explicitly rather than left
+    // to rely on the runtime's own default unhandled-exception behavior
+    // (which happens to also be non-zero here, but that is not something
+    // this file should depend on silently).
+    failCount++;
+    Console.WriteLine($"\nUNHANDLED EXCEPTION: {ex}");
+}
+
+Console.WriteLine($"\n{passCount} PASS / {failCount} FAIL");
+Environment.Exit(failCount > 0 ? 1 : 0);
