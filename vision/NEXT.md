@@ -171,6 +171,25 @@ console and `TryReattach` (PR #10/#11), which exist specifically so a
 VM keeps running and is found again on the next app start. Putting a
 Job Object in the real app would silently break that.
 
+## Known issue: publish\data integrity check fails hard on a file locked by the user's own running VM
+
+Found while packaging v0.7.0: `package-portable.ps1`'s own `Get-DataSnapshot`
+(and `finish.ps1`/`publish-safely.sh`'s equivalent before/after checksum of
+`publish\data`) hashes every file under it before and after `dotnet
+publish` to prove the publish step itself never touched real user data
+(see CLAUDE.md's own "Real user data" section for why that check exists
+at all). It has no exception for a file a *running* Environment has open
+exclusively - confirmed directly: a live UEFI Environment's own NVRAM
+pflash file (`publish\data\nvram\<id>.fd`) made `Get-FileHash` throw
+("being used by another process") partway through hashing, failing the
+whole script with no indication of which Environment needs stopping
+first. Should instead either skip a locked file with a clear warning (its
+own content cannot have been *written* by the publish step either, if
+nothing but the already-running QEMU process has it open) or - better -
+check upfront, before doing any real work, which Environments are running
+and say so plainly ("stop 'uefi-shell' before publishing"), not fail
+midway through hashing with a raw exception.
+
 ## Known issue: `make gdb-test` skips on CI (lldb crashes there)
 
 CI's own choco-installed lldb.exe exits with an access violation
