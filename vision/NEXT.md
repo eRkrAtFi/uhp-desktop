@@ -1,4 +1,47 @@
-# Next step: roadmap item 5 (a third engine)
+# Next step: refactor/rename-namespaces (then roadmap item 5)
+
+**Immediately next, before any other work**: `refactor/rename-uhp`
+moved the folders/projects/`.exe`/runtime identifiers (`%APPDATA%`,
+`UHP_DATA_DIR`, the single-instance mutex names) from `QemuManager` to
+`UHP`, but deliberately left every C# namespace alone - both
+`UHP.Core` and `UHP.Desktop` still declare `namespace QemuManager.*`
+(see each `.csproj`'s own comment on why that was out of scope there).
+`refactor/rename-namespaces` is that follow-up: rename `QemuManager.*`
+to `UHP.Core.*`/`UHP.Desktop.*` throughout, in its own PR, separate
+from everything else.
+
+The actual renaming (namespace declarations, `using` directives) is
+the easy, compiler-checked part. What this PR must also verify, because
+the compiler will not catch any of it:
+
+- **XAML**: every `x:Class="QemuManager.Foo"` and
+  `xmlns:local="clr-namespace:QemuManager"` in `UHP.Desktop/*.xaml`
+  (`App.xaml`, `MainWindow.xaml`, `ConsoleWindow.xaml`,
+  `CreateDiskWindow.xaml`, `EnvironmentEditWindow.xaml`,
+  `NewEnvironmentWindow.xaml`, `RowDetailWindow.xaml`,
+  `SettingsWindow.xaml`, `TerminalControl.xaml`) - a stale one here is a
+  runtime `XamlParseException`, not a build error, since WPF resolves
+  these by string at startup.
+- **`pack://` URIs** - the generated `.g.cs` files already show the
+  pattern to check for: `new System.Uri("/QemuManager;component/....xaml", ...)`.
+  These regenerate from the XAML above on every build, so fixing the
+  XAML should fix these too - verify it actually did, do not assume it.
+- **Reflection and serialization of type names** - anywhere a type's
+  full name is read back as a string (logging, diagnostics, a
+  `GetType().FullName`/`typeof(...).Namespace` call, anything
+  resembling `Type.GetType("QemuManager....")`) rather than used as a
+  compile-time type reference.
+- **Namespace strings in tests/logs** - `UHP.SelfTest/Program.cs`'s own
+  narrative strings (e.g. `"QemuManager.Models.VmListItem"`, used in
+  this PR specifically because the namespace had NOT changed yet) need
+  the same rename, and need checking for any other literal
+  `QemuManager.` string that is not itself a namespace declaration/
+  `using` (those two are compiler-checked and will simply fail to build
+  if missed).
+
+After that: roadmap item 5 below.
+
+## Roadmap item 5 (a third engine)
 
 Roadmap item 3 (RISC-V bare-metal environment with a GDB stub) is done:
 `examples/baremetal-hello` (a tiny freestanding C program), `--elf` in
@@ -19,7 +62,7 @@ FAT boot disk for the "UEFI application" workload (falling back to a
 real UEFI Shell, not OVMF's own "no bootable option" screen, when none
 is configured - confirmed directly against real QEMU+OVMF), and a
 "Firmware / UEFI" template in UHP. Confirmed end-to-end against a real,
-sha256-pinned OVMF build (`QemuManager/fetch-ovmf.ps1`,
+sha256-pinned OVMF build (`UHP/fetch-ovmf.ps1`,
 [rust-osdev/ovmf-prebuilt](https://github.com/rust-osdev/ovmf-prebuilt)) -
 QEMU's own Windows builds do not bundle one (confirmed directly: choco's
 `qemu` package's `share\` folder has no `OVMF_CODE.fd`/`OVMF_VARS.fd` at
@@ -35,7 +78,7 @@ validates `IEngine`/the config schema generalize to something genuinely
 different from QEMU/riscv-emu, not just two engines that happen to both
 already fit the same shape.
 
-## Known open items from QemuManager/ARCHITECTURE_AUDIT.md
+## Known open items from UHP/ARCHITECTURE_AUDIT.md
 
 Most of that audit's findings are fixed by now (see its own dated note
 at the top for the full list, including PR #10's split QMP connect/
@@ -66,7 +109,7 @@ Confirmed directly: `ps`/`ls /sys/class/net` are empty right up until either
 is mounted by hand, at which point `eth0`/`udhcpc` both work immediately with
 no further waiting - this is why boot-time DHCP (and `/etc/network/nfs_check`'s
 `sed /proc/mounts` line) never works, not a riscv-emu network-stack or
-udhcpc-retry bug. `QemuManager.SelfTest`'s Scenario 3 ping check is quarantined
+udhcpc-retry bug. `UHP.SelfTest`'s Scenario 3 ping check is quarantined
 (named explicitly, see its own comment) pending a fix - it still runs every
 time and surfaces as a labeled KNOWN-FAIL rather than a silent skip. The actual
 fix (add the missing `mount` lines to `/etc/inittab`) needs a new guest image
@@ -164,8 +207,8 @@ processes running indefinitely.
 assigned to each QEMU child process *SelfTest itself starts*, so the
 whole job (and every QEMU process in it) dies the moment the SelfTest
 process does, for any reason - belongs **only** in
-`QemuManager.SelfTest`/the test harness. **Not** in the real app:
-`QemuManager.exe`'s own QEMU child processes must survive the app being
+`UHP.SelfTest`/the test harness. **Not** in the real app:
+`UHP.Desktop.exe`'s own QEMU child processes must survive the app being
 closed or crashing - that is the entire point of the TCP chardev socket
 console and `TryReattach` (PR #10/#11), which exist specifically so a
 VM keeps running and is found again on the next app start. Putting a
@@ -189,6 +232,22 @@ nothing but the already-running QEMU process has it open) or - better -
 check upfront, before doing any real work, which Environments are running
 and say so plainly ("stop 'uefi-shell' before publishing"), not fail
 midway through hashing with a raw exception.
+
+## Known issue: `package-portable.ps1` doesn't clean up stale publish\ files either
+
+Found and fixed for `publish-safely.sh` (refactor/rename-uhp): `dotnet
+publish` only ever adds/overwrites files, it never removes one left over
+from an earlier build under a different name - confirmed directly,
+`QemuManager.exe`/`QemuManager.pdb` (from before the QemuManager -> UHP
+rename) survived untouched in `publish\` through every publish since.
+`publish-safely.sh` now recycles anything in `publish\` that this exact
+build no longer produces (except `data\`, `portable.flag`,
+`riscv-emu\`, `qemu\` - all four written only by this same script,
+never by `dotnet publish`). `package-portable.ps1` has its own,
+separate `dotnet publish` call and its own data-integrity guard (it
+does not call `publish-safely.sh`) and so has the identical gap,
+unfixed - worth porting the same cleanup there rather than leaving the
+two scripts inconsistent.
 
 ## Known issue: `release.yml` publishes directly instead of as a draft, with no verification
 

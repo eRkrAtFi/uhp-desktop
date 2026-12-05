@@ -36,6 +36,16 @@
 /QemuManager/publish/
 /QemuManager/publish_data_backup_*/
 
+# Legacy local layout (refactor/rename-uhp): QemuManager/ is now tracked
+# source-wise at UHP/ instead, but publish/, ovmf/, and .git-old under
+# the OLD path are still real, local, un-migrated content (the user's
+# own publish\data in particular) until scripts/migrate-local-layout.ps1
+# is run by hand - moving QemuManager/.gitignore to UHP/.gitignore means
+# this old path no longer has its own local ignore rules, so this one
+# rule stands in for all of them at once rather than relying only on the
+# specific /QemuManager/... rules above to still be exhaustive.
+/QemuManager/
+
 # Portable mode's own data folder (VM configs, disks, settings - see
 # AppPaths.ResolveAppDataDir) and its marker, wherever they end up -
 # someone's real VMs must never land in this repo.

@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Decides whether this change could possibly need riscv-emu/QemuManager
+  # Decides whether this change could possibly need riscv-emu/UHP.Desktop
   # actually built and tested at all - a docs/vision/image-only change
   # cannot have broken either, so emulator/app below skip their own real
   # work entirely for one (see their own `if:`) rather than spending
@@ -219,7 +219,7 @@ jobs:
           if-no-files-found: ignore
 
   # UHP.Core + the WPF app + the full SelfTest suite. Needs riscv-emu and
-  # QEMU too (QemuManager.SelfTest starts real riscv-emu.exe/qemu-system-*
+  # QEMU too (UHP.SelfTest starts real riscv-emu.exe/qemu-system-*
   # processes directly for most of its own scenarios, including the
   # bare-metal-ELF-on-both-engines one) and so repeats the same
   # install/cache/build-riscv-emu steps as emulator above (a few seconds
@@ -266,7 +266,7 @@ jobs:
         run: make
         shell: bash
 
-      # examples/baremetal-hello/hello.elf: QemuManager.SelfTest's own
+      # examples/baremetal-hello/hello.elf: UHP.SelfTest's own
       # bare-metal-ELF-on-both-engines scenario needs it built already -
       # it does not build it itself (unlike riscv-emu.exe above, which
       # every scenario needs, this one guest program is specific to that
@@ -291,7 +291,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # examples/uefi-hello/hello.efi: QemuManager.SelfTest's own
+      # examples/uefi-hello/hello.efi: UHP.SelfTest's own
       # "Firmware / UEFI" scenario (roadmap item 4) needs it built
       # already - same reasoning as examples/baremetal-hello above, one
       # level up (this example is not riscv-emu-specific at all).
@@ -303,11 +303,11 @@ jobs:
       - name: Cache OVMF (UEFI firmware)
         uses: actions/cache@v4
         with:
-          path: QemuManager/ovmf
-          key: ovmf-${{ hashFiles('QemuManager/fetch-ovmf.ps1') }}
+          path: UHP/ovmf
+          key: ovmf-${{ hashFiles('UHP/fetch-ovmf.ps1') }}
 
       - name: Fetch OVMF
-        working-directory: QemuManager
+        working-directory: UHP
         run: .\fetch-ovmf.ps1
         shell: pwsh
 
@@ -315,22 +315,22 @@ jobs:
         with:
           dotnet-version: "8.0.x"
           cache: true
-          cache-dependency-path: QemuManager/**/*.csproj
+          cache-dependency-path: UHP/**/*.csproj
 
-      - name: Build UHP.Core + QemuManager.SelfTest
-        working-directory: QemuManager
-        run: dotnet build QemuManager.SelfTest/QemuManager.SelfTest.csproj -c Release
+      - name: Build UHP.Core + UHP.SelfTest
+        working-directory: UHP
+        run: dotnet build UHP.SelfTest/UHP.SelfTest.csproj -c Release
 
-      - name: Build QemuManager (WPF)
-        working-directory: QemuManager
-        run: dotnet build QemuManager/QemuManager.csproj -c Release
+      - name: Build UHP.Desktop (WPF)
+        working-directory: UHP
+        run: dotnet build UHP.Desktop/UHP.Desktop.csproj -c Release
 
       # choco's qemu installs under "C:\Program Files\qemu" by default,
       # matching AppSettings' own fallback default - no path override
       # needed here, same as a real user's default install.
-      - name: Run QemuManager.SelfTest
-        working-directory: QemuManager
-        run: dotnet QemuManager.SelfTest/bin/Release/net8.0/QemuManager.SelfTest.dll "C:\Program Files\qemu" "..\riscv-emu"
+      - name: Run UHP.SelfTest
+        working-directory: UHP
+        run: dotnet UHP.SelfTest/bin/Release/net8.0/UHP.SelfTest.dll "C:\Program Files\qemu" "..\riscv-emu"
         shell: pwsh
 
   # The one actual required status check (see repo Settings -> Branches)

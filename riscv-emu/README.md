@@ -2,7 +2,7 @@
 
 A RISC-V (RV64) system emulator, built in phases toward actually booting a
 real Linux kernel with our own code - the project this became after
-`QemuManager/` proved that *driving* real QEMU already lets you boot any
+`UHP/` proved that *driving* real QEMU already lets you boot any
 Linux image today. This is the other direction: our own C, no QEMU involved
 at runtime, verified at every phase by comparing against QEMU's own
 `qemu-system-riscv64` byte for byte.
@@ -61,7 +61,7 @@ device set - which is exactly why hobbyist "boot real Linux" emulators
     "Phase" here since it is driven from that separate roadmap; see
     `vision/NEXT.md` for its own current status (`make gdb-test` skips
     on CI - lldb crashes on GitHub's own Windows runner - but runs and
-    passes locally) and `QemuManager/README.md` for the UHP-side half
+    passes locally) and `UHP/README.md` for the UHP-side half
     of it.
 
 This was a multi-session project; see "Phase 5, done", "Phase 6", "Phase
@@ -1887,7 +1887,7 @@ one person already familiar with this codebase - most of it reading
 redesign once a Linux implementation actually gets written, then the
 mechanical rewrite, then re-running `make test-all`, `make boot-test`,
 `make fs-compare`, and the NAT-dependent paths (Phase 9's DHCP/ping/curl
-work, QemuManager.SelfTest's disk+network scenario) to prove zero
+work, UHP.SelfTest's disk+network scenario) to prove zero
 behavioral change - this touches the one code path every network-dependent
 test in this project relies on, so "it compiles" is not evidence enough
 on its own.

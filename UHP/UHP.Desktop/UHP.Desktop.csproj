@@ -8,11 +8,15 @@
     <UseWPF>true</UseWPF>
     <!-- Only for System.Windows.Forms.FolderBrowserDialog; the UI itself stays WPF. -->
     <UseWindowsForms>true</UseWindowsForms>
-    <!-- AssemblyName/RootNamespace deliberately left as QemuManager for now -
-         this is the cosmetic/UI-facing layer of the rebranding brainstorm
-         (see README.md), not the full technical rename across namespaces,
-         project/folder names and docs. -->
-    <AssemblyName>QemuManager</AssemblyName>
+    <!-- AssemblyName is now UHP.Desktop (refactor/rename-uhp) - the exe,
+         project file, and folder are all UHP.Desktop now. RootNamespace is
+         deliberately LEFT as QemuManager for now: renaming every C#
+         namespace (~30 files, across UHP.Core/UHP.Desktop/UHP.SelfTest) is
+         its own, separate, purely cosmetic follow-up
+         (refactor/rename-namespaces, see vision/NEXT.md) - this PR is the
+         structural/runtime-identifier rename only, kept small and
+         low-risk on purpose. -->
+    <AssemblyName>UHP.Desktop</AssemblyName>
     <RootNamespace>QemuManager</RootNamespace>
     <Product>Universal Hypervisor Platform (UHP)</Product>
     <AssemblyTitle>UHP Desktop</AssemblyTitle>
@@ -28,7 +32,7 @@
          as
          Assembly.GetEntryAssembly().GetCustomAttribute&lt;AssemblyInformationalVersionAttribute&gt;()
          (SettingsWindow, CrashLogger) and externally, with no need to
-         run the app at all, via (Get-Item QemuManager.exe).VersionInfo.ProductVersion
+         run the app at all, via (Get-Item UHP.Desktop.exe).VersionInfo.ProductVersion
          (finish.ps1's own last line) - both read the exact same string,
          the SDK's own standard mechanism for this, not a custom one. -->
     <Version>0.0.0</Version>

@@ -763,7 +763,7 @@ public class VmProcessManager : IEngine
             // first delta must start from its *current* total, not zero,
             // or it reports its entire CPU history as having happened in
             // the instant since reattach (confirmed: produced a nonsense
-            // 90000%+ reading in QemuManager.SelfTest before this fix).
+            // 90000%+ reading in UHP.SelfTest before this fix).
             LastCpuTime = process.TotalProcessorTime,
         };
         _running[vm.Id] = running;
@@ -956,7 +956,7 @@ public class VmProcessManager : IEngine
     /// <summary>The "Firmware / UEFI" New Environment template's own
     /// defaults (roadmap item 4) - a plain static method, not inlined
     /// into MainWindow.xaml.cs's own NewButton_Click, specifically so
-    /// QemuManager.SelfTest can exercise it directly: two real bugs
+    /// UHP.SelfTest can exercise it directly: two real bugs
     /// (Display staying "gtk" instead of "console", confirmed directly
     /// by hand - and, separately, OvmfLocator never finding choco's own
     /// bundled OVMF at all, fixed there) slipped through exactly
@@ -1005,7 +1005,7 @@ public class VmProcessManager : IEngine
     /// without touching the Environment itself - QEMU's own chardev
     /// socket keeps listening regardless ("server=on,wait=off"), so a
     /// later TryReattach can simply reconnect. Used by
-    /// QemuManager.SelfTest to accurately exercise that reconnect: a real
+    /// UHP.SelfTest to accurately exercise that reconnect: a real
     /// app restart closes this same socket from the OS side the instant
     /// the old process's own handles go away, which nothing else would
     /// ever do inside one continuously-running SelfTest process. A no-op
@@ -1014,7 +1014,7 @@ public class VmProcessManager : IEngine
     /// own QMP "quit" command, instead of SIGKILL (ForceStop) - lets the
     /// process (and whatever pflash/disk writes it still had buffered)
     /// exit through its own normal path rather than being killed
-    /// outright. Used by QemuManager.SelfTest to compare NVRAM
+    /// outright. Used by UHP.SelfTest to compare NVRAM
     /// persistence across an abrupt kill vs. a clean exit specifically -
     /// not wired to any UI action today: ForceStop (SIGKILL) remains
     /// this app's own only real "stop it now" path for an Environment
@@ -1145,7 +1145,7 @@ public class VmProcessManager : IEngine
             // translation for it. The same bytes over this TCP socket
             // instead (confirmed directly, both plain and through this
             // app's own SendInput/SendPacedAsync) do not have this
-            // problem - see QemuManager/ARCHITECTURE_AUDIT.md's own note.
+            // problem - see UHP/ARCHITECTURE_AUDIT.md's own note.
             // A real bonus, not just a workaround: "server=on,wait=off"
             // keeps this socket listening regardless of who (if anyone)
             // is connected, so a VM reattached after this app restarts

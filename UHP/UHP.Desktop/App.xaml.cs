@@ -52,7 +52,15 @@ public partial class App : Application
         // it again showed the "already running" behavior instead of
         // just starting, because the previous process's own window was
         // already gone but it had not quite finished exiting yet.
-        var singleInstance = SingleInstanceGuard.TryAcquireWaitingForExit(AppPaths.AppDataDir, TimeSpan.FromSeconds(5));
+        // legacyDir is non-null only for a real, non-portable,
+        // non-overridden %APPDATA% install (see AppPaths's own remarks) -
+        // the one case where an old, QemuManager-branded build could
+        // still be running against a sibling data folder this build is
+        // about to migrate from. Passing it makes TryAcquireWaitingForExit
+        // check AND hold that old mutex too, so a QemuManager build
+        // started later also sees "already running" (refactor/rename-uhp).
+        var legacyDir = AppPaths.LegacyAppDataDirForSingleInstanceCheck;
+        var singleInstance = SingleInstanceGuard.TryAcquireWaitingForExit(AppPaths.AppDataDir, TimeSpan.FromSeconds(5), legacyDir);
         if (!singleInstance.Acquired)
         {
             BringToForeground(singleInstance.OtherInstancePid);
@@ -61,6 +69,13 @@ public partial class App : Application
         }
         _singleInstanceLock = singleInstance.Handle;
         Exit += (_, _) => _singleInstanceLock?.Dispose();
+
+        // Only now, after confirming no QemuManager-branded build is
+        // still running against legacyDir - never from a static field
+        // initializer, which could otherwise race a still-running old
+        // build's own writes to its data folder. No-op after the first
+        // run on any given machine (see AppPaths's own remarks).
+        if (legacyDir != null) AppPaths.MigrateLegacyBrandDataIfNeeded();
 
         // Exceptions that escape a UI-thread event handler (a Button.Click
         // handler, for instance) - the one a double-click-triggered race

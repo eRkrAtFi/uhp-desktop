@@ -61,7 +61,7 @@ public class VmService : IVmService, IDisposable
     // in the WPF project (it is one), but the yes/no decision of whether to
     // open a new one or just reuse what is already there belongs here,
     // where it can be tested without a window - see IVmService's own
-    // remarks and QemuManager.SelfTest's dedicated test for this.
+    // remarks and UHP.SelfTest's dedicated test for this.
     private readonly HashSet<string> _activeConsoleSessions = new();
     private readonly object _consoleSessionLock = new();
     private readonly HashSet<string> _busyVmIds = new();
@@ -191,7 +191,7 @@ public class VmService : IVmService, IDisposable
     ///
     /// Public on this concrete class (not part of IVmService - callers
     /// only ever reach it indirectly, through PollStatsAsync's own
-    /// timer) specifically so QemuManager.SelfTest can exercise the
+    /// timer) specifically so UHP.SelfTest can exercise the
     /// transition logic directly: there is no practical way to make a
     /// real running QEMU's own QMP channel hang on command to trigger
     /// this through the real timer instead, the way the raw QmpClient-
@@ -394,7 +394,7 @@ public class VmService : IVmService, IDisposable
         // firing while Start has not finished yet) is exactly the kind of
         // race a double-click (on the same button or a different one)
         // could trigger - see IVmService's own remarks and
-        // QemuManager.SelfTest's dedicated test for this.
+        // UHP.SelfTest's dedicated test for this.
         if (!TryBeginAction(vm.Id)) return "Another action is already in progress for this VM.";
         var taskId = _history.BeginTask("Power On", vm.Name);
         try

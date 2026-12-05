@@ -334,7 +334,7 @@ request a graceful shutdown, not just send SIGKILL and hope.
 ## Project layout
 
 ```
-QemuManager/
+UHP.Desktop/
   Models/EnvironmentConfig.cs one Environment's settings (the persisted
                                root shape: Id/Name/EngineId + Platform/
                                Firmware/Workload/DebugConfiguration)
@@ -375,9 +375,13 @@ QemuManager/
                                own console preview both share
   SettingsWindow.xaml(.cs)    QEMU + riscv-emu install directory pickers
   CreateDiskWindow.xaml(.cs)  new qcow2 disk dialog
-QemuManager.SelfTest/         console harness that drives the same Services
+UHP.SelfTest/                 console harness that drives the same Services
                                layer against real QEMU - see below
 ```
+
+(Namespaces throughout both projects are still `QemuManager.*`, not yet
+`UHP.Desktop.*`/`UHP.Core.*` - a separate, later, purely cosmetic rename;
+see `refactor/rename-namespaces` in `vision/NEXT.md`.)
 
 ## Portable by design - opt-in via a marker, not inferred from where the .exe runs
 
@@ -430,6 +434,18 @@ and even a disk image created earlier through "New..." all appeared next
 to the `.exe` automatically, and the running app still showed the same
 four VMs as before.
 
+**Since `refactor/rename-uhp` (2026-12-05):** the non-portable default
+above is now `%APPDATA%\UHP`, not `%APPDATA%\QemuManager` - this section
+otherwise still describes the real mechanism (`QemuManager.SelfTest` is
+now `UHP.SelfTest`; `QEMUMANAGER_DATA_DIR` still works too, as a
+deprecated alias for `UHP_DATA_DIR`). A separate, new one-time migration
+(`AppPaths.MigrateLegacyBrandDataIfNeeded`, same copy-never-move,
+no-op-after-the-first-successful-run shape as the portable one above)
+copies an existing `%APPDATA%\QemuManager`'s settings/VM configs/NVRAM/
+run-state into `%APPDATA%\UHP` the first time a non-portable build runs
+after the rename - see `AppPaths.cs`'s own remarks for exactly what is
+and is not copied (disk images and logs deliberately are not).
+
 ## Fully portable (riscv-emu bundled, QEMU opt-in)
 
 The "Portable by design" section above still left QEMU and riscv-emu as
@@ -480,8 +496,8 @@ works immediately.
 ## Build and run
 
 ```sh
-cd QemuManager/QemuManager
-dotnet build                 # Debug build to bin/Debug/.../QemuManager.exe
+cd UHP/UHP.Desktop
+dotnet build                 # Debug build to bin/Debug/.../UHP.Desktop.exe
 dotnet publish -c Release    # standalone single-file .exe, no .NET install needed to run it
 ```
 
@@ -503,13 +519,13 @@ RiscvEmu VM can start.
 Two layers were actually run against the real `qemu-system-x86_64.exe` in this
 checkout, not just compiled:
 
-1. **`QemuManager.SelfTest`** - a console harness that reuses the Services
+1. **`UHP.SelfTest`** - a console harness that reuses the Services
    files directly (via `<Compile Include>`, no WPF dependency) to start a
    disk-less VM, confirm `query-status` returns `running` over real QMP,
    request an ACPI power-down, force-stop, and create a real qcow2 via
    `qemu-img`. Run it with:
    ```sh
-   cd QemuManager.SelfTest
+   cd UHP.SelfTest
    dotnet run -- "C:\Program Files\qemu"
    ```
 2. **A full GUI click-through** - driven with Windows UI Automation

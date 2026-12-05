@@ -13,7 +13,7 @@ namespace QemuManager.Models;
 /// everywhere this would otherwise need qualifying.
 ///
 /// Persisted as one JSON file per Environment under
-/// %APPDATA%\QemuManager\vms\&lt;Id&gt;.json by
+/// %APPDATA%\UHP\vms\&lt;Id&gt;.json by
 /// <see cref="Services.EnvironmentStore"/> - same folder/naming VmStore
 /// already used; only the shape inside each file changed, which
 /// EnvironmentStore's own migration handles transparently on load.

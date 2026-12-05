@@ -9,7 +9,7 @@ A Windows desktop Environment manager (**UHP Desktop**, .NET 8/WPF) paired
 with a hand-written RISC-V system emulator (**riscv-emu**) built from
 scratch in C and verified at every step against real QEMU.
 
-- **UHP Desktop** (`QemuManager/`) manages Environments two ways: real
+- **UHP Desktop** (`UHP/`) manages Environments two ways: real
   QEMU Environments (it drives `qemu-system-*.exe` over QMP, the same way
   virt-manager or GNOME Boxes do) and `riscv-emu` Environments (its own
   process, driven directly - no QEMU involved at runtime for those).
@@ -78,7 +78,7 @@ placeholder:
   enrolls or verifies any keys. QEMU's own Windows builds do not
   bundle an OVMF build at all - the Firmware / UEFI template's own
   code/vars fields are usually filled in by hand (Browse), same as any
-  other optional path in this app; `QemuManager/fetch-ovmf.ps1` is
+  other optional path in this app; `UHP/fetch-ovmf.ps1` is
   CI/SelfTest's own way of getting one to test against, not something
   the app downloads on the user's behalf.
 - Windows only; a web UI and a CLI are later ideas in the roadmap, not
@@ -86,7 +86,7 @@ placeholder:
 
 See [`vision/VISION.md`](vision/VISION.md) for the full roadmap this
 status tracks against, and
-[`QemuManager/ARCHITECTURE_AUDIT.md`](QemuManager/ARCHITECTURE_AUDIT.md)
+[`UHP/ARCHITECTURE_AUDIT.md`](UHP/ARCHITECTURE_AUDIT.md)
 for a point-in-time (2026-11-13, pre-`IEngine`) architecture audit -
 most of its findings are already fixed; see its own note at the top
 for which, and where the current equivalent is documented.
@@ -123,7 +123,7 @@ this project).
 
 1. Download the latest release's `UHP-Desktop-portable.zip` from this
    repo's [Releases](../../releases) page and extract it anywhere.
-2. Run `QemuManager.exe`. No installer, no admin rights needed.
+2. Run `UHP.Desktop.exe`. No installer, no admin rights needed.
 3. Click **+ New Environment**, choose **Kernel / Bootloader**, point it
    at a kernel Image (and optionally an initramfs) - see the note below
    on where to get one - and click **Power On**.
@@ -162,17 +162,17 @@ make compare         # differential: byte-for-byte against real qemu-system-risc
 make test-all         # the fast suite: unit + differential + integration
 
 # UHP Desktop (needs the .NET 8 SDK)
-cd ../QemuManager
-dotnet build QemuManager.SelfTest/QemuManager.SelfTest.csproj -c Release
-dotnet QemuManager.SelfTest/bin/Release/net8.0/QemuManager.SelfTest.dll \
+cd ../UHP
+dotnet build UHP.SelfTest/UHP.SelfTest.csproj -c Release
+dotnet UHP.SelfTest/bin/Release/net8.0/UHP.SelfTest.dll \
     "C:\Program Files\qemu" "..\riscv-emu"   # exercises both engines, no window needed
-dotnet build QemuManager/QemuManager.csproj -c Release   # the WPF app itself
+dotnet build UHP.Desktop/UHP.Desktop.csproj -c Release   # the WPF app itself
 ```
 
 See [`riscv-emu/README.md`](riscv-emu/README.md) and
-[`QemuManager/README.md`](QemuManager/README.md) for everything else -
+[`UHP/README.md`](UHP/README.md) for everything else -
 architecture, every bug found and fixed, and why each design decision was
-made. [`QemuManager/ARCHITECTURE_AUDIT.md`](QemuManager/ARCHITECTURE_AUDIT.md)
+made. [`UHP/ARCHITECTURE_AUDIT.md`](UHP/ARCHITECTURE_AUDIT.md)
 tracks known risks and planned work.
 
 ## Reporting bugs

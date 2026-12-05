@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Project-specific instructions for Claude Code sessions working in this
-repository (`riscv-emu/`, `QemuManager/`, `vision/`, `docs/`).
+repository (`riscv-emu/`, `UHP/`, `vision/`, `docs/`).
 
 ## Language
 
@@ -22,11 +22,11 @@ locale) - quote it as it actually is, do not translate the fact away.
 - Every phase or larger change gets its own branch, named `phase/<name>`
   or `fix/<name>`. Commits on it can be frequent; push it anytime as a
   backup - that does not need to wait for the work to be finished.
-- When the change is done and green locally (`QemuManager/finish.ps1`
-  for QemuManager/UHP.Core; `make test-all` and `make compare` for
+- When the change is done and green locally (`UHP/finish.ps1`
+  for UHP.Desktop/UHP.Core; `make test-all` and `make compare` for
   riscv-emu, as applicable), open a pull request into `main` with a
   summary of the change.
-- For QemuManager/UHP.Core specifically, the order is always **commit
+- For UHP.Desktop/UHP.Core specifically, the order is always **commit
   -> `finish.ps1` -> push**, never `finish.ps1` before the commit.
   Confirmed directly to have happened three times in a row otherwise:
   `finish.ps1` run against still-uncommitted work reports a version
@@ -36,7 +36,7 @@ locale) - quote it as it actually is, do not translate the fact away.
   (see its own `-AllowDirty` switch, for local debugging only, never
   when about to report "done"). Every "done" report (to the user, or
   in a PR description) includes the version `finish.ps1` printed from
-  `publish\QemuManager.exe`, and that version must contain no
+  `publish\UHP.Desktop.exe`, and that version must contain no
   `-dirty` and must match the branch's own current HEAD - `finish.ps1`
   itself now asserts both before printing it, but the report should
   still say the version, not just "finish.ps1 passed", so a stale one
@@ -68,26 +68,31 @@ locale) - quote it as it actually is, do not translate the fact away.
 - A README/doc describing a point-in-time state (an audit, a phase-by-
   phase build log) is not expected to be rewritten after the fact - add
   a dated note or a short "since then" correction instead of editing
-  old prose, the same way `QemuManager/ARCHITECTURE_AUDIT.md` and the
+  old prose, the same way `UHP/ARCHITECTURE_AUDIT.md` and the
   phase sections in `riscv-emu/README.md` already do. The root
   `README.md`'s own Status section is the one place that must always
   describe the current state, not a historical one.
 
-## Real user data (QemuManager)
+## Real user data (QemuManager / UHP)
 
-- `publish\data` and the real `%APPDATA%\QemuManager` are the user's own
-  data - real VM configs, settings, and disk images. Claude never
-  writes to them, deletes, moves, or replaces anything in them, and
-  never runs a test (or the app itself, for a demo/screenshot/manual
-  check) against them directly - not even for "just a quick check," not
-  even something that looks like harmless build output living nearby
+- `publish\data`, under EITHER `QemuManager\` (the pre-rename layout, if
+  it still exists locally - see `UHP/scripts/migrate-local-layout.ps1`)
+  or `UHP\` (the current one), and the real roaming data folder, under
+  EITHER `%APPDATA%\QemuManager` (pre-rename) or `%APPDATA%\UHP`
+  (current) - all four locations - are the user's own data: real VM
+  configs, settings, and disk images. Claude never writes to any of
+  them, deletes, moves, or replaces anything in them, and never runs a
+  test (or the app itself, for a demo/screenshot/manual check) against
+  any of them directly - not even for "just a quick check," not even
+  something that looks like harmless build output living nearby
   (`publish\` itself is gitignored and fine to rebuild; `publish\data`
   next to it is not build output at all once portable mode has ever
   been used there). Demos and tests run exclusively against a separate,
-  throwaway `QEMUMANAGER_DATA_DIR` (a temp folder, deleted after) -
-  `QemuManager.SelfTest` already does this itself (see its own
-  `Program.cs` remarks); apply the same isolation by hand for anything
-  SelfTest does not cover.
+  throwaway `UHP_DATA_DIR` (a temp folder, deleted after; the pre-rename
+  `QEMUMANAGER_DATA_DIR` still works too, as a deprecated alias - see
+  `AppPaths.ResolveDataDirOverride`) - `UHP.SelfTest` already does this
+  itself (see its own `Program.cs` remarks); apply the same isolation by
+  hand for anything SelfTest does not cover.
 - Real disk images and VM configs went missing from `publish\data`
   between 2026-11-27 and 2026-12-02, with Recent Tasks' own history
   reset to empty around the same time. A full-session audit found one
@@ -101,11 +106,19 @@ locale) - quote it as it actually is, do not translate the fact away.
   being investigated further; the two rules/checks below exist so
   whatever it was cannot do this again, not because the mechanism is
   understood.
-- `QemuManager/publish-safely.sh` (wired into `finish.ps1`) checksums
-  every file in `publish\data` before and after `dotnet publish` and
-  fails on any difference - that catches the build step corrupting it,
-  not a person (or Claude) directly deleting something from it, which
-  only the rule above can prevent.
+- `UHP/publish-safely.sh` (wired into `finish.ps1`) checksums every
+  file in `publish\data` before and after `dotnet publish` and fails on
+  any difference - that catches the build step corrupting it, not a
+  person (or Claude) directly deleting something from it, which only
+  the rule above can prevent. `finish.ps1`/`publish-safely.sh`/
+  `package-portable.ps1` additionally all refuse to run at all if the
+  pre-rename `..\QemuManager\publish\data` still exists locally and
+  this folder's own `publish\data` does not yet - that "layout not
+  migrated" state would otherwise make a plain publish silently create
+  a brand-new, EMPTY `publish\data` right next to the old one that
+  still has the real data. The fix in that state is
+  `UHP/scripts/migrate-local-layout.ps1`, run once, by hand, by the
+  user - never automatically, and never by Claude without being asked.
 - The app's own deletions (a disk image, an Environment's own config,
   UEFI NVRAM state) go to the Windows Recycle Bin (`RecycleBin.Delete`),
   never removed outright - recoverable through the one mechanism every
@@ -129,7 +142,7 @@ locale) - quote it as it actually is, do not translate the fact away.
   own title bar, a badly cropped window edge) - this happened more than
   once before this rule existed.
 - The actual process: Claude prepares the app (starts it, pointed at an
-  isolated `QEMUMANAGER_DATA_DIR`, with a demo Environment already set
+  isolated `UHP_DATA_DIR`, with a demo Environment already set
   up there - never the real data folder, see "Real user data" above)
   and tells the user exactly where to save the file. The user takes the
   screenshot themselves, crops and checks
