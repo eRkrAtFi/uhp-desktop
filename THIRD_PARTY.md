@@ -1,6 +1,6 @@
 # Third-party components
 
-This project's own code (`riscv-emu/`, `QemuManager/`) is licensed under
+This project's own code (`riscv-emu/`, `UHP/`) is licensed under
 GPL-3.0 (see [`LICENSE`](LICENSE)). This file lists everything else it
 uses, builds with, or drives at runtime, and under what license.
 
@@ -11,7 +11,7 @@ uses, builds with, or drives at runtime, and under what license.
 | [.NET 8 runtime](https://dotnet.microsoft.com/) | MIT | UHP Desktop's own runtime. Not bundled in the portable zip - installed separately by the user. |
 | [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) | Proprietary (Microsoft, free to use/redistribute) | Hosts Phase 5's own terminal (`TerminalControl`/`Assets\terminal.html`) - a `Microsoft.Web.WebView2` NuGet package is linked against, but the Runtime itself is not bundled: it ships by default on Windows 10/11 since 2022, same assumption this project's own Requirements already make for the OS version itself. |
 | [xterm.js](https://github.com/xtermjs/xterm.js) (`@xterm/xterm` 6.0.0, `@xterm/addon-fit` 0.11.0) | MIT | The terminal `TerminalControl` renders inside that WebView2 (`Assets\xterm\xterm.js`/`xterm.css`/`addon-fit.js`) - bundled locally, not loaded from a CDN, so the app works with no network access; see `Assets\xterm\LICENSE` for the exact license text. |
-| [QEMU](https://www.qemu.org/) (`qemu-system-*.exe`, `qemu-img.exe`) | GPL-2.0 (mixed; QEMU itself states GPL-2.0-or-later for most of the tree) | A **separate, user-installed process** UHP Desktop launches and talks to over QMP (a local socket protocol) - never linked against, no QEMU source is included in this repo, and this project's own released `UHP-Desktop-portable.zip` does **not** bundle it (it used to; QEMU alone was 88.6% of that zip's total uncompressed size, confirmed directly, almost entirely architectures/EDK2 firmware this project's own riscv64 target never uses - see `QemuManager/README.md`'s "Fully portable" section). `package-portable.ps1` can still bundle a real QEMU install verbatim if `-QemuDir` is passed explicitly; that copy carries QEMU's own license and source-availability obligations, which a redistributor of that specific, self-built bundle (not of this source repo, and not of the zip this project itself publishes) needs to honor - see QEMU's own `COPYING`/`COPYING.LIB` for exactly what that requires. |
+| [QEMU](https://www.qemu.org/) (`qemu-system-*.exe`, `qemu-img.exe`) | GPL-2.0 (mixed; QEMU itself states GPL-2.0-or-later for most of the tree) | A **separate, user-installed process** UHP Desktop launches and talks to over QMP (a local socket protocol) - never linked against, no QEMU source is included in this repo, and this project's own released `UHP-Desktop-portable.zip` does **not** bundle it (it used to; QEMU alone was 88.6% of that zip's total uncompressed size, confirmed directly, almost entirely architectures/EDK2 firmware this project's own riscv64 target never uses - see `UHP/README.md`'s "Fully portable" section). `package-portable.ps1` can still bundle a real QEMU install verbatim if `-QemuDir` is passed explicitly; that copy carries QEMU's own license and source-availability obligations, which a redistributor of that specific, self-built bundle (not of this source repo, and not of the zip this project itself publishes) needs to honor - see QEMU's own `COPYING`/`COPYING.LIB` for exactly what that requires. |
 
 ## Build-time tools (not distributed, not bundled)
 
@@ -32,12 +32,12 @@ for the actual download+verify logic.
 
 ## UEFI firmware (fetched separately for SelfTest/CI, never committed to this repo)
 
-See [`QemuManager/fetch-ovmf.ps1`](QemuManager/fetch-ovmf.ps1) for the
+See [`UHP/fetch-ovmf.ps1`](UHP/fetch-ovmf.ps1) for the
 actual download+verify logic.
 
 | Component | License | Source |
 |---|---|---|
-| OVMF (`code.fd`/`vars.fd`/`shell.efi`, release `edk2-stable202605-r1`) | BSD-2-Clause-Patent (TianoCore [edk2](https://github.com/tianocore/edk2)'s own license) | A prebuilt mirror of real upstream edk2 OVMF release binaries (Gerd Hoffmann's own builds, the same ones Linux distributions package), published by [rust-osdev/ovmf-prebuilt](https://github.com/rust-osdev/ovmf-prebuilt) as an ordinary GitHub Release asset - `https://github.com/rust-osdev/ovmf-prebuilt/releases/download/edk2-stable202605-r1/edk2-stable202605-r1-bin.tar.xz`, sha256 `8ae4d2d73161cc2335f5675d3b8b6edfa0642301679764a246940488ea3ce20d`, verified before extraction. Used only to start a real QEMU+OVMF Environment under `QemuManager.SelfTest`/CI (roadmap item 4, PR #11) - the "Firmware / UEFI" template's own UEFI code/vars fields are ordinary user-supplied paths (Browse), the same as every other optional firmware/disk path in this app; nothing here installs OVMF on the user's actual behalf. |
+| OVMF (`code.fd`/`vars.fd`/`shell.efi`, release `edk2-stable202605-r1`) | BSD-2-Clause-Patent (TianoCore [edk2](https://github.com/tianocore/edk2)'s own license) | A prebuilt mirror of real upstream edk2 OVMF release binaries (Gerd Hoffmann's own builds, the same ones Linux distributions package), published by [rust-osdev/ovmf-prebuilt](https://github.com/rust-osdev/ovmf-prebuilt) as an ordinary GitHub Release asset - `https://github.com/rust-osdev/ovmf-prebuilt/releases/download/edk2-stable202605-r1/edk2-stable202605-r1-bin.tar.xz`, sha256 `8ae4d2d73161cc2335f5675d3b8b6edfa0642301679764a246940488ea3ce20d`, verified before extraction. Used only to start a real QEMU+OVMF Environment under `UHP.SelfTest`/CI (roadmap item 4, PR #11) - the "Firmware / UEFI" template's own UEFI code/vars fields are ordinary user-supplied paths (Browse), the same as every other optional firmware/disk path in this app; nothing here installs OVMF on the user's actual behalf. |
 
 ## Explicitly not included
 

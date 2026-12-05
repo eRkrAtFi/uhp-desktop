@@ -13,14 +13,14 @@
 >   after this audit.
 > - §4/Critical Risk #1 (**a VM that is still running shows as "Stopped"
 >   after a restart**): fixed - `RuntimeStateStore`/`TryReattach`, see
->   `QemuManager/README.md`'s own "Surviving an app restart" section.
+>   `UHP/README.md`'s own "Surviving an app restart" section.
 > - §4 (**host capabilities not modeled - no WHPX check**): fixed - the
 >   Engines page's own `WhpxStatus` (`WHvGetCapability`, the same check
 >   QEMU's `-accel whpx` itself makes).
 > - §5/Critical Risk #3 (**no guided machine-type/firmware for non-x86**):
 >   fixed - `Platform.MachineType`/`Firmware.FirmwarePath`, with
 >   `ConfigField.DependsOn` suggesting/requiring a value per architecture;
->   see `QemuManager/README.md`'s "Guided machine type / firmware" section.
+>   see `UHP/README.md`'s "Guided machine type / firmware" section.
 > - §6 (**storage: qcow2-only creation, format guessed from extension,
 >   no multi-disk/pool concept**): partially addressed, not a pool - the
 >   Storage page can create either qcow2 or raw and tracks every disk in
@@ -32,15 +32,15 @@
 >   still true - the Networking page (new) is a read-only overview of the
 >   same choice, nothing more.
 > - §8 (**no QMP timeout**): fixed - a single 8s timeout initially
->   (`QemuManager/README.md`'s own "QMP timeouts" section), then split
+>   (`UHP/README.md`'s own "QMP timeouts" section), then split
 >   into a 5s connect / 10s per-command timeout, with a timeout during
 >   routine status polling (not just the explicit Stop path) now
 >   recorded to Recent Tasks too - PR #10.
-> - §9 (**`QemuManager.SelfTest` only covers the QEMU engine**): fixed -
+> - §9 (**`UHP.SelfTest` only covers the QEMU engine**): fixed -
 >   it has covered both engines, plus everything from the pages this
 >   audit predates, since.
 > - §9 (**dead ternary, duplicated resource-sampling logic**): fixed -
->   see `QemuManager/README.md`'s "Closing the audit's remaining
+>   see `UHP/README.md`'s "Closing the audit's remaining
 >   low-priority items" section.
 > - §3/§7 (**QMP has no auth; no multi-node/web-API layer exists**):
 >   still true, and still not attempted - no network-facing surface

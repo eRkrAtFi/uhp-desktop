@@ -25,7 +25,8 @@ What should have happened instead.
 **Log**
 If UHP Desktop crashed or behaved unexpectedly, attach the matching file
 from its `logs` folder:
-- Default install: `%APPDATA%\QemuManager\logs\crash-*.log`
-- Portable install: the `data\logs` folder next to `QemuManager.exe`
+- Default install: `%APPDATA%\UHP\logs\crash-*.log` (an older install
+  may still have `%APPDATA%\QemuManager\logs\crash-*.log` instead)
+- Portable install: the `data\logs` folder next to `UHP.Desktop.exe`
 
 (the most recent file by timestamp is almost always the relevant one)

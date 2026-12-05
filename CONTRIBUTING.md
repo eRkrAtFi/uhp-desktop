@@ -2,7 +2,7 @@
 
 This repository holds two related projects: `riscv-emu/` (a hand-written
 RV64 emulator, differentially verified against real QEMU) and
-`QemuManager/` (the "UHP Desktop" .NET/WPF app that manages both QEMU and
+`UHP/` (the "UHP Desktop" .NET/WPF app that manages both QEMU and
 riscv-emu environments). `vision/VISION.md` describes where the project
 is headed; `vision/NEXT.md` tracks what the next step actually needs.
 
@@ -20,9 +20,9 @@ is headed; `vision/NEXT.md` tracks what the next step actually needs.
 
 Get the change green locally first:
 
-- **QemuManager/UHP.Core**: run `QemuManager/finish.ps1` from a
-  developer shell (builds `UHP.Core`, `QemuManager.SelfTest`, and
-  `QemuManager` itself; runs the full SelfTest suite; publishes; prints
+- **UHP.Desktop/UHP.Core**: run `UHP/finish.ps1` from a
+  developer shell (builds `UHP.Core`, `UHP.SelfTest`, and
+  `UHP.Desktop` itself; runs the full SelfTest suite; publishes; prints
   the version actually baked into the published `.exe` so a summary can
   end with something verified, not just claimed).
 - **riscv-emu**: from `riscv-emu/`, `make test-all` (the fast suite: unit
@@ -70,7 +70,7 @@ as a separate follow-up; update a `CHANGELOG` the same way if one
 exists by the time you read this. A doc that describes a point-in-time
 state (an audit, a phase-by-phase build log) is not expected to be
 rewritten after the fact - add a dated note or a short "since then"
-correction instead, the same way `QemuManager/ARCHITECTURE_AUDIT.md`
+correction instead, the same way `UHP/ARCHITECTURE_AUDIT.md`
 and the phase sections in `riscv-emu/README.md` already do.
 
 ## Screenshots and other images

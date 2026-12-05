@@ -32,19 +32,19 @@ jobs:
         shell: bash
 
       - name: Build the portable bundle
-        working-directory: QemuManager
+        working-directory: UHP
         run: .\package-portable.ps1
         shell: pwsh
 
       - name: Zip the portable bundle
-        working-directory: QemuManager
+        working-directory: UHP
         run: Compress-Archive -Path publish\* -DestinationPath UHP-Desktop-portable.zip
         shell: pwsh
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: QemuManager/UHP-Desktop-portable.zip
+          files: UHP/UHP-Desktop-portable.zip
           generate_release_notes: true
           # No riscv64 kernel/initramfs is attached here - see
           # THIRD_PARTY.md for why; the portable bundle works for real
