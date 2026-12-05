@@ -92,6 +92,16 @@ function Invoke-StepWithTimeout {
     foreach ($a in $ArgumentList) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardInput = $true
     $psi.UseShellExecute = $false
+    # Explicit, not left to default (empty WorkingDirectory, which falls
+    # back to [System.Environment]::CurrentDirectory): this script's own
+    # Set-Location $PSScriptRoot above only moves PowerShell's own $PWD -
+    # confirmed directly that pwsh 7 does NOT keep
+    # [System.Environment]::CurrentDirectory in sync with it, so every
+    # relative path argument below (UHP.SelfTest/UHP.SelfTest.csproj, ...)
+    # was being resolved against whatever directory this script happened
+    # to be *launched* from, not $PSScriptRoot - "Project file does not
+    # exist" the one time this was actually launched from somewhere else.
+    $psi.WorkingDirectory = $PSScriptRoot
     $proc = [System.Diagnostics.Process]::Start($psi)
     $proc.StandardInput.Close()
     $finished = $proc.WaitForExit($TimeoutMinutes * 60 * 1000)
@@ -103,10 +113,20 @@ function Invoke-StepWithTimeout {
 }
 
 Write-Host "`n=== Build ===" -ForegroundColor Cyan
+# Every project/script path below is built from $PSScriptRoot, not left
+# relative - belt-and-suspenders alongside Invoke-StepWithTimeout's own
+# WorkingDirectory fix above, so none of this depends on CWD-at-launch
+# a second time, by any mechanism (WorkingDirectory sync, a relative
+# argument, or anything else).
+$selfTestCsproj = Join-Path $PSScriptRoot "UHP.SelfTest\UHP.SelfTest.csproj"
+$desktopCsproj = Join-Path $PSScriptRoot "UHP.Desktop\UHP.Desktop.csproj"
+$selfTestDll = Join-Path $PSScriptRoot "UHP.SelfTest\bin\Release\net8.0\UHP.SelfTest.dll"
+$publishSafelyScript = Join-Path $PSScriptRoot "publish-safely.sh"
+
 Invoke-StepWithTimeout -StepName "SelfTest build" -TimeoutMinutes 5 -FilePath "dotnet" `
-    -ArgumentList @("build", "UHP.SelfTest/UHP.SelfTest.csproj", "-c", "Release")
+    -ArgumentList @("build", $selfTestCsproj, "-c", "Release")
 Invoke-StepWithTimeout -StepName "UHP.Desktop build" -TimeoutMinutes 5 -FilePath "dotnet" `
-    -ArgumentList @("build", "UHP.Desktop/UHP.Desktop.csproj", "-c", "Release")
+    -ArgumentList @("build", $desktopCsproj, "-c", "Release")
 
 Write-Host "`n=== SelfTest ===" -ForegroundColor Cyan
 # SelfTest has a real pass/fail exit code (nonzero on any FAIL or an
@@ -116,7 +136,7 @@ Write-Host "`n=== SelfTest ===" -ForegroundColor Cyan
 # real QEMU/OVMF VMs in sequence (UEFI Shell, NVRAM persistence round
 # trips, console reattach).
 Invoke-StepWithTimeout -StepName "SelfTest run" -TimeoutMinutes 20 -FilePath "dotnet" `
-    -ArgumentList @("UHP.SelfTest/bin/Release/net8.0/UHP.SelfTest.dll", $QemuDir, $RiscvEmuDir)
+    -ArgumentList @($selfTestDll, $QemuDir, $RiscvEmuDir)
 
 Write-Host "`n=== Publish ===" -ForegroundColor Cyan
 # Explicit Git Bash, not whatever plain "bash" resolves to - on this
@@ -127,7 +147,7 @@ Write-Host "`n=== Publish ===" -ForegroundColor Cyan
 # script.
 $gitBash = "C:\Program Files\Git\bin\bash.exe"
 if (-not (Test-Path $gitBash)) { throw "Git Bash not found at '$gitBash' - publish-safely.sh needs it" }
-Invoke-StepWithTimeout -StepName "publish-safely.sh" -TimeoutMinutes 10 -FilePath $gitBash -ArgumentList @("publish-safely.sh")
+Invoke-StepWithTimeout -StepName "publish-safely.sh" -TimeoutMinutes 10 -FilePath $gitBash -ArgumentList @($publishSafelyScript)
 
 Write-Host "`n=== Published version ===" -ForegroundColor Cyan
 $publishedExe = Join-Path $PSScriptRoot "publish\UHP.Desktop.exe"
