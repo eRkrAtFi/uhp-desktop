@@ -147,6 +147,30 @@ right. Relevant once a fixed 80x25 terminal size for UEFI Environments
 specifically is implemented (planned) - that would also fix this
 artifact as a side effect, not just a cosmetic one.
 
+## Known issue: orphaned QEMU processes from a crashed/killed SelfTest run
+
+Found while investigating orphaned processes still running after earlier
+SelfTest runs in this same session: `qemu-system-x86_64w.exe -name
+selftest-nvram-persist-forcestop`/`-cleanquit` and `-name resettest`
+(from the standalone NVRAM-reset scratch test, not SelfTest proper)
+survived well past their own test completing, still pointing at their
+own `%TEMP%\QemuManagerSelfTestData`/`%TEMP%\ResetTestData-*` directories.
+A SelfTest run that throws, is killed by `finish.ps1`'s own
+`Invoke-StepWithTimeout`, or is Ctrl+C'd by hand never gets a chance to
+reach its own `ForceStop`/cleanup calls, leaving its QEMU child
+processes running indefinitely.
+
+**Scope matters here**: a Windows Job Object with `KILL_ON_JOB_CLOSE`,
+assigned to each QEMU child process *SelfTest itself starts*, so the
+whole job (and every QEMU process in it) dies the moment the SelfTest
+process does, for any reason - belongs **only** in
+`QemuManager.SelfTest`/the test harness. **Not** in the real app:
+`QemuManager.exe`'s own QEMU child processes must survive the app being
+closed or crashing - that is the entire point of the TCP chardev socket
+console and `TryReattach` (PR #10/#11), which exist specifically so a
+VM keeps running and is found again on the next app start. Putting a
+Job Object in the real app would silently break that.
+
 ## Known issue: `make gdb-test` skips on CI (lldb crashes there)
 
 CI's own choco-installed lldb.exe exits with an access violation
