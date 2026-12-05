@@ -233,6 +233,22 @@ check upfront, before doing any real work, which Environments are running
 and say so plainly ("stop 'uefi-shell' before publishing"), not fail
 midway through hashing with a raw exception.
 
+## Known issue: `package-portable.ps1` doesn't clean up stale publish\ files either
+
+Found and fixed for `publish-safely.sh` (refactor/rename-uhp): `dotnet
+publish` only ever adds/overwrites files, it never removes one left over
+from an earlier build under a different name - confirmed directly,
+`QemuManager.exe`/`QemuManager.pdb` (from before the QemuManager -> UHP
+rename) survived untouched in `publish\` through every publish since.
+`publish-safely.sh` now recycles anything in `publish\` that this exact
+build no longer produces (except `data\`, `portable.flag`,
+`riscv-emu\`, `qemu\` - all four written only by this same script,
+never by `dotnet publish`). `package-portable.ps1` has its own,
+separate `dotnet publish` call and its own data-integrity guard (it
+does not call `publish-safely.sh`) and so has the identical gap,
+unfixed - worth porting the same cleanup there rather than leaving the
+two scripts inconsistent.
+
 ## Known issue: `release.yml` publishes directly instead of as a draft, with no verification
 
 Found while cutting v0.7.0 by hand: pushing a `v*` tag makes `release.yml`

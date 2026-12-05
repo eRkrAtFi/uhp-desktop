@@ -54,3 +54,65 @@ fi
 
 echo ""
 echo "OK: $DATA_DIR is unchanged ($(echo "$BEFORE" | grep -c . 2>/dev/null || echo 0) files checksummed before and after)."
+
+# `dotnet publish` only ever adds/overwrites files - it never removes one
+# left over from an earlier build that this build no longer produces.
+# Confirmed directly: QemuManager.exe/QemuManager.pdb (from before the
+# QemuManager -> UHP rename) survived untouched in publish/ through every
+# `dotnet publish` run since, well after the project itself started
+# producing UHP.Desktop.exe/UHP.Desktop.pdb instead. Clean that up here:
+# publish a second, throwaway copy to an empty directory to get the
+# definitive, authoritative set of files this exact build actually
+# produces, then recycle anything sitting in publish/ that is not in that
+# set - except publish/data (the real guard above, never touched here),
+# portable.flag, publish/riscv-emu/, and publish/qemu/, none of which
+# `dotnet publish` (or this script) ever writes in the first place - all
+# four are written only by package-portable.ps1 (its own Copy-Item/
+# robocopy calls), so their absence from a plain `dotnet publish` output
+# says nothing about whether they are stale.
+echo ""
+echo "Checking for stale file(s) no longer produced by this build..."
+
+CLEAN_PUBLISH_DIR=$(mktemp -d)
+dotnet publish UHP.Desktop/UHP.Desktop.csproj -c Release -o "$CLEAN_PUBLISH_DIR" >/dev/null
+FRESH_FILES=$(cd "$CLEAN_PUBLISH_DIR" && find . -type f | sed 's|^\./||' | sort)
+rm -rf "$CLEAN_PUBLISH_DIR"
+
+CURRENT_FILES=$(cd "$PUBLISH_DIR" && find . -type f \
+    -not -path './data' -not -path './data/*' \
+    -not -path './riscv-emu' -not -path './riscv-emu/*' \
+    -not -path './qemu' -not -path './qemu/*' \
+    -not -name 'portable.flag' \
+    | sed 's|^\./||' | sort)
+
+FRESH_LIST=$(mktemp)
+CURRENT_LIST=$(mktemp)
+printf '%s\n' "$FRESH_FILES" | grep -v '^$' > "$FRESH_LIST" || true
+printf '%s\n' "$CURRENT_FILES" | grep -v '^$' > "$CURRENT_LIST" || true
+STALE_FILES=$(comm -23 "$CURRENT_LIST" "$FRESH_LIST")
+rm -f "$FRESH_LIST" "$CURRENT_LIST"
+
+if [ -n "$STALE_FILES" ]; then
+    echo "Stale (sending to the Recycle Bin, never deleted outright):"
+    printf '%s\n' "$STALE_FILES" | while IFS= read -r rel; do
+        [ -z "$rel" ] && continue
+        echo "  - $rel"
+    done
+    WIN_PUBLISH_DIR=$(cd "$PUBLISH_DIR" && pwd -W)
+    printf '%s\n' "$STALE_FILES" | sed "s|^|$WIN_PUBLISH_DIR/|" | powershell.exe -NoProfile -Command '
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        $input | ForEach-Object {
+            $p = $_
+            if ($p -and (Test-Path -LiteralPath $p)) {
+                try {
+                    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, "OnlyErrorDialogs", "SendToRecycleBin")
+                    Write-Output "recycled: $p"
+                } catch {
+                    Write-Error "FAILED to recycle: $p - $($_.Exception.Message)"
+                }
+            }
+        }
+    '
+else
+    echo "None found."
+fi
