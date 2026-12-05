@@ -73,6 +73,66 @@ fix (add the missing `mount` lines to `/etc/inittab`) needs a new guest image
 release and is tracked for a future `fix/guest-network` branch targeting
 `guest-images-v2`, not done here.
 
+## Known issue: short-lived VM UX (Recent Tasks color, missed stop log, Console on Stopped)
+
+Found while manually testing PR #14's own `-S`/`cont` fix against a real
+bare-metal-ELF Environment on QEMU (`examples/baremetal-hello/hello.elf`,
+which deliberately halts the whole VM within well under a second via the
+`virt` machine's SiFive test-finisher device at `0x00100000`). Pre-existing -
+not introduced by PR #14, which fixed a different race one layer down (QMP
+connecting before the guest could run at all) - this is a separate, still-open
+race one layer up, in `VmService`, planned as its own `fix/short-lived-vm`
+branch after v0.7.0, not fixed here:
+
+- **`VmService.StartAsync`'s "Power On" Recent Tasks row can show red
+  ("Started." as a Failed row) for a VM that started and ran correctly.**
+  `_history.CompleteTask(taskId, IsRunning(vm), message)` decides the row's
+  success/color from a *second, later* `IsRunning(vm)` check, not from
+  `message` itself - for a guest that finishes in the gap between the
+  engine's own `StartAsync` returning and that second check, `IsRunning`
+  is already `false` even though `message` still correctly says `"Started."`.
+  Fix: the engine should return a structured result (e.g. an enum
+  `Started`/`RanToCompletion`/`Failed` plus the message), and Recent Tasks'
+  color/status should come from that, never from re-deriving or
+  text-matching a message string - exactly the class of bug this same day's
+  gate work (PR #14) was busy cleaning up elsewhere.
+- **`VmService.DetectUnexpectedStop`'s own `!IsActionInProgress(vm.Id)`
+  guard silently drops a stop that happens *during* Power On** - a guest
+  that exits while `StartAsync` is still inside its own `TryBeginAction`/
+  `EndAction` bracket never gets its "Environment stopped" row at all,
+  anywhere. Fix: record it once the action finishes instead of dropping it
+  outright (e.g. "Environment ran to completion" with the exit code), not
+  only when no action was in progress.
+- **Console cannot be opened for a Stopped VM at all**
+  (`GetConsoleAvailability` returns `.NotRunning` whenever `!IsRunning`,
+  with no distinction between "never ran" and "ran, stopped, and the
+  in-memory console buffer still has its last output" - `VmService`'s own
+  `_consoleBuffers` comment already says "the guest's last words stay
+  readable," but nothing in the UI can reach them for a Stopped VM, and
+  the buffer is purely in-memory - gone entirely once the app restarts or
+  the VM is later re-started). Fix: let Console open read-only for a
+  Stopped VM with buffered output; consider persisting the last run's
+  output to a small per-Environment log file in the data dir (size-capped)
+  so it survives an app restart too. Natural to pair with the already-
+  planned "Start with console attached" option.
+- **The "Bare-metal / Embedded" editor template shouldn't require knowing
+  about `-bios none`** - manually reproducing it via Kernel Image + Extra
+  Arguments (rather than the dedicated Bare-metal ELF field) works, but a
+  user should never need to discover that combination by hand. Related
+  user feedback captured here: the Environment editor is already getting
+  complicated: advanced/rarely-needed fields should be hideable rather
+  than always shown.
+- **`examples/uefi-hello`'s `hello.efi` should call
+  `gRT->ResetSystem(EfiResetShutdown, ...)` after the keypress, not just
+  return** - found during PR #11's own manual testing: returning
+  `EFI_SUCCESS` with no further boot option just lands OVMF's BDS in its
+  own Boot Manager Front Page (expected OVMF behavior, not a bug), not a
+  stopped VM - "Press any key to exit" should actually mean exit. Add
+  SelfTest coverage for this once fixed: send a keypress (`SendInput`,
+  echo-safe - the same `AfterEcho`-style stripping as the NVRAM Shell
+  checks, no bare text-matching) and assert `VmState.Stopped`, not just
+  that the output appeared.
+
 ## Known issue: OVMF's own setup/front-page menu renders at a fixed 80x25, terminal has artifacts beyond that
 
 Noticed during PR #11's own manual testing: OVMF's Boot Manager Front
