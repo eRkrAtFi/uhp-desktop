@@ -9,7 +9,7 @@
 # "never observed to" is not the same guarantee as this script actually
 # checking every time - which is the whole point of adding it, rather than
 # continuing to trust that behavior implicitly.
-set -e
+set -euo pipefail
 cd "$(dirname "$0")"
 
 PUBLISH_DIR="publish"
@@ -29,18 +29,45 @@ if [ -d "$OLD_LEGACY_DATA_DIR" ] && [ ! -d "$DATA_DIR" ]; then
     exit 1
 fi
 
+# Hashes every file under $DATA_DIR. Two failure modes this must never
+# have, found while auditing every publish/build script for the same
+# class of bug (refactor/rename-uhp): (1) no `xargs` anywhere, and
+# `find ... -print0` / `read -r -d ''` throughout, not a bare
+# `for f in $(find ...)` or an unquoted `-exec ... {} +` - a path
+# containing a space (confirmed directly: WebView2's own profile cache
+# under data/webview2 has ~99 of them, e.g. "Code Cache") must never be
+# silently split into two bogus, nonexistent paths. (2) any md5sum
+# failure (file deleted mid-run, permission denied, anything) aborts the
+# whole script via `exit 1` instead of being silently absorbed - the
+# previous version's `-exec sh -c '... md5sum ... | cut ...'` reported
+# the exit status of `cut` (which always succeeds, even on empty input),
+# never md5sum's own, so a file that failed to hash would silently
+# snapshot as an empty hash instead of failing the guard; if it failed
+# to hash the exact same way both before and after, "before == after"
+# would then be true despite the file's real content never actually
+# having been checked either time.
 snapshot() {
-    if [ -d "$DATA_DIR" ]; then
-        find "$DATA_DIR" -type f -exec sh -c 'printf "%s " "$1"; md5sum "$1" | cut -d" " -f1' _ {} \; | sort
+    if [ ! -d "$DATA_DIR" ]; then
+        return 0
     fi
+    file_list=$(mktemp)
+    find "$DATA_DIR" -type f -print0 > "$file_list"
+    count=0
+    while IFS= read -r -d '' f; do
+        hash=$(md5sum "$f") || { echo "FAIL: could not hash '$f'" >&2; rm -f "$file_list"; exit 1; }
+        printf '%s %s\n' "$f" "${hash%% *}"
+        count=$((count + 1))
+    done < "$file_list"
+    rm -f "$file_list"
+    echo "($count file(s) under $DATA_DIR hashed)" >&2
 }
 
-BEFORE=$(snapshot)
+BEFORE=$(snapshot | sort)
 
 echo "Publishing UHP.Desktop (Release) to '$PUBLISH_DIR'..."
 dotnet publish UHP.Desktop/UHP.Desktop.csproj -c Release -o "$PUBLISH_DIR"
 
-AFTER=$(snapshot)
+AFTER=$(snapshot | sort)
 
 if [ "$BEFORE" != "$AFTER" ]; then
     echo ""
