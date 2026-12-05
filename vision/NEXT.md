@@ -190,6 +190,31 @@ check upfront, before doing any real work, which Environments are running
 and say so plainly ("stop 'uefi-shell' before publishing"), not fail
 midway through hashing with a raw exception.
 
+## Known issue: `release.yml` publishes directly instead of as a draft, with no verification
+
+Found while cutting v0.7.0 by hand: pushing a `v*` tag makes `release.yml`
+build its own zip and publish a live GitHub Release immediately, with
+`generate_release_notes: true` (an auto-generated PR list, not real
+release notes) - the actual v0.7.0 release had to be fixed up after the
+fact (notes replaced, asset swapped for a locally-built, hand-verified
+zip) because nothing caught either problem before it went live. Should
+instead:
+
+- Create the release as a **draft** (`softprops/action-gh-release`'s own
+  `draft: true`) - a human reviews and publishes it, not CI.
+- The zip CI builds from the tag (fully reproducible, unlike a local
+  build that depends on whatever happens to be checked out and installed
+  on one machine) should be the **official** artifact, not a local one -
+  the workaround used for v0.7.0 (swap in a local zip after the fact)
+  should not be the normal path.
+- Release notes should come from a file already in the repo (e.g.
+  `docs/release-notes/vX.Y.Z.md`, reviewed and merged via its own PR
+  before the tag is even pushed), not `generate_release_notes`.
+- The workflow itself should verify, before ever publishing anything:
+  the exe's own version inside the zip matches the pushed tag (no
+  `-dirty`, hash matches), and the zip contains no `data\`/`nvram\`/
+  `qemu\` - both checked by hand for v0.7.0, neither automated.
+
 ## Known issue: `make gdb-test` skips on CI (lldb crashes there)
 
 CI's own choco-installed lldb.exe exits with an access violation
