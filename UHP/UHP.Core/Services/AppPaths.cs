@@ -195,14 +195,36 @@ public static class AppPaths
         return Path.Combine(roamingAppDataDir, LegacyAppDataDirName);
     }
 
+    /// <summary>The migration's own completion marker - presence of this
+    /// exact file, not mere existence of newDir, is what "already
+    /// migrated" means (see MigrateLegacyBrandDataIfNeeded). newDir can
+    /// legitimately exist without it: EnsureDirectories() (called from
+    /// several Store classes' own Save/Load) can create vms/, nvram/, etc.
+    /// under newDir for an entirely fresh install that never had a legacy
+    /// folder at all, and a prior migration attempt interrupted partway
+    /// through (disk full, process killed) also leaves newDir existing
+    /// but incomplete. Checking the marker instead of the directory means
+    /// both of those correctly look like "not migrated yet" and a retry
+    /// resumes rather than silently no-op'ing forever.</summary>
+    public const string MigrationMarkerFileName = "migrated-from-qemumanager.txt";
+
     /// <summary>One-time, same-machine COPY (never a move, never
     /// overwrites anything already at the destination) of the small,
     /// essential-state subset of %APPDATA%\QemuManager (the pre-rename
     /// brand's own default data folder) into %APPDATA%\UHP, the first time
     /// a UHP.Desktop build ever runs on a machine that still only has the
-    /// old folder. No-op whenever the new folder already exists -
-    /// including every run after the first, so this is safe to call
-    /// unconditionally on every startup.
+    /// old folder. No-op once MigrationMarkerFileName exists in the new
+    /// folder - including every run after the first successful one - so
+    /// this is safe to call unconditionally on every startup.
+    ///
+    /// Resumable by construction, not just idempotent: every copy below
+    /// skips a destination that already exists rather than failing or
+    /// re-copying it (see CopyFileIfMissing/CopyDirectoryIfMissing), and
+    /// the marker is written only as the very last step, after every
+    /// copy has returned successfully. So if this is interrupted midway
+    /// (disk full, process killed, machine loses power) the next run sees
+    /// no marker, re-enters, and finishes whatever was left - it can never
+    /// settle into a half-copied state that then reads as "done".
     ///
     /// Deliberately selective, the same reasoning ImportLegacyConfigs
     /// already established for the roaming-to-portable case: copies vms/
@@ -234,19 +256,20 @@ public static class AppPaths
     {
         var newDir = Path.Combine(roamingAppDataDir, AppDataDirName);
         var legacyDir = Path.Combine(roamingAppDataDir, LegacyAppDataDirName);
-        if (Directory.Exists(newDir) || !Directory.Exists(legacyDir)) return false;
+        var markerPath = Path.Combine(newDir, MigrationMarkerFileName);
+        if (File.Exists(markerPath) || !Directory.Exists(legacyDir)) return false;
 
         Directory.CreateDirectory(newDir);
-        CopyFileIfExists(Path.Combine(legacyDir, "settings.json"), Path.Combine(newDir, "settings.json"));
-        CopyFileIfExists(Path.Combine(legacyDir, "disks.json"), Path.Combine(newDir, "disks.json"));
-        CopyFileIfExists(Path.Combine(legacyDir, "tasks.json"), Path.Combine(newDir, "tasks.json"));
-        CopyDirectoryIfExists(Path.Combine(legacyDir, "vms"), Path.Combine(newDir, "vms"));
-        CopyDirectoryIfExists(Path.Combine(legacyDir, "nvram"), Path.Combine(newDir, "nvram"));
-        CopyDirectoryIfExists(Path.Combine(legacyDir, "uefi-boot"), Path.Combine(newDir, "uefi-boot"));
-        CopyDirectoryIfExists(Path.Combine(legacyDir, "run"), Path.Combine(newDir, "run"));
-        CopyDirectoryIfExists(Path.Combine(legacyDir, "vms-pre-migration-backup"), Path.Combine(newDir, "vms-pre-migration-backup"));
+        CopyFileIfMissing(Path.Combine(legacyDir, "settings.json"), Path.Combine(newDir, "settings.json"));
+        CopyFileIfMissing(Path.Combine(legacyDir, "disks.json"), Path.Combine(newDir, "disks.json"));
+        CopyFileIfMissing(Path.Combine(legacyDir, "tasks.json"), Path.Combine(newDir, "tasks.json"));
+        CopyDirectoryIfMissing(Path.Combine(legacyDir, "vms"), Path.Combine(newDir, "vms"));
+        CopyDirectoryIfMissing(Path.Combine(legacyDir, "nvram"), Path.Combine(newDir, "nvram"));
+        CopyDirectoryIfMissing(Path.Combine(legacyDir, "uefi-boot"), Path.Combine(newDir, "uefi-boot"));
+        CopyDirectoryIfMissing(Path.Combine(legacyDir, "run"), Path.Combine(newDir, "run"));
+        CopyDirectoryIfMissing(Path.Combine(legacyDir, "vms-pre-migration-backup"), Path.Combine(newDir, "vms-pre-migration-backup"));
 
-        File.WriteAllText(Path.Combine(newDir, "migrated-from-qemumanager.txt"),
+        File.WriteAllText(markerPath,
             $"This folder's configs/settings/tasks/NVRAM/run-state were copied from " +
             $"'{legacyDir}' on {DateTime.UtcNow:O} UTC, as a one-time step of the " +
             "QemuManager -> UHP Desktop rename (refactor/rename-uhp).\n\n" +
@@ -262,19 +285,22 @@ public static class AppPaths
     public static bool MigrateLegacyBrandDataIfNeeded() =>
         MigrateLegacyBrandDataIfNeeded(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
 
-    private static void CopyFileIfExists(string source, string dest)
+    private static void CopyFileIfMissing(string source, string dest)
     {
-        if (File.Exists(source)) File.Copy(source, dest, overwrite: false);
+        if (File.Exists(source) && !File.Exists(dest)) File.Copy(source, dest, overwrite: false);
     }
 
-    private static void CopyDirectoryIfExists(string sourceDir, string destDir)
+    private static void CopyDirectoryIfMissing(string sourceDir, string destDir)
     {
         if (!Directory.Exists(sourceDir)) return;
         Directory.CreateDirectory(destDir);
         foreach (var file in Directory.GetFiles(sourceDir))
-            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: false);
+        {
+            var destFile = Path.Combine(destDir, Path.GetFileName(file));
+            if (!File.Exists(destFile)) File.Copy(file, destFile, overwrite: false);
+        }
         foreach (var dir in Directory.GetDirectories(sourceDir))
-            CopyDirectoryIfExists(dir, Path.Combine(destDir, Path.GetFileName(dir)));
+            CopyDirectoryIfMissing(dir, Path.Combine(destDir, Path.GetFileName(dir)));
     }
 
     /// <summary>True exactly when there is something worth asking about: in

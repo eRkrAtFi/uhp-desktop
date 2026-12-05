@@ -1346,8 +1346,52 @@ Console.WriteLine("\n--- AppPaths.MigrateLegacyBrandDataIfNeeded: %APPDATA%\\Qem
 
         File.WriteAllText(Path.Combine(newDir, "vms", "selftest-brand-vm.json"), "{\"Name\":\"edited-by-new-build\"}");
         var migratedAgain = AppPaths.MigrateLegacyBrandDataIfNeeded(fakeRoaming);
-        Check(migratedAgain, false, "Second run: new folder already exists -> no-op, does not re-copy");
+        Check(migratedAgain, false, "Second run: marker already present -> no-op, does not re-copy");
         Check(File.ReadAllText(Path.Combine(newDir, "vms", "selftest-brand-vm.json")).Contains("edited-by-new-build"), true, "...confirmed: the edit survived - nothing was overwritten by a second copy");
+    }
+    finally
+    {
+        try { Directory.Delete(fakeRoaming, recursive: true); } catch { }
+    }
+}
+
+Console.WriteLine("\n--- AppPaths.MigrateLegacyBrandDataIfNeeded: a migration interrupted before the marker was written resumes instead of looking done (refactor/rename-uhp) ---");
+{
+    var fakeRoaming = Path.Combine(Path.GetTempPath(), $"apppaths-brand-migration-resume-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(fakeRoaming);
+    try
+    {
+        var legacyDir = Path.Combine(fakeRoaming, "QemuManager");
+        var legacyVmsDir = Path.Combine(legacyDir, "vms");
+        var legacyNvramDir = Path.Combine(legacyDir, "nvram");
+        Directory.CreateDirectory(legacyVmsDir);
+        Directory.CreateDirectory(legacyNvramDir);
+        File.WriteAllText(Path.Combine(legacyVmsDir, "selftest-resume-vm.json"), "{\"Name\":\"selftest-resume-vm\"}");
+        File.WriteAllText(Path.Combine(legacyDir, "settings.json"), "{\"QemuDir\":\"C:\\\\legacy-qemu\"}");
+        File.WriteAllText(Path.Combine(legacyDir, "disks.json"), "[]");
+        File.WriteAllText(Path.Combine(legacyDir, "tasks.json"), "[]");
+        File.WriteAllBytes(Path.Combine(legacyNvramDir, "selftest-resume-vm.fd"), new byte[64]);
+
+        // Simulate a crash (disk full, process killed) partway through a
+        // real run: newDir exists with vms/ already copied, but nothing
+        // else - and critically, no marker file - exactly what would be on
+        // disk if the process died right after the vms/ copy line and
+        // before settings.json's.
+        var newDir = Path.Combine(fakeRoaming, "UHP");
+        var newVmsDir = Path.Combine(newDir, "vms");
+        Directory.CreateDirectory(newVmsDir);
+        File.WriteAllText(Path.Combine(newVmsDir, "selftest-resume-vm.json"), "{\"Name\":\"selftest-resume-vm\"}");
+        Check(File.Exists(Path.Combine(newDir, "migrated-from-qemumanager.txt")), false, "sanity: simulated partial state has no marker yet");
+
+        var resumed = AppPaths.MigrateLegacyBrandDataIfNeeded(fakeRoaming);
+        Check(resumed, true, "Marker absent despite newDir already existing -> treated as unfinished, not skipped");
+        Check(File.Exists(Path.Combine(newDir, "settings.json")), true, "...the piece missing from the simulated partial run is now filled in");
+        Check(File.Exists(Path.Combine(newDir, "disks.json")), true, "...disks.json too");
+        Check(File.Exists(Path.Combine(newDir, "nvram", "selftest-resume-vm.fd")), true, "...and nvram/*.fd");
+        Check(File.Exists(Path.Combine(newDir, "migrated-from-qemumanager.txt")), true, "marker now written, only after every copy completed");
+
+        var ranAfterMarker = AppPaths.MigrateLegacyBrandDataIfNeeded(fakeRoaming);
+        Check(ranAfterMarker, false, "Now that the marker exists, a further run is a clean no-op");
     }
     finally
     {
