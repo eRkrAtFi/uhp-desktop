@@ -1,0 +1,13 @@
+bin/
+obj/
+*.user
+.vs/
+
+# package-portable.ps1's output - a real QEMU install bundled in (1GB+),
+# never belongs in git.
+/publish/
+
+# Third-party OVMF (UEFI firmware) build, fetched on demand - see
+# fetch-ovmf.ps1. The old /QemuManager/ovmf/ rule in the root .gitignore
+# does not cover this new location.
+/ovmf/
