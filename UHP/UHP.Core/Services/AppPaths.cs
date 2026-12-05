@@ -285,9 +285,28 @@ public static class AppPaths
     public static bool MigrateLegacyBrandDataIfNeeded() =>
         MigrateLegacyBrandDataIfNeeded(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
 
+    /// <summary>Copies to a "&lt;dest&gt;.migrating.tmp" sibling first, then
+    /// atomically renames it onto dest - never writes dest directly. A
+    /// crash mid-copy (disk full, process killed) leaves only the .tmp
+    /// truncated, never dest itself, so a File.Exists(dest) check on the
+    /// next run can never see a half-written file and mistake it for a
+    /// complete one (the File.Copy(overwrite:false) version this replaced
+    /// could do exactly that - dest would exist, truncated, and every
+    /// future run would skip it as "already there"). Any leftover .tmp
+    /// from a prior interrupted attempt is deleted unconditionally before
+    /// a fresh copy starts, whether or not dest itself ended up
+    /// existing.</summary>
     private static void CopyFileIfMissing(string source, string dest)
     {
-        if (File.Exists(source) && !File.Exists(dest)) File.Copy(source, dest, overwrite: false);
+        var tmp = dest + ".migrating.tmp";
+        if (File.Exists(tmp))
+        {
+            try { File.Delete(tmp); } catch { }
+        }
+        if (!File.Exists(source) || File.Exists(dest)) return;
+
+        File.Copy(source, tmp, overwrite: true);
+        File.Move(tmp, dest, overwrite: false);
     }
 
     private static void CopyDirectoryIfMissing(string sourceDir, string destDir)
@@ -295,10 +314,7 @@ public static class AppPaths
         if (!Directory.Exists(sourceDir)) return;
         Directory.CreateDirectory(destDir);
         foreach (var file in Directory.GetFiles(sourceDir))
-        {
-            var destFile = Path.Combine(destDir, Path.GetFileName(file));
-            if (!File.Exists(destFile)) File.Copy(file, destFile, overwrite: false);
-        }
+            CopyFileIfMissing(file, Path.Combine(destDir, Path.GetFileName(file)));
         foreach (var dir in Directory.GetDirectories(sourceDir))
             CopyDirectoryIfMissing(dir, Path.Combine(destDir, Path.GetFileName(dir)));
     }

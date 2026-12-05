@@ -1399,6 +1399,39 @@ Console.WriteLine("\n--- AppPaths.MigrateLegacyBrandDataIfNeeded: a migration in
     }
 }
 
+Console.WriteLine("\n--- AppPaths.MigrateLegacyBrandDataIfNeeded: a truncated .migrating.tmp left over from an even earlier interrupted run is discarded, not mistaken for a finished copy (refactor/rename-uhp) ---");
+{
+    var fakeRoaming = Path.Combine(Path.GetTempPath(), $"apppaths-brand-migration-tmp-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(fakeRoaming);
+    try
+    {
+        var legacyDir = Path.Combine(fakeRoaming, "QemuManager");
+        Directory.CreateDirectory(legacyDir);
+        const string fullContent = "{\"QemuDir\":\"C:\\\\legacy-qemu\",\"Padding\":\"this-is-the-complete-file-content\"}";
+        File.WriteAllText(Path.Combine(legacyDir, "settings.json"), fullContent);
+
+        // Simulate a crash DURING the settings.json copy itself (not
+        // between files like the resume test above): newDir exists, and
+        // settings.json.migrating.tmp exists with only a truncated prefix
+        // of the real content - but settings.json itself was never
+        // created (the File.Move that would have produced it never ran).
+        var newDir = Path.Combine(fakeRoaming, "UHP");
+        Directory.CreateDirectory(newDir);
+        var orphanTmp = Path.Combine(newDir, "settings.json.migrating.tmp");
+        File.WriteAllText(orphanTmp, "{\"QemuDir\":\"C:\\\\leg"); // truncated mid-write
+        Check(!File.Exists(Path.Combine(newDir, "settings.json")), true, "sanity: settings.json itself does not exist yet, only the truncated .tmp");
+
+        var resumed = AppPaths.MigrateLegacyBrandDataIfNeeded(fakeRoaming);
+        Check(resumed, true, "Resumes despite the orphaned .tmp");
+        Check(File.ReadAllText(Path.Combine(newDir, "settings.json")) == fullContent, true, "settings.json ends up with the FULL content, not a copy of the truncated .tmp");
+        Check(!File.Exists(orphanTmp), true, "the orphaned .tmp itself is gone - cleaned up, not left behind as clutter");
+    }
+    finally
+    {
+        try { Directory.Delete(fakeRoaming, recursive: true); } catch { }
+    }
+}
+
 Console.WriteLine("\n--- EnvironmentStore: a riscv-emu VM saved before MemoryMB existed loads as 512 MB, not QEMU's 2048 MB default (item 2 of the Phase 3 detail-page work) ---");
 // Platform.MemoryMB's class default (2048) is sized for QEMU - loading an
 // old-format (pre-Environment/Platform/Workload, no SchemaVersion at all)
