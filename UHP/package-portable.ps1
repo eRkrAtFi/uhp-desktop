@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Builds the portable distribution: publishes QemuManager.exe, then
+  Builds the portable distribution: publishes UHP.Desktop.exe, then
   bundles riscv-emu next to it (so a riscv-emu VM needs zero setup - see
   AppSettings.DefaultRiscvEmuDir, which checks for a "riscv-emu" folder
   next to the .exe before falling back to unconfigured) and, only if
@@ -46,13 +46,23 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$csproj = Join-Path $PSScriptRoot "QemuManager\QemuManager.csproj"
+$csproj = Join-Path $PSScriptRoot "UHP.Desktop\UHP.Desktop.csproj"
 # -o puts the published output directly at the repo root's publish\ folder
 # instead of dotnet's own default bin\Release\net8.0-windows\win-x64\publish\
 # - much easier to find than four levels deep, and the one place this
 # script, .gitignore (see /publish/) and README.md all agree on.
 $publishDir = Join-Path $PSScriptRoot "publish"
 $dataDir = Join-Path $publishDir "data"
+
+# refactor/rename-uhp: refuse if the pre-rename ..\QemuManager\publish\data
+# (the user's real local data) still exists and this folder's own
+# publish\data does not yet - run scripts\migrate-local-layout.ps1 first.
+# Publishing here would otherwise silently create a brand-new, EMPTY
+# publish\data right next to the old one that still has the real data.
+$oldLegacyDataDir = Join-Path $PSScriptRoot "..\QemuManager\publish\data"
+if ((Test-Path $oldLegacyDataDir) -and -not (Test-Path $dataDir)) {
+    throw "Found the pre-rename '$oldLegacyDataDir' (your real data) but no '$dataDir' yet - run scripts\migrate-local-layout.ps1 first. Refusing to publish here, which would otherwise create an empty publish\data instead of moving your real one."
+}
 
 # publish\data is the user's real portable VM configs/settings/disks (see
 # AppPaths.ResolveAppDataDir) - `dotnet publish` has never been observed to
@@ -68,7 +78,7 @@ function Get-DataSnapshot {
 }
 $dataBefore = Get-DataSnapshot
 
-Write-Host "Publishing QemuManager ($Configuration) to '$publishDir'..." -ForegroundColor Cyan
+Write-Host "Publishing UHP.Desktop ($Configuration) to '$publishDir'..." -ForegroundColor Cyan
 dotnet publish $csproj -c $Configuration -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
@@ -78,19 +88,19 @@ if (($dataBefore -join "`n") -ne ($dataAfter -join "`n")) {
 }
 Write-Host "Verified: '$dataDir' is unchanged by the publish step ($($dataBefore.Count) file(s) checksummed before and after)." -ForegroundColor Green
 
-if (-not (Test-Path (Join-Path $publishDir "QemuManager.exe"))) {
-    throw "Expected QemuManager.exe not found under $publishDir - publish layout may have changed."
+if (-not (Test-Path (Join-Path $publishDir "UHP.Desktop.exe"))) {
+    throw "Expected UHP.Desktop.exe not found under $publishDir - publish layout may have changed."
 }
 
 # Marks this folder as a portable bundle (see AppPaths.ResolveAppDataDir) -
-# without it, QemuManager.exe defaults to %APPDATA%\QemuManager instead of
+# without it, UHP.Desktop.exe defaults to %APPDATA%\UHP instead of
 # a "data" folder next to itself. A plain `dotnet publish` (no this script)
 # does not write this, so a bare bin\...\publish\ output stays on
 # %APPDATA% by default, same as a Debug build - only a bundle actually
 # built for portable distribution opts in.
 $portableFlag = Join-Path $publishDir "portable.flag"
 if (-not (Test-Path $portableFlag)) {
-    Set-Content -Path $portableFlag -Value "This file marks $publishDir as a portable QemuManager bundle - see AppPaths.ResolveAppDataDir. Do not delete it if you want this folder's own data\ subfolder to keep being used."
+    Set-Content -Path $portableFlag -Value "This file marks $publishDir as a portable UHP.Desktop bundle - see AppPaths.ResolveAppDataDir. Do not delete it if you want this folder's own data\ subfolder to keep being used."
 }
 
 if ([string]::IsNullOrEmpty($QemuDir)) {
@@ -127,7 +137,7 @@ else {
 }
 
 Write-Host "`nDone. Portable folder: $publishDir" -ForegroundColor Green
-Write-Host "Copy that whole folder anywhere and run QemuManager.exe - no Settings configuration needed if QEMU/riscv-emu were bundled above."
+Write-Host "Copy that whole folder anywhere and run UHP.Desktop.exe - no Settings configuration needed if QEMU/riscv-emu were bundled above."
 Get-ChildItem $publishDir | Select-Object Name, @{N = "Size"; E = {
         if ($_.PSIsContainer) {
             "{0:N0} MB" -f ((Get-ChildItem $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)

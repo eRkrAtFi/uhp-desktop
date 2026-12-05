@@ -10,7 +10,7 @@ namespace QemuManager.Services;
 ///
 /// - Portable: a "data" folder next to the .exe (found via
 ///   AppContext.BaseDirectory, which - unlike Assembly.Location - resolves
-///   correctly for a PublishSingleFile build too). Copying QemuManager.exe
+///   correctly for a PublishSingleFile build too). Copying UHP.Desktop.exe
 ///   plus its "data" folder to a USB stick or a different machine carries
 ///   every VM config and setting with it. Opted into by a "portable.flag"
 ///   marker file next to the .exe, or by a "data" folder already existing
@@ -18,15 +18,18 @@ namespace QemuManager.Services;
 ///   works without anyone having to retroactively drop a flag file next to
 ///   it) - package-portable.ps1 writes the marker into every bundle it
 ///   builds.
-/// - Default (no marker): %APPDATA%\QemuManager, the one real location for
-///   every normal run of every build variant (publish/, bin/Debug,
-///   bin/Release) that was not explicitly set up as a portable bundle.
+/// - Default (no marker): %APPDATA%\UHP, the one real location for every
+///   normal run of every build variant (publish/, bin/Debug, bin/Release)
+///   that was not explicitly set up as a portable bundle. Before the
+///   refactor/rename-uhp rebrand, this was %APPDATA%\QemuManager - see
+///   MigrateLegacyBrandDataIfNeeded for the one-time, same-machine copy
+///   that carries an existing install's data across that rename.
 ///
 /// Before this existed, the deciding factor was simply "does a 'data'
 /// folder exist next to whichever .exe just ran" - which meant every
 /// freshly-built .exe (a new bin/Debug output, a throwaway test build, a
 /// differently-configured publish/ output, ...) silently cloned whatever
-/// was in %APPDATA%\QemuManager into its own local "data" folder the first
+/// was in %APPDATA%\UHP into its own local "data" folder the first
 /// time it ran and found none there yet, one independent, instantly-
 /// diverging copy per build folder - which is how a VM created for a
 /// one-off repro in a Debug build ended up looking like it was "in the
@@ -34,6 +37,16 @@ namespace QemuManager.Services;
 /// cloned the real list into a folder that then diverged from it.</summary>
 public static class AppPaths
 {
+    /// <summary>The pre-rename brand's own folder name under %APPDATA% -
+    /// still referenced by MigrateLegacyBrandDataIfNeeded (one-time copy)
+    /// and SingleInstanceGuard's own cross-check (so a QemuManager-branded
+    /// build still running against it blocks a UHP.Desktop build from
+    /// starting a second, uncoordinated instance over the same
+    /// Environments).</summary>
+    public const string LegacyAppDataDirName = "QemuManager";
+
+    public const string AppDataDirName = "UHP";
+
     public static string AppDataDir { get; } = ResolveAppDataDir();
 
     public static string VmsDir { get; } = Path.Combine(AppDataDir, "vms");
@@ -101,12 +114,37 @@ public static class AppPaths
 
     private static string ResolveAppDataDir() => ResolveAppDataDir(
         AppContext.BaseDirectory,
-        Environment.GetEnvironmentVariable("QEMUMANAGER_DATA_DIR"),
+        ResolveDataDirOverride(),
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+
+    /// <summary>UHP_DATA_DIR, or - if that is not set - the pre-rename
+    /// QEMUMANAGER_DATA_DIR, kept working as a deprecated alias (with a
+    /// warning to stderr) rather than breaking anyone's existing override
+    /// outright the moment this build replaces an older one. UHP_DATA_DIR
+    /// wins outright when both are set.
+    ///
+    /// Exposed as its own method (not inlined into ResolveAppDataDir's
+    /// own initializer) so UHP.SelfTest can exercise the alias/warning/
+    /// precedence behavior directly against real environment variables,
+    /// without needing a whole process restart to re-decide a static
+    /// field.</summary>
+    public static string? ResolveDataDirOverride()
+    {
+        var value = Environment.GetEnvironmentVariable("UHP_DATA_DIR");
+        if (!string.IsNullOrWhiteSpace(value)) return value;
+
+        var legacy = Environment.GetEnvironmentVariable("QEMUMANAGER_DATA_DIR");
+        if (!string.IsNullOrWhiteSpace(legacy))
+        {
+            Console.Error.WriteLine("Warning: QEMUMANAGER_DATA_DIR is deprecated - set UHP_DATA_DIR instead.");
+            return legacy;
+        }
+        return null;
+    }
 
     /// <summary>The actual decision, as a pure-enough function of explicit
     /// inputs rather than reading AppContext/Environment directly, so
-    /// QemuManager.SelfTest can exercise every branch (override set, marker
+    /// UHP.SelfTest can exercise every branch (override set, marker
     /// present via flag file, marker present via existing "data" folder,
     /// no marker at all) against temp directories it controls - without
     /// that, the real AppDataDir property's result is cached in a static
@@ -114,41 +152,151 @@ public static class AppPaths
     /// to re-decide it a second time with different inputs inside the same
     /// test process.
     ///
-    /// overrideDir (QEMUMANAGER_DATA_DIR) wins outright when set - no
-    /// marker check, no %APPDATA% migration, just that exact directory.
-    /// This is how QemuManager.SelfTest (and any debug/automation run
-    /// launched for development, not by the real user) stays completely
-    /// isolated from both the real %APPDATA% location and from a real
-    /// portable bundle's own "data" folder.</summary>
+    /// overrideDir (UHP_DATA_DIR, or the legacy QEMUMANAGER_DATA_DIR alias)
+    /// wins outright when set - no marker check, no %APPDATA% migration,
+    /// just that exact directory. This is how UHP.SelfTest (and any debug/
+    /// automation run launched for development, not by the real user)
+    /// stays completely isolated from both the real %APPDATA% location and
+    /// from a real portable bundle's own "data" folder.
+    ///
+    /// Deliberately performs NO side effects (no copying) - see
+    /// MigrateLegacyBrandDataIfNeeded for why that is a separate, explicit
+    /// call instead of being folded in here.</summary>
     public static string ResolveAppDataDir(string baseDirectory, string? overrideDir, string roamingAppDataDir)
     {
         if (!string.IsNullOrWhiteSpace(overrideDir)) return overrideDir;
 
         var portableDir = Path.Combine(baseDirectory, "data");
         var isPortable = File.Exists(Path.Combine(baseDirectory, "portable.flag")) || Directory.Exists(portableDir);
-        return isPortable ? portableDir : Path.Combine(roamingAppDataDir, "QemuManager");
+        return isPortable ? portableDir : Path.Combine(roamingAppDataDir, AppDataDirName);
+    }
+
+    /// <summary>The legacy (pre-rename) roaming data folder this run's own
+    /// AppDataDir should be cross-checked against for single-instance
+    /// purposes (see SingleInstanceGuard's own legacyDataDir parameter) and
+    /// migrated from (see MigrateLegacyBrandDataIfNeeded) - null whenever
+    /// there is no such ambiguity to begin with: a portable bundle and an
+    /// explicit UHP_DATA_DIR/QEMUMANAGER_DATA_DIR override both already
+    /// have their own unambiguous identity, with no "an old build might
+    /// also be pointed here" risk for either.</summary>
+    public static string? LegacyAppDataDirForSingleInstanceCheck { get; } = ResolveLegacyAppDataDirForSingleInstanceCheck(
+        AppContext.BaseDirectory,
+        ResolveDataDirOverride(),
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+
+    public static string? ResolveLegacyAppDataDirForSingleInstanceCheck(string baseDirectory, string? overrideDir, string roamingAppDataDir)
+    {
+        if (!string.IsNullOrWhiteSpace(overrideDir)) return null;
+
+        var portableDir = Path.Combine(baseDirectory, "data");
+        var isPortable = File.Exists(Path.Combine(baseDirectory, "portable.flag")) || Directory.Exists(portableDir);
+        if (isPortable) return null;
+
+        return Path.Combine(roamingAppDataDir, LegacyAppDataDirName);
+    }
+
+    /// <summary>One-time, same-machine COPY (never a move, never
+    /// overwrites anything already at the destination) of the small,
+    /// essential-state subset of %APPDATA%\QemuManager (the pre-rename
+    /// brand's own default data folder) into %APPDATA%\UHP, the first time
+    /// a UHP.Desktop build ever runs on a machine that still only has the
+    /// old folder. No-op whenever the new folder already exists -
+    /// including every run after the first, so this is safe to call
+    /// unconditionally on every startup.
+    ///
+    /// Deliberately selective, the same reasoning ImportLegacyConfigs
+    /// already established for the roaming-to-portable case: copies vms/
+    /// (configs), settings.json, disks.json (the disk *registry* - just
+    /// paths, not image bytes), tasks.json (Recent Tasks history), nvram/
+    /// (per-Environment UEFI variable state - small .fd files, and the
+    /// only way those persisted variables would otherwise NOT survive the
+    /// rename, since nothing stores their path as a string anywhere -
+    /// VmProcessManager always derives it fresh from AppPaths.NvramDir),
+    /// uefi-boot/ (staging, small), run/ (RuntimeStateStore's own sidecar
+    /// files - needed so a VM started by an old QemuManager-branded build
+    /// can still be reattached by this build), and
+    /// vms-pre-migration-backup/ if present.
+    ///
+    /// Deliberately NEVER copies disks/ (a real disk image created at the
+    /// suggested default location could be many gigabytes) or logs/
+    /// (diagnostic, not state) - exactly like ImportLegacyConfigs already
+    /// chose not to. This is NOT a correctness problem: every path this
+    /// app stores as a literal string (Workload.DiskPath/CdromPath/
+    /// KernelPath/InitrdPath/ElfPath/EfiAppPath, Firmware.FirmwarePath/
+    /// UefiCodePath/UefiVarsTemplatePath) is already an absolute path, and
+    /// the OLD folder is never deleted or modified by this copy - so a
+    /// config copied into the NEW folder that happens to reference a file
+    /// still physically sitting under the OLD folder keeps working exactly
+    /// as before. The migration marker file below says this explicitly, so
+    /// nobody mistakes "migrated" for "the old folder is now safe to
+    /// delete."</summary>
+    public static bool MigrateLegacyBrandDataIfNeeded(string roamingAppDataDir)
+    {
+        var newDir = Path.Combine(roamingAppDataDir, AppDataDirName);
+        var legacyDir = Path.Combine(roamingAppDataDir, LegacyAppDataDirName);
+        if (Directory.Exists(newDir) || !Directory.Exists(legacyDir)) return false;
+
+        Directory.CreateDirectory(newDir);
+        CopyFileIfExists(Path.Combine(legacyDir, "settings.json"), Path.Combine(newDir, "settings.json"));
+        CopyFileIfExists(Path.Combine(legacyDir, "disks.json"), Path.Combine(newDir, "disks.json"));
+        CopyFileIfExists(Path.Combine(legacyDir, "tasks.json"), Path.Combine(newDir, "tasks.json"));
+        CopyDirectoryIfExists(Path.Combine(legacyDir, "vms"), Path.Combine(newDir, "vms"));
+        CopyDirectoryIfExists(Path.Combine(legacyDir, "nvram"), Path.Combine(newDir, "nvram"));
+        CopyDirectoryIfExists(Path.Combine(legacyDir, "uefi-boot"), Path.Combine(newDir, "uefi-boot"));
+        CopyDirectoryIfExists(Path.Combine(legacyDir, "run"), Path.Combine(newDir, "run"));
+        CopyDirectoryIfExists(Path.Combine(legacyDir, "vms-pre-migration-backup"), Path.Combine(newDir, "vms-pre-migration-backup"));
+
+        File.WriteAllText(Path.Combine(newDir, "migrated-from-qemumanager.txt"),
+            $"This folder's configs/settings/tasks/NVRAM/run-state were copied from " +
+            $"'{legacyDir}' on {DateTime.UtcNow:O} UTC, as a one-time step of the " +
+            "QemuManager -> UHP Desktop rename (refactor/rename-uhp).\n\n" +
+            "The original folder was left completely untouched - nothing there was " +
+            "moved or deleted. Do NOT delete it: disk images, kernels, or firmware " +
+            "files Browse'd to at their suggested default location under it (not " +
+            "copied here on purpose - see AppPaths.MigrateLegacyBrandDataIfNeeded) " +
+            "are still referenced by absolute path from the configs copied into " +
+            "this folder, and would stop resolving if that folder went away.\n");
+        return true;
+    }
+
+    public static bool MigrateLegacyBrandDataIfNeeded() =>
+        MigrateLegacyBrandDataIfNeeded(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+
+    private static void CopyFileIfExists(string source, string dest)
+    {
+        if (File.Exists(source)) File.Copy(source, dest, overwrite: false);
+    }
+
+    private static void CopyDirectoryIfExists(string sourceDir, string destDir)
+    {
+        if (!Directory.Exists(sourceDir)) return;
+        Directory.CreateDirectory(destDir);
+        foreach (var file in Directory.GetFiles(sourceDir))
+            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: false);
+        foreach (var dir in Directory.GetDirectories(sourceDir))
+            CopyDirectoryIfExists(dir, Path.Combine(destDir, Path.GetFileName(dir)));
     }
 
     /// <summary>True exactly when there is something worth asking about: in
-    /// portable mode, the portable "data" folder does not exist yet, and
-    /// %APPDATA%\QemuManager (an earlier, non-portable install's own data)
-    /// has at least one saved VM. The caller - MainWindow, before its first
-    /// LoadVms() - is expected to ask the user Import/Start empty on this,
-    /// not act on it silently.
+    /// portable mode, the portable "data" folder does not exist yet, and a
+    /// non-portable install's own roaming data (preferring %APPDATA%\UHP,
+    /// falling back to the pre-rename %APPDATA%\QemuManager - see
+    /// ResolveRoamingLegacyDirForImport) has at least one saved VM. The
+    /// caller - MainWindow, before its first LoadVms() - is expected to
+    /// ask the user Import/Start empty on this, not act on it silently.
     ///
     /// This used to be a silent, automatic copy done inside
     /// ResolveAppDataDir itself, including every disk image - which meant
     /// opening a portable build on a machine that already had a real
-    /// %APPDATA%\QemuManager silently duplicated potentially
-    /// multi-gigabyte disk images into the portable folder with no
-    /// warning and no way to decline. Splitting "detect" from "import"
-    /// like this, and having import copy only VM configs (see
-    /// ImportLegacyConfigs), fixes both: nothing happens without the user
-    /// choosing it, and what does happen is small and fast regardless of
-    /// how large any attached disk images are - their Workload.DiskPath
-    /// is an absolute path already pointing at the original files in
-    /// their old location, untouched by copying only the JSON that
-    /// contains it.</summary>
+    /// roaming install silently duplicated potentially multi-gigabyte disk
+    /// images into the portable folder with no warning and no way to
+    /// decline. Splitting "detect" from "import" like this, and having
+    /// import copy only VM configs (see ImportLegacyConfigs), fixes both:
+    /// nothing happens without the user choosing it, and what does happen
+    /// is small and fast regardless of how large any attached disk images
+    /// are - their Workload.DiskPath is an absolute path already pointing
+    /// at the original files in their old location, untouched by copying
+    /// only the JSON that contains it.</summary>
     public static bool HasUnimportedLegacyData(string baseDirectory, string? overrideDir, string roamingAppDataDir)
     {
         if (!string.IsNullOrWhiteSpace(overrideDir)) return false;
@@ -157,27 +305,41 @@ public static class AppPaths
         var isPortable = File.Exists(Path.Combine(baseDirectory, "portable.flag")) || Directory.Exists(portableDir);
         if (!isPortable || Directory.Exists(portableDir)) return false;
 
-        var legacyVmsDir = Path.Combine(roamingAppDataDir, "QemuManager", "vms");
+        var legacyVmsDir = Path.Combine(ResolveRoamingLegacyDirForImport(roamingAppDataDir), "vms");
         return Directory.Exists(legacyVmsDir) && Directory.EnumerateFiles(legacyVmsDir, "*.json").Any();
     }
 
     public static bool HasUnimportedLegacyData() => HasUnimportedLegacyData(
         AppContext.BaseDirectory,
-        Environment.GetEnvironmentVariable("QEMUMANAGER_DATA_DIR"),
+        ResolveDataDirOverride(),
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
 
-    /// <summary>Copies VM configs (vms/*.json) and settings.json from
-    /// %APPDATA%\QemuManager into the portable "data" folder - deliberately
-    /// never disks/, logs/, or run/ (runtime/process state that only ever
-    /// makes sense for the install that wrote it). Returns how many VM
-    /// configs were copied. Each copied Environment.s own Workload.DiskPath is left
-    /// exactly as saved - still an absolute path into the *old* location -
-    /// so the imported VM keeps working without this needing to move or
-    /// even touch the disk image itself.</summary>
+    /// <summary>Which roaming folder ImportLegacyConfigs/HasUnimportedLegacyData
+    /// should treat as "the non-portable install's own data": %APPDATA%\UHP
+    /// if it exists (the current brand, including anything
+    /// MigrateLegacyBrandDataIfNeeded already copied into it), otherwise
+    /// the pre-rename %APPDATA%\QemuManager - so a machine that has only
+    /// ever run the old brand, and is trying portable mode for the very
+    /// first time with this build, still gets offered the import.</summary>
+    private static string ResolveRoamingLegacyDirForImport(string roamingAppDataDir)
+    {
+        var newDir = Path.Combine(roamingAppDataDir, AppDataDirName);
+        return Directory.Exists(newDir) ? newDir : Path.Combine(roamingAppDataDir, LegacyAppDataDirName);
+    }
+
+    /// <summary>Copies VM configs (vms/*.json) and settings.json from the
+    /// roaming install's own data folder (see ResolveRoamingLegacyDirForImport)
+    /// into the portable "data" folder - deliberately never disks/, logs/,
+    /// or run/ (runtime/process state that only ever makes sense for the
+    /// install that wrote it). Returns how many VM configs were copied.
+    /// Each copied Environment's own Workload.DiskPath is left exactly as
+    /// saved - still an absolute path into the *old* location - so the
+    /// imported VM keeps working without this needing to move or even
+    /// touch the disk image itself.</summary>
     public static int ImportLegacyConfigs(string baseDirectory, string roamingAppDataDir)
     {
         var portableDir = Path.Combine(baseDirectory, "data");
-        var legacyDir = Path.Combine(roamingAppDataDir, "QemuManager");
+        var legacyDir = ResolveRoamingLegacyDirForImport(roamingAppDataDir);
 
         var portableVmsDir = Path.Combine(portableDir, "vms");
         Directory.CreateDirectory(portableVmsDir);

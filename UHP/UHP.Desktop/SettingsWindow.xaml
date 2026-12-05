@@ -42,7 +42,7 @@
 
         <!-- AssemblyInformationalVersionAttribute, the same string a
              published .exe's own "Product Version" file property shows
-             (see QemuManager.csproj's SetSourceRevisionId target) - so
+             (see UHP.Desktop.csproj's SetSourceRevisionId target) - so
              "which build is this" stops depending on remembering a
              publish timestamp. -->
         <TextBlock x:Name="VersionText" Grid.Row="5" Margin="0,10,0,0" FontSize="11"

@@ -1,14 +1,14 @@
 <#
 .SYNOPSIS
-  Run this after every change to QemuManager/UHP.Core, no exceptions:
+  Run this after every change to UHP.Desktop/UHP.Core, no exceptions:
   build, the full SelfTest suite, publish-safely.sh, and finally the
-  version actually baked into publish\QemuManager.exe - printed on its
+  version actually baked into publish\UHP.Desktop.exe - printed on its
   own last line so a summary can end with it instead of a claim that
   might not be true. Written after forgetting to publish twice in a row
   made that claim unverifiable from the chat alone.
 
   Refuses to run against a dirty working tree (uncommitted changes to
-  TRACKED files - same convention QemuManager.csproj's own
+  TRACKED files - same convention UHP.Desktop.csproj's own
   SetSourceRevisionId uses: an untracked file says nothing about
   whether the tracked source this would publish matches HEAD) unless
   -AllowDirty is passed - confirmed directly to have happened three
@@ -17,6 +17,14 @@
   the branch once that work is committed and pushed afterward. See
   CLAUDE.md's own "commit -> finish.ps1 -> push" order - -AllowDirty
   is for local debugging only, never when about to report "done".
+
+  Also refuses to run if the pre-rename ..\QemuManager\publish\data
+  still exists locally and this folder's own publish\data does not yet -
+  that is exactly the "layout not migrated yet" state
+  scripts\migrate-local-layout.ps1 exists to fix by hand; publishing
+  here first would otherwise create a brand-new, EMPTY publish\data
+  right next to the old one that still has the real data (refactor/
+  rename-uhp).
 
 .PARAMETER QemuDir
   Passed through to SelfTest. Default matches AppSettings' own fallback.
@@ -45,6 +53,12 @@ if (-not $AllowDirty) {
         Write-Host $dirtyTrackedFiles
         throw "Refusing to publish from a dirty working tree - commit first (CLAUDE.md: commit -> finish.ps1 -> push), or pass -AllowDirty for local debugging only (never when reporting 'done')."
     }
+}
+
+$oldLegacyPublishData = Join-Path $PSScriptRoot "..\QemuManager\publish\data"
+$newPublishData = Join-Path $PSScriptRoot "publish\data"
+if ((Test-Path $oldLegacyPublishData) -and -not (Test-Path $newPublishData)) {
+    throw "Found the pre-rename '..\QemuManager\publish\data' (your real data) but no 'publish\data' here yet - run scripts\migrate-local-layout.ps1 first. Refusing to publish here, which would otherwise create an empty publish\data next to your real one instead of moving it."
 }
 
 function Invoke-StepWithTimeout {
@@ -90,9 +104,9 @@ function Invoke-StepWithTimeout {
 
 Write-Host "`n=== Build ===" -ForegroundColor Cyan
 Invoke-StepWithTimeout -StepName "SelfTest build" -TimeoutMinutes 5 -FilePath "dotnet" `
-    -ArgumentList @("build", "QemuManager.SelfTest/QemuManager.SelfTest.csproj", "-c", "Release")
-Invoke-StepWithTimeout -StepName "QemuManager build" -TimeoutMinutes 5 -FilePath "dotnet" `
-    -ArgumentList @("build", "QemuManager/QemuManager.csproj", "-c", "Release")
+    -ArgumentList @("build", "UHP.SelfTest/UHP.SelfTest.csproj", "-c", "Release")
+Invoke-StepWithTimeout -StepName "UHP.Desktop build" -TimeoutMinutes 5 -FilePath "dotnet" `
+    -ArgumentList @("build", "UHP.Desktop/UHP.Desktop.csproj", "-c", "Release")
 
 Write-Host "`n=== SelfTest ===" -ForegroundColor Cyan
 # SelfTest has a real pass/fail exit code (nonzero on any FAIL or an
@@ -102,7 +116,7 @@ Write-Host "`n=== SelfTest ===" -ForegroundColor Cyan
 # real QEMU/OVMF VMs in sequence (UEFI Shell, NVRAM persistence round
 # trips, console reattach).
 Invoke-StepWithTimeout -StepName "SelfTest run" -TimeoutMinutes 20 -FilePath "dotnet" `
-    -ArgumentList @("QemuManager.SelfTest/bin/Release/net8.0/QemuManager.SelfTest.dll", $QemuDir, $RiscvEmuDir)
+    -ArgumentList @("UHP.SelfTest/bin/Release/net8.0/UHP.SelfTest.dll", $QemuDir, $RiscvEmuDir)
 
 Write-Host "`n=== Publish ===" -ForegroundColor Cyan
 # Explicit Git Bash, not whatever plain "bash" resolves to - on this
@@ -116,10 +130,10 @@ if (-not (Test-Path $gitBash)) { throw "Git Bash not found at '$gitBash' - publi
 Invoke-StepWithTimeout -StepName "publish-safely.sh" -TimeoutMinutes 10 -FilePath $gitBash -ArgumentList @("publish-safely.sh")
 
 Write-Host "`n=== Published version ===" -ForegroundColor Cyan
-$publishedExe = Join-Path $PSScriptRoot "publish\QemuManager.exe"
-if (-not (Test-Path $publishedExe)) { throw "publish\QemuManager.exe does not exist after publish-safely.sh" }
+$publishedExe = Join-Path $PSScriptRoot "publish\UHP.Desktop.exe"
+if (-not (Test-Path $publishedExe)) { throw "publish\UHP.Desktop.exe does not exist after publish-safely.sh" }
 $version = (Get-Item $publishedExe).VersionInfo.ProductVersion
-Write-Host "publish\QemuManager.exe version: $version" -ForegroundColor Green
+Write-Host "publish\UHP.Desktop.exe version: $version" -ForegroundColor Green
 
 if (-not $AllowDirty) {
     # The actual guarantee this whole script exists to provide (see its
@@ -129,11 +143,11 @@ if (-not $AllowDirty) {
     # ...). "-dirty" itself, or a hash not matching HEAD, both mean the
     # same thing: do not report this version as "done".
     if ($version -match "-dirty") {
-        throw "publish\QemuManager.exe still reports '$version' ('-dirty') - something changed a tracked file during this run. Re-run finish.ps1 once the tree is clean before reporting anything as done."
+        throw "publish\UHP.Desktop.exe still reports '$version' ('-dirty') - something changed a tracked file during this run. Re-run finish.ps1 once the tree is clean before reporting anything as done."
     }
     $headShort = (git rev-parse --short HEAD).Trim()
     if ($version -notmatch [regex]::Escape($headShort)) {
-        throw "publish\QemuManager.exe reports version '$version', which does not contain the current branch HEAD ('$headShort') - do not report this as done; re-run finish.ps1 (commit -> finish.ps1 -> push) and verify again."
+        throw "publish\UHP.Desktop.exe reports version '$version', which does not contain the current branch HEAD ('$headShort') - do not report this as done; re-run finish.ps1 (commit -> finish.ps1 -> push) and verify again."
     }
     Write-Host "Version contains no '-dirty' and matches branch HEAD ($headShort) - safe to report as done." -ForegroundColor Green
 }

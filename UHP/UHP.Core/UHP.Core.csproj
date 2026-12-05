@@ -5,7 +5,7 @@
        specific: VM configuration, persistence, the QEMU/riscv-emu process
        engines, QMP, disk image creation, settings, runtime-reattach state.
        A future web backend or CLI references this project the exact same
-       way the WPF app and QemuManager.SelfTest do - neither has to change
+       way the WPF app and UHP.SelfTest do - neither has to change
        for that to become possible, only a new host needs to be added.
 
        Namespaces here are still "QemuManager.*", not "UHP.Core.*" - this
@@ -13,7 +13,10 @@
        specific can creep in here, and a future host has one clean thing to
        reference), not a rename; renaming the namespace too is its own,
        separate, purely cosmetic change this refactor deliberately does not
-       bundle in, to keep this step behavior-preserving and low-risk. -->
+       bundle in, to keep this step behavior-preserving and low-risk - see
+       refactor/rename-namespaces in vision/NEXT.md, the next step after
+       refactor/rename-uhp (which moved the folders/projects/exe/runtime
+       identifiers to UHP but deliberately left every namespace alone). -->
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

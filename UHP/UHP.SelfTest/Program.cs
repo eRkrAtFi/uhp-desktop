@@ -1,4 +1,4 @@
-// End-to-end smoke test of QemuManager's control plane against real QEMU:
+// End-to-end smoke test of UHP's control plane against real QEMU:
 // start a VM with no disk attached (so no guest OS is needed), confirm QMP
 // reports it running, request a graceful ACPI power-down over QMP, then
 // force-stop as a fallback and confirm the process is gone. This is not part
@@ -17,13 +17,13 @@ using QemuManager.Services;
 // Must be set before anything touches AppPaths (whose AppDataDir is a
 // static field computed once, on first access) - without this, the very
 // first run of this freshly-built .exe would silently clone the real
-// user's %APPDATA%\QemuManager (VM configs, settings) into this project's
+// user's %APPDATA%\UHP (VM configs, settings) into this project's
 // own bin output the moment it finds no "data" folder there yet (see
 // AppPaths.ResolveAppDataDir's own remarks). This is what actually
 // happened once already with a different build, and the VM it created
 // there was mistaken for a real one - this test must never read or write
 // anything a real user's app instance would ever see.
-Environment.SetEnvironmentVariable("QEMUMANAGER_DATA_DIR", Path.Combine(Path.GetTempPath(), "QemuManagerSelfTestData"));
+Environment.SetEnvironmentVariable("UHP_DATA_DIR", Path.Combine(Path.GetTempPath(), "UHPSelfTestData"));
 
 // The one place this file checks for a riscv-emu shell having been
 // reached - previously six separate "~ #" literals. Updated from a real
@@ -882,7 +882,7 @@ Console.WriteLine("\n--- Recent Tasks: TaskHistoryService itself (begin/complete
     // surface a UI caller actually needs); BeginTask/CompleteTask are
     // StartAsync/ShutdownAsync's own internal plumbing, tested here
     // against the real class responsible rather than widening IVmService
-    // just for this test. QEMUMANAGER_DATA_DIR is fixed for this whole
+    // just for this test. UHP_DATA_DIR is fixed for this whole
     // process (see the top of this file), so every instance below reads/
     // writes the same tasks.json - that sharing is itself what the
     // "persists across a restart" check further down relies on.
@@ -1050,7 +1050,7 @@ Console.WriteLine("\n--- CrashLogger (global unhandled-exception logging) ---");
     var contents = File.Exists(path) ? File.ReadAllText(path) : "";
     Check(contents.Contains(marker), true, "Logged file contains the exception message");
     Check(contents.Contains(" at "), true, "Logged file contains a real stack trace");
-    Check(CrashLogger.LogsDir == Path.Combine(AppPaths.AppDataDir, "logs"), true, "LogsDir is AppPaths.AppDataDir's own 'logs' subfolder (follows portable mode / QEMUMANAGER_DATA_DIR override, never the real %APPDATA% even transiently)");
+    Check(CrashLogger.LogsDir == Path.Combine(AppPaths.AppDataDir, "logs"), true, "LogsDir is AppPaths.AppDataDir's own 'logs' subfolder (follows portable mode / UHP_DATA_DIR override, never the real %APPDATA% even transiently)");
     if (File.Exists(path)) File.Delete(path);
 }
 
@@ -1074,7 +1074,7 @@ Console.WriteLine("\n--- SingleInstanceGuard (a second launch for the same data 
     // A different data folder is a fully independent instance - must
     // succeed on its own, never blocked by dirA's own lock (this is
     // exactly the portable-copy-in-another-folder / SelfTest-with-its-
-    // own-QEMUMANAGER_DATA_DIR scenario the whole point of scoping by
+    // own-UHP_DATA_DIR scenario the whole point of scoping by
     // data folder, not by the app in general, is for).
     var firstForB = SingleInstanceGuard.TryAcquire(dirB);
     Check(firstForB.Acquired, true, "A DIFFERENT data folder (dirB) acquires independently while dirA is still held");
@@ -1121,6 +1121,43 @@ Console.WriteLine("\n--- SingleInstanceGuard (a second launch for the same data 
     Directory.Delete(dirB, recursive: true);
 }
 
+Console.WriteLine("\n--- SingleInstanceGuard legacyDataDir (refactor/rename-uhp: a new build must also block an old one) ---");
+{
+    var dirNew = Path.Combine(Path.GetTempPath(), "selftest-single-instance-new-" + Guid.NewGuid().ToString("N"));
+    var dirLegacy = Path.Combine(Path.GetTempPath(), "selftest-single-instance-legacy-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dirNew);
+    Directory.CreateDirectory(dirLegacy);
+
+    // Nobody holds dirLegacy's own mutex yet - acquiring dirNew WITH a
+    // legacyDataDir check must succeed, and must also grab (and hold)
+    // dirLegacy's own mutex as a side effect, so an old build started
+    // AFTER this one still sees "already running".
+    var first = SingleInstanceGuard.TryAcquire(dirNew, dirLegacy);
+    Check(first.Acquired, true, "TryAcquire(dirNew, dirLegacy) succeeds when neither is held");
+    var legacyProbe = SingleInstanceGuard.TryAcquire(dirLegacy);
+    Check(!legacyProbe.Acquired, true, "...and dirLegacy's own mutex is now held too - a later 'old build' TryAcquire(dirLegacy) fails");
+
+    first.Handle?.Dispose();
+    var afterRelease = SingleInstanceGuard.TryAcquire(dirLegacy);
+    Check(afterRelease.Acquired, true, "Disposing the first instance's Handle releases BOTH mutexes - dirLegacy is acquirable again");
+    afterRelease.Handle?.Dispose();
+
+    // The opposite order: an "old build" already running against
+    // dirLegacy must block a NEW build's TryAcquire(dirNew, dirLegacy)
+    // outright - this is the actual scenario the feature exists for.
+    var oldBuildRunning = SingleInstanceGuard.TryAcquire(dirLegacy);
+    Check(oldBuildRunning.Acquired, true, "Simulated old build acquires dirLegacy on its own");
+    var newBuildBlocked = SingleInstanceGuard.TryAcquire(dirNew, dirLegacy);
+    Check(!newBuildBlocked.Acquired, true, "New build's TryAcquire(dirNew, dirLegacy) fails while the old build still holds dirLegacy");
+    var newInstanceForDirNewAlone = SingleInstanceGuard.TryAcquire(dirNew);
+    Check(newInstanceForDirNewAlone.Acquired, true, "...and dirNew's own mutex was never touched by the failed attempt above - still freely acquirable on its own");
+
+    oldBuildRunning.Handle?.Dispose();
+    newInstanceForDirNewAlone.Handle?.Dispose();
+    Directory.Delete(dirNew, recursive: true);
+    Directory.Delete(dirLegacy, recursive: true);
+}
+
 Console.WriteLine("\n--- AppPaths.ResolveAppDataDir (portable vs %APPDATA%, marker-based) ---");
 // Exercises every branch against temp directories this test controls, not
 // the real AppDataDir property (which is a static field cached the first
@@ -1136,7 +1173,7 @@ Console.WriteLine("\n--- AppPaths.ResolveAppDataDir (portable vs %APPDATA%, mark
     try
     {
         var noMarker = AppPaths.ResolveAppDataDir(fakeBaseDir, null, fakeRoaming);
-        Console.WriteLine($"No marker, no override -> %APPDATA%\\QemuManager: {noMarker == Path.Combine(fakeRoaming, "QemuManager")} (actual: {noMarker})");
+        Console.WriteLine($"No marker, no override -> %APPDATA%\\UHP: {noMarker == Path.Combine(fakeRoaming, "UHP")} (actual: {noMarker})");
 
         var overrideResult = AppPaths.ResolveAppDataDir(fakeBaseDir, Path.Combine(Path.GetTempPath(), "apppaths-test-override"), fakeRoaming);
         Console.WriteLine($"Override set -> exactly that directory, no marker check at all: {overrideResult == Path.Combine(Path.GetTempPath(), "apppaths-test-override")}");
@@ -1211,7 +1248,7 @@ Console.WriteLine("\n--- AppPaths legacy-data import (Import/Start empty, not a 
         Console.WriteLine($"Portable, legacy vms/ has a VM, portable data/ doesn't exist yet -> HasUnimportedLegacyData is True: {hasLegacy}");
 
         var overrideSet = AppPaths.HasUnimportedLegacyData(fakeBaseDir, "C:\\some\\override", fakeRoaming);
-        Check(!overrideSet, true, "QEMUMANAGER_DATA_DIR override set -> never prompts regardless");
+        Check(!overrideSet, true, "Data dir override set (UHP_DATA_DIR or the legacy QEMUMANAGER_DATA_DIR alias) -> never prompts regardless");
 
         var imported = AppPaths.ImportLegacyConfigs(fakeBaseDir, fakeRoaming);
         Check(imported == 1, true, "ImportLegacyConfigs returned", $" (actual: {imported})");
@@ -1243,6 +1280,81 @@ Console.WriteLine("\n--- AppPaths legacy-data import (Import/Start empty, not a 
     }
 }
 
+Console.WriteLine("\n--- AppPaths.ResolveDataDirOverride: UHP_DATA_DIR / legacy QEMUMANAGER_DATA_DIR alias (refactor/rename-uhp) ---");
+{
+    var prevUhp = Environment.GetEnvironmentVariable("UHP_DATA_DIR");
+    var prevLegacy = Environment.GetEnvironmentVariable("QEMUMANAGER_DATA_DIR");
+    try
+    {
+        Environment.SetEnvironmentVariable("UHP_DATA_DIR", null);
+        Environment.SetEnvironmentVariable("QEMUMANAGER_DATA_DIR", null);
+        Check(AppPaths.ResolveDataDirOverride() == null, true, "Neither set -> null");
+
+        Environment.SetEnvironmentVariable("QEMUMANAGER_DATA_DIR", @"C:\selftest-legacy-override");
+        Check(AppPaths.ResolveDataDirOverride() == @"C:\selftest-legacy-override", true, "Legacy QEMUMANAGER_DATA_DIR alone still works as an override");
+
+        Environment.SetEnvironmentVariable("UHP_DATA_DIR", @"C:\selftest-new-override");
+        Check(AppPaths.ResolveDataDirOverride() == @"C:\selftest-new-override", true, "UHP_DATA_DIR wins over the legacy QEMUMANAGER_DATA_DIR alias when both are set");
+
+        Environment.SetEnvironmentVariable("QEMUMANAGER_DATA_DIR", null);
+        Check(AppPaths.ResolveDataDirOverride() == @"C:\selftest-new-override", true, "UHP_DATA_DIR alone (no legacy var at all) still works");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("UHP_DATA_DIR", prevUhp);
+        Environment.SetEnvironmentVariable("QEMUMANAGER_DATA_DIR", prevLegacy);
+    }
+}
+
+Console.WriteLine("\n--- AppPaths.MigrateLegacyBrandDataIfNeeded: %APPDATA%\\QemuManager -> %APPDATA%\\UHP, one-time, nothing lost (refactor/rename-uhp) ---");
+{
+    var fakeRoaming = Path.Combine(Path.GetTempPath(), $"apppaths-brand-migration-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(fakeRoaming);
+    try
+    {
+        var legacyDir = Path.Combine(fakeRoaming, "QemuManager");
+        var legacyVmsDir = Path.Combine(legacyDir, "vms");
+        var legacyNvramDir = Path.Combine(legacyDir, "nvram");
+        var legacyRunDir = Path.Combine(legacyDir, "run");
+        var legacyDisksDir = Path.Combine(legacyDir, "disks");
+        Directory.CreateDirectory(legacyVmsDir);
+        Directory.CreateDirectory(legacyNvramDir);
+        Directory.CreateDirectory(legacyRunDir);
+        Directory.CreateDirectory(legacyDisksDir);
+        File.WriteAllText(Path.Combine(legacyVmsDir, "selftest-brand-vm.json"), "{\"Name\":\"selftest-brand-vm\"}");
+        File.WriteAllText(Path.Combine(legacyDir, "settings.json"), "{\"QemuDir\":\"C:\\\\legacy-qemu\"}");
+        File.WriteAllText(Path.Combine(legacyDir, "disks.json"), "[]");
+        File.WriteAllText(Path.Combine(legacyDir, "tasks.json"), "[]");
+        File.WriteAllBytes(Path.Combine(legacyNvramDir, "selftest-brand-vm.fd"), new byte[64]); // stand-in for real NVRAM state
+        File.WriteAllText(Path.Combine(legacyRunDir, "selftest-brand-vm.json"), "{\"Pid\":1234}"); // stand-in for RuntimeStateStore's own sidecar - needed for reconnect
+        File.WriteAllBytes(Path.Combine(legacyDisksDir, "selftest-brand-disk.qcow2"), new byte[1024]); // stand-in for a real disk image - must NOT get copied
+
+        var migrated = AppPaths.MigrateLegacyBrandDataIfNeeded(fakeRoaming);
+        Check(migrated, true, "First run: legacy folder exists, new one does not -> migrates");
+
+        var newDir = Path.Combine(fakeRoaming, "UHP");
+        Check(File.Exists(Path.Combine(newDir, "vms", "selftest-brand-vm.json")), true, "vms/selftest-brand-vm.json copied");
+        Check(File.Exists(Path.Combine(newDir, "settings.json")), true, "settings.json copied");
+        Check(File.Exists(Path.Combine(newDir, "disks.json")), true, "disks.json (the registry, not image bytes) copied");
+        Check(File.Exists(Path.Combine(newDir, "tasks.json")), true, "tasks.json copied");
+        Check(File.Exists(Path.Combine(newDir, "nvram", "selftest-brand-vm.fd")), true, "nvram/*.fd copied - persisted UEFI variables survive the rename");
+        Check(File.Exists(Path.Combine(newDir, "run", "selftest-brand-vm.json")), true, "run/ sidecar state copied too - needed so a VM started by the old build can still be reattached");
+        Check(!Directory.Exists(Path.Combine(newDir, "disks")), true, "disks/ deliberately NOT copied (could be many GB) - the old folder's own disk stays referenced by absolute path instead");
+        Check(File.Exists(Path.Combine(newDir, "migrated-from-qemumanager.txt")), true, "migration marker written");
+        Check(File.Exists(Path.Combine(legacyVmsDir, "selftest-brand-vm.json")), true, "original legacy file untouched - this was a copy, not a move");
+        Check(File.Exists(Path.Combine(legacyDisksDir, "selftest-brand-disk.qcow2")), true, "...and the legacy disk image is still exactly where it was");
+
+        File.WriteAllText(Path.Combine(newDir, "vms", "selftest-brand-vm.json"), "{\"Name\":\"edited-by-new-build\"}");
+        var migratedAgain = AppPaths.MigrateLegacyBrandDataIfNeeded(fakeRoaming);
+        Check(migratedAgain, false, "Second run: new folder already exists -> no-op, does not re-copy");
+        Check(File.ReadAllText(Path.Combine(newDir, "vms", "selftest-brand-vm.json")).Contains("edited-by-new-build"), true, "...confirmed: the edit survived - nothing was overwritten by a second copy");
+    }
+    finally
+    {
+        try { Directory.Delete(fakeRoaming, recursive: true); } catch { }
+    }
+}
+
 Console.WriteLine("\n--- EnvironmentStore: a riscv-emu VM saved before MemoryMB existed loads as 512 MB, not QEMU's 2048 MB default (item 2 of the Phase 3 detail-page work) ---");
 // Platform.MemoryMB's class default (2048) is sized for QEMU - loading an
 // old-format (pre-Environment/Platform/Workload, no SchemaVersion at all)
@@ -1253,7 +1365,7 @@ Console.WriteLine("\n--- EnvironmentStore: a riscv-emu VM saved before MemoryMB 
 // goes through (both files below have no "SchemaVersion" property at
 // all, exactly what a real pre-migration vms/*.json looks like). Writes
 // straight into AppPaths.VmsDir, the one directory this whole SelfTest
-// process already uses (QEMUMANAGER_DATA_DIR is fixed at the top of this
+// process already uses (UHP_DATA_DIR is fixed at the top of this
 // file), the same shared scratch folder the facade CRUD test above
 // already writes into.
 {
@@ -1802,12 +1914,12 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
 
 Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a virtual FAT disk; NVRAM is provisioned once and survives until explicitly reset; no .efi configured falls back to an actual UEFI Shell (roadmap item 4, M4) ---");
 {
-    // QemuManager/ovmf/ - see fetch-ovmf.ps1, not committed to git
+    // UHP/ovmf/ - see fetch-ovmf.ps1, not committed to git
     // (third-party, fetched on demand - same convention as
     // riscv-emu/boot/KernelImage). This project's own CWD is
-    // QemuManager/ itself when run the documented way (finish.ps1/
-    // ci.yml's own `dotnet QemuManager.SelfTest/bin/.../*.dll`, run from
-    // QemuManager/ - confirmed directly, unlike a plain `dotnet run`
+    // UHP/ itself when run the documented way (finish.ps1/
+    // ci.yml's own `dotnet UHP.SelfTest/bin/.../*.dll`, run from
+    // UHP/ - confirmed directly, unlike a plain `dotnet run`
     // from this project's own directory, which defaults to one level
     // deeper and was what this path was first (wrongly) written
     // against).
@@ -1818,7 +1930,7 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
 
     if (!File.Exists(uefiCodePath) || !File.Exists(uefiVarsTemplatePath))
     {
-        Console.WriteLine($"{ovmfDir} not fetched - run QemuManager/fetch-ovmf.ps1 first. Skipping (CI may not have this either - see vision/NEXT.md).");
+        Console.WriteLine($"{ovmfDir} not fetched - run UHP/fetch-ovmf.ps1 first. Skipping (CI may not have this either - see vision/NEXT.md).");
     }
     else if (!File.Exists(uefiHelloEfi))
     {
@@ -2291,7 +2403,7 @@ Console.WriteLine("\n--- No DataGrid in the app is editable unless explicitly in
 // new DataGrid, or this one losing its default), not that it has to run
 // inside a live Window to be meaningful.
 {
-    var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "QemuManager"));
+    var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "UHP.Desktop"));
     if (!Directory.Exists(wpfProjectDir))
     {
         Console.WriteLine($"WPF project directory not found at '{wpfProjectDir}' - pass it as a third argument. Skipping.");
@@ -2354,7 +2466,7 @@ Console.WriteLine("\n--- VM tree nodes have a real accessible name, not ToString
 // the DataGrid check above - the point is that something keeps checking
 // this automatically, not that it needs a live window to be meaningful.
 {
-    var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "QemuManager"));
+    var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "UHP.Desktop"));
     var mainWindowXamlPath = Path.Combine(wpfProjectDir, "MainWindow.xaml");
     if (!File.Exists(mainWindowXamlPath))
     {
@@ -2387,10 +2499,10 @@ Console.WriteLine("\n--- NoResize dialogs must not have a fixed Height (content 
 // for the same reason as the DataGrid/TreeViewItem checks above - the
 // point is that something keeps checking this automatically, not that it
 // needs a live window to be meaningful (an actually-rendered layout check
-// would need QemuManager.SelfTest to reference the WPF project itself,
+// would need UHP.SelfTest to reference the WPF project itself,
 // which it deliberately does not today).
 {
-    var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "QemuManager"));
+    var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "UHP.Desktop"));
     if (!Directory.Exists(wpfProjectDir))
     {
         Console.WriteLine($"WPF project directory not found at '{wpfProjectDir}' - skipping.");
@@ -2751,25 +2863,25 @@ Console.WriteLine("\n--- Phase 6: Networking page data gathering (IVmService.Get
     networkService.Delete(noneEnv);
 }
 
-Console.WriteLine("\n--- Version embedded in the built QemuManager.exe (SetSourceRevisionId target) ---");
+Console.WriteLine("\n--- Version embedded in the built UHP.Desktop.exe (SetSourceRevisionId target) ---");
 // Reads the .exe's own PE "Product Version" field directly
 // (System.Diagnostics.FileVersionInfo), the same field
-// (Get-Item QemuManager.exe).VersionInfo.ProductVersion and finish.ps1's
+// (Get-Item UHP.Desktop.exe).VersionInfo.ProductVersion and finish.ps1's
 // own last line read - not AppVersion.DisplayString, which would read
-// *this* process's (QemuManager.SelfTest's) own version, not
-// QemuManager.exe's, since SelfTest has no SetSourceRevisionId target of
+// *this* process's (UHP.SelfTest's) own version, not
+// UHP.Desktop.exe's, since SelfTest has no SetSourceRevisionId target of
 // its own. Catches the exact regression already hit once while building
 // this: the .NET SDK's own git integration sets SourceRevisionId to the
-// full 40-char commit hash before QemuManager.csproj's own target runs,
+// full 40-char commit hash before UHP.Desktop.csproj's own target runs,
 // silently overwriting a -dirty/build-timestamp result to look like a
 // working-but-wrong plain commit hash unless this target explicitly
 // runs after the SDK's own (AfterTargets="InitializeSourceControlInformation").
 {
-    var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "QemuManager"));
-    var exePath = Path.Combine(wpfProjectDir, "bin", "Release", "net8.0-windows", "win-x64", "QemuManager.exe");
+    var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "UHP.Desktop"));
+    var exePath = Path.Combine(wpfProjectDir, "bin", "Release", "net8.0-windows", "win-x64", "UHP.Desktop.exe");
     if (!File.Exists(exePath))
     {
-        Console.WriteLine($"QemuManager.exe not found at '{exePath}' (build it first with `dotnet build QemuManager/QemuManager.csproj -c Release`) - skipping.");
+        Console.WriteLine($"UHP.Desktop.exe not found at '{exePath}' (build it first with `dotnet build UHP.Desktop/UHP.Desktop.csproj -c Release`) - skipping.");
     }
     else
     {

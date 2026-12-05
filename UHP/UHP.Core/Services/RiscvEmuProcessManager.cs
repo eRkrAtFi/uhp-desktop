@@ -501,7 +501,7 @@ public class RiscvEmuProcessManager : IEngine
         // LastCpuTime must start from the process's *current* accumulated
         // total, not the Zero a freshly-started process correctly gets -
         // see VmProcessManager.TryReattach's own remarks (same bug,
-        // confirmed first here via QemuManager.SelfTest's RiscvEmu
+        // confirmed first here via UHP.SelfTest's RiscvEmu
         // reattach test: a nonsense 90000%+ CPU reading).
         var running = new RunningRiscvEmu
         {

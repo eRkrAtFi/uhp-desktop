@@ -6,7 +6,7 @@ using QemuManager.Models;
 namespace QemuManager.Services;
 
 /// <summary>Persists one <see cref="RuntimeState"/> per currently-running VM
-/// under %APPDATA%\QemuManager\run\&lt;Id&gt;.json - a sidecar to VmStore's own
+/// under %APPDATA%\UHP\run\&lt;Id&gt;.json - a sidecar to VmStore's own
 /// VM-definition files, not merged into them, since this is transient
 /// runtime state (deleted the moment the process exits) rather than part of
 /// the VM's persisted configuration. This is what lets the app tell "this

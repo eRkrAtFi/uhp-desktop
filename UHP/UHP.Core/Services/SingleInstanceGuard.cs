@@ -12,9 +12,9 @@ namespace QemuManager.Services;
 /// first instance's own process id and the caller brings its window to
 /// the foreground. Scoped to the data folder (AppPaths.AppDataDir), not
 /// to the app in general, so a portable copy in a different folder and
-/// QemuManager.SelfTest's own QEMUMANAGER_DATA_DIR override each get
-/// their own independent identity and never collide with each other or
-/// with a normal %APPDATA% install - two people's (or one person's own
+/// UHP.SelfTest's own UHP_DATA_DIR override each get their own
+/// independent identity and never collide with each other or with a
+/// normal %APPDATA% install - two people's (or one person's own
 /// portable-plus-installed) copies of this app are not "the same
 /// instance" just because they are both this app.
 ///
@@ -27,12 +27,26 @@ namespace QemuManager.Services;
 /// *which* process to ask to come to the foreground, since a Mutex
 /// itself carries no such payload.
 ///
+/// legacyDataDir (TryAcquire/TryAcquireWaitingForExit's own optional
+/// parameter, see AppPaths.LegacyAppDataDirForSingleInstanceCheck): a
+/// refactor/rename-uhp concern - the new UHP.Desktop build's own dataDir
+/// (%APPDATA%\UHP) and an old QemuManager-branded build's dataDir
+/// (%APPDATA%\QemuManager) are two DIFFERENT paths, so they would
+/// otherwise get two independent mutexes and never block each other,
+/// even though MigrateLegacyBrandDataIfNeeded means they can describe
+/// overlapping Environments (same disk/NVRAM paths) - an old build and a
+/// new build running at the same time could then both drive the same
+/// QEMU-backed Environment with neither aware of the other. When set,
+/// this instance both checks AND acquires (holds for as long as its own
+/// lock is held) a second mutex for legacyDataDir too, so an old build
+/// started later also sees "already running" against it.
+///
 /// Deliberately no static/shared state anywhere in this class - every
-/// call is independent, and the Mutex itself is owned by whichever
+/// call is independent, and the Mutex(es) are owned by whichever
 /// IDisposable TryAcquire hands back, not by this class - so two
-/// different data folders (or, in QemuManager.SelfTest, two "pretend
-/// instances" within the same real OS process) can be exercised side
-/// by side without one accidentally interfering with the other's own
+/// different data folders (or, in UHP.SelfTest, two "pretend instances"
+/// within the same real OS process) can be exercised side by side
+/// without one accidentally interfering with the other's own
 /// state.</summary>
 public static class SingleInstanceGuard
 {
@@ -46,8 +60,31 @@ public static class SingleInstanceGuard
     /// either way, with nothing to bring forward if it is null.</summary>
     public readonly record struct Result(bool Acquired, int? OtherInstancePid, IDisposable? Handle);
 
-    public static Result TryAcquire(string dataDir)
+    public static Result TryAcquire(string dataDir, string? legacyDataDir = null)
     {
+        Mutex? legacyMutex = null;
+        if (legacyDataDir != null)
+        {
+            legacyMutex = new Mutex(initiallyOwned: true, MutexNameFor(legacyDataDir), out var legacyCreatedNew);
+            if (!legacyCreatedNew)
+            {
+                // An old, QemuManager-branded build is still running
+                // against legacyDataDir - refuse to start a second,
+                // uncoordinated instance that could drive the same
+                // Environments (same disk/NVRAM paths) without either
+                // one knowing about the other.
+                var legacyPid = ReadOtherPid(legacyDataDir);
+                legacyMutex.Dispose();
+                return new Result(false, legacyPid, null);
+            }
+            // Free - but deliberately kept (not disposed here) and held
+            // for as long as this instance itself runs, so a
+            // QemuManager-branded build started LATER also sees "already
+            // running" against it. No sidecar pid file is written into
+            // legacyDataDir for this - only dataDir's own instance.pid
+            // is meaningful as "the" running instance.
+        }
+
         var mutex = new Mutex(initiallyOwned: true, MutexNameFor(dataDir), out var createdNew);
         if (createdNew)
         {
@@ -63,10 +100,12 @@ public static class SingleInstanceGuard
                 // instance's own window, which is a much smaller problem
                 // than failing to start over it.
             }
-            return new Result(true, null, new Lock(mutex, dataDir));
+            return new Result(true, null, new Lock(mutex, dataDir, legacyMutex));
         }
 
         mutex.Dispose(); // did not create it, and never owned it - nothing to release later
+        legacyMutex?.ReleaseMutex();
+        legacyMutex?.Dispose(); // not becoming the single instance after all - give the legacy slot back up
         return new Result(false, ReadOtherPid(dataDir), null);
     }
 
@@ -81,16 +120,16 @@ public static class SingleInstanceGuard
     /// WebView2 control's own native teardown, ... - is exactly the gap
     /// this closes; a process that genuinely still has a visible window
     /// returns immediately, with no wait, same as TryAcquire itself.</summary>
-    public static Result TryAcquireWaitingForExit(string dataDir, TimeSpan waitForExit)
+    public static Result TryAcquireWaitingForExit(string dataDir, TimeSpan waitForExit, string? legacyDataDir = null)
     {
-        var result = TryAcquire(dataDir);
+        var result = TryAcquire(dataDir, legacyDataDir);
         if (result.Acquired || HasVisibleWindow(result.OtherInstancePid)) return result;
 
         var deadline = DateTime.UtcNow + waitForExit;
         while (DateTime.UtcNow < deadline)
         {
             Thread.Sleep(200);
-            result = TryAcquire(dataDir);
+            result = TryAcquire(dataDir, legacyDataDir);
             if (result.Acquired) return result;
         }
         return result;
@@ -122,7 +161,7 @@ public static class SingleInstanceGuard
     /// "C:\foo" and "C:\foo\" (or different casing of the same path) to
     /// the same identity, which a literal string would not.</summary>
     public static string MutexNameFor(string dataDir) =>
-        "QemuManager-SingleInstance-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Normalize(dataDir))));
+        "UHP.Desktop-SingleInstance-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Normalize(dataDir))));
 
     private static string PidFilePath(string dataDir) => Path.Combine(dataDir, "instance.pid");
 
@@ -148,13 +187,16 @@ public static class SingleInstanceGuard
     {
         private readonly Mutex _mutex;
         private readonly string _dataDir;
-        public Lock(Mutex mutex, string dataDir) { _mutex = mutex; _dataDir = dataDir; }
+        private readonly Mutex? _legacyMutex;
+        public Lock(Mutex mutex, string dataDir, Mutex? legacyMutex = null) { _mutex = mutex; _dataDir = dataDir; _legacyMutex = legacyMutex; }
 
         public void Dispose()
         {
             try { File.Delete(PidFilePath(_dataDir)); } catch (Exception) { }
             try { _mutex.ReleaseMutex(); } catch (Exception) { }
             _mutex.Dispose();
+            try { _legacyMutex?.ReleaseMutex(); } catch (Exception) { }
+            _legacyMutex?.Dispose();
         }
     }
 }
