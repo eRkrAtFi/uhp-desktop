@@ -3,7 +3,7 @@
 `refactor/rename-uhp` moved the folders/projects/`.exe`/runtime
 identifiers (`%APPDATA%`, `UHP_DATA_DIR`, the single-instance mutex
 names) from `QemuManager` to `UHP`. `refactor/rename-namespaces` (done,
-following it) renamed every C# namespace the same way: `UHP.Core.*`
+PR #21, following it) renamed every C# namespace the same way: `UHP.Core.*`
 (was `QemuManager.Models`/`QemuManager.Services`), `UHP.Desktop.*`
 (was bare `QemuManager` for the WPF app's own code, `QemuManager.Models`
 for its view-model classes - now genuinely `UHP.Desktop.Models`, a
