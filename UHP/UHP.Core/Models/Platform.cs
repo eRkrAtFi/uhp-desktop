@@ -1,4 +1,4 @@
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>The emulated hardware - architecture, machine type, CPU,
 /// memory, network backend - independent of what runs on it (see

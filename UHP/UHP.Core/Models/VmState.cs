@@ -1,4 +1,4 @@
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>A VM's run state, independent of which engine (QEMU or
 /// riscv-emu) is actually running it - the UI's only concern is this enum;

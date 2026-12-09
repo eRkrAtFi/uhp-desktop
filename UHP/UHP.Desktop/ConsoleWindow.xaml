@@ -1,7 +1,7 @@
-<Window x:Class="QemuManager.ConsoleWindow"
+<Window x:Class="UHP.Desktop.ConsoleWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:local="clr-namespace:QemuManager"
+        xmlns:local="clr-namespace:UHP.Desktop"
         Title="riscv-emu console" Height="520" Width="800" MinHeight="300" MinWidth="500"
         Background="{StaticResource WindowBg}">
     <DockPanel>

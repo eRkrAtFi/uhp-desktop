@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Persists every disk path ever created or added via "Create
 /// disk"/"Add existing disk" (Storage page, PR #7 feedback) - a small

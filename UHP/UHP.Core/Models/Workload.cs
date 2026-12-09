@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>Which shape Workload's own fields are being used in right
 /// now - set once, by whichever New Environment template created this

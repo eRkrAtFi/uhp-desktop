@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
-using QemuManager.Models;
+using UHP.Core.Models;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Recent Tasks as a real, persisted history of actions - every
 /// Power On/Shut Down/Force Stop, VM create/edit/delete, disk create, and

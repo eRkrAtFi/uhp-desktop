@@ -1,6 +1,6 @@
 using System;
 
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>One push of live data for one VM - see Services.IVmService's
 /// StatsReceived event. CpuPercent/MemoryBytes/Uptime/GuestDetail apply to

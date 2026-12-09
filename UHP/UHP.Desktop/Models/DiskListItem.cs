@@ -1,4 +1,6 @@
-namespace QemuManager.Models;
+using UHP.Core.Models;
+
+namespace UHP.Desktop.Models;
 
 /// <summary>Wraps one Services.DiskInfo for the Storage page's own
 /// DataGrid (Phase 6) - plain display-text properties, the same

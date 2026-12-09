@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Writes an unhandled exception's full text (message, stack
 /// trace, every inner exception - Exception.ToString() already includes

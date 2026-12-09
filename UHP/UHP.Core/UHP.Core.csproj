@@ -8,15 +8,12 @@
        way the WPF app and UHP.SelfTest do - neither has to change
        for that to become possible, only a new host needs to be added.
 
-       Namespaces here are still "QemuManager.*", not "UHP.Core.*" - this
-       project split is about *where the code lives* (so nothing WPF-
-       specific can creep in here, and a future host has one clean thing to
-       reference), not a rename; renaming the namespace too is its own,
-       separate, purely cosmetic change this refactor deliberately does not
-       bundle in, to keep this step behavior-preserving and low-risk - see
-       refactor/rename-namespaces in vision/NEXT.md, the next step after
-       refactor/rename-uhp (which moved the folders/projects/exe/runtime
-       identifiers to UHP but deliberately left every namespace alone). -->
+       Namespaces here are "UHP.Core.*" (refactor/rename-namespaces,
+       following refactor/rename-uhp's own folders/projects/exe/runtime-
+       identifier rename) - this project split is about *where the code
+       lives* (so nothing WPF-specific can creep in here, and a future
+       host has one clean thing to reference), independent of the
+       namespace itself, which now matches. -->
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

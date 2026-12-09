@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>A fixed-capacity FIFO buffer - the oldest entry is silently
 /// dropped once <see cref="Capacity"/> is reached, rather than growing

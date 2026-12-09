@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
-using QemuManager.Models;
+using UHP.Core.Models;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Persists Recent Tasks' own history as one JSON array at
 /// AppPaths.TasksFile - see TaskHistoryService for the in-memory side

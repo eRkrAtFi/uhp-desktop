@@ -1,9 +1,9 @@
 using System.Windows;
-using QemuManager.Models;
-using QemuManager.Services;
+using UHP.Core.Models;
+using UHP.Core.Services;
 using MessageBox = System.Windows.MessageBox;
 
-namespace QemuManager;
+namespace UHP.Desktop;
 
 /// <summary>
 /// Live view of one running VM's text console - either riscv-emu's guest

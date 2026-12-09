@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Two small building blocks every "small state file" store in
 /// this project (TaskHistoryStore, EnvironmentStore, DiskRegistryStore,

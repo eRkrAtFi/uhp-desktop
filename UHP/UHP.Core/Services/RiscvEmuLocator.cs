@@ -1,7 +1,7 @@
 using System.IO;
 using System.Threading.Tasks;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Finds riscv-emu's own binary and its prebuilt firmware stub
 /// inside the user-configured install directory, the same role

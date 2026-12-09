@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>Whether an engine's own binary was actually found at its
 /// configured path - the Engines page's own "status" column (Phase 6).</summary>

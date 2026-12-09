@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Finds lldb.exe (LLVM's own debugger, what the detail page's
 /// "Copy lldb command" button builds a ready-made attach command for -

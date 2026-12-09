@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using QemuManager.Models;
+using UHP.Core.Models;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>See ITaskHistory's own remarks for the shape of this. Loads
 /// whatever TaskHistoryStore already has on construction (so history

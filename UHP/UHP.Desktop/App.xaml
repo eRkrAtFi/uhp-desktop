@@ -1,7 +1,7 @@
-﻿<Application x:Class="QemuManager.App"
+﻿<Application x:Class="UHP.Desktop.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:QemuManager"
+             xmlns:local="clr-namespace:UHP.Desktop"
              xmlns:sys="clr-namespace:System;assembly=mscorlib"
              StartupUri="MainWindow.xaml">
     <Application.Resources>
@@ -495,7 +495,7 @@
                              to its own default content rendering for the
                              selected row - which, for a plain object with
                              no ToString() override, is its full type name.
-                             That is where "QemuManager.Models.VmListItem"
+                             That is where "UHP.Desktop.Models.VmListItem"
                              showing up under the selected row came from;
                              it was never adding, wiring, or forgetting a
                              real detail view, just unused boilerplate. -->

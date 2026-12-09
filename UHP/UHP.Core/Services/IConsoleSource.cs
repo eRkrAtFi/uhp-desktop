@@ -1,7 +1,7 @@
 using System;
-using QemuManager.Models;
+using UHP.Core.Models;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>
 /// Whatever a <see cref="ConsoleWindow"/> needs from a process manager to

@@ -1,4 +1,4 @@
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>Display-ready facts about the host machine itself, not any
 /// one Environment - the Host page's own data (Phase 6), including the

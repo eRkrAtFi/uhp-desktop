@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>One disk image file - the Storage page's own list (Phase 6),
 /// gathered from every Environment's own Workload.DiskPath plus

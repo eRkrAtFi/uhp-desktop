@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
-using QemuManager.Models;
+using UHP.Core.Models;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>
 /// Builds the riscv-emu.exe command line for one boot attempt. riscv-emu

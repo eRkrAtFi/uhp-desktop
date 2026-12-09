@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Keeps a second launch of this app, for the SAME data folder,
 /// from running a second time - instead, the second launch finds the

@@ -1,4 +1,4 @@
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>Boot firmware - see vision/VISION.md's own data-model table
 /// ("Firmware | Boot firmware and its state (flash image, NVRAM,

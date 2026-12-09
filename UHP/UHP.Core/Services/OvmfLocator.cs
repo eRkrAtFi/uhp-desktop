@@ -3,7 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Suggests a default OVMF code/vars pair for the "Firmware /
 /// UEFI" template (roadmap item 4) - "cesta ku code súboru (predvolene z

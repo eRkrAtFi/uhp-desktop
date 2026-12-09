@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using Clipboard = System.Windows.Clipboard;
 using TextBox = System.Windows.Controls.TextBox;
 
-namespace QemuManager;
+namespace UHP.Desktop;
 
 public partial class RowDetailWindow : Window
 {

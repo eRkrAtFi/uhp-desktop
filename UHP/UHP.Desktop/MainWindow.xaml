@@ -1,7 +1,7 @@
-<Window x:Class="QemuManager.MainWindow"
+<Window x:Class="UHP.Desktop.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:local="clr-namespace:QemuManager"
+        xmlns:local="clr-namespace:UHP.Desktop"
         Title="UHP Desktop" Height="700" Width="1200" MinHeight="480" MinWidth="860"
         Background="{StaticResource WindowBg}" Closing="Window_Closing">
     <DockPanel>
@@ -135,7 +135,7 @@
                                  ItemTemplate above only sets what gets
                                  painted, not that) falls back to calling
                                  ToString() on the bound VmListItem, reading
-                                 as "QemuManager.Models.VmListItem" instead
+                                 as "UHP.Desktop.Models.VmListItem" instead
                                  of the VM's own name - found while verifying
                                  the VM detail page's own navigation via UI
                                  Automation, the same class of bug the

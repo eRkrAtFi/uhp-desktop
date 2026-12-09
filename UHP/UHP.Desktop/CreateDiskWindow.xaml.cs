@@ -2,11 +2,11 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
-using QemuManager.Services;
+using UHP.Core.Services;
 using MessageBox = System.Windows.MessageBox;
 using SaveFileDialog = Microsoft.Win32.SaveFileDialog;
 
-namespace QemuManager;
+namespace UHP.Desktop;
 
 public partial class CreateDiskWindow : Window
 {

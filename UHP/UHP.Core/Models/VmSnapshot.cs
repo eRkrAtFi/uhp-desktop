@@ -1,6 +1,6 @@
 using System;
 
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>One point-in-time read of a running VM's real, host-side
 /// resource usage - see Services.IVmEngineService.GetSnapshot. All of this

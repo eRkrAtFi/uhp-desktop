@@ -4,8 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
-using QemuManager.Models;
-using QemuManager.Services;
+using UHP.Core.Models;
+using UHP.Core.Services;
 using OpenFileDialog = Microsoft.Win32.OpenFileDialog;
 using MessageBox = System.Windows.MessageBox;
 using Button = System.Windows.Controls.Button;
@@ -13,7 +13,7 @@ using CheckBox = System.Windows.Controls.CheckBox;
 using ComboBox = System.Windows.Controls.ComboBox;
 using TextBox = System.Windows.Controls.TextBox;
 
-namespace QemuManager;
+namespace UHP.Desktop;
 
 /// <summary>
 /// One Environment editor, rendered from IEngine.GetConfigSchema instead

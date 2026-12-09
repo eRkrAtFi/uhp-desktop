@@ -1,6 +1,6 @@
 using System;
 
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>One point in a VM's CPU-history graph (see
 /// Services.IVmService.GetCpuHistory) - host CPU% at a point in time,

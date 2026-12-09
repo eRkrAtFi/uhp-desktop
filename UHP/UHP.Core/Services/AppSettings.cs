@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>App-wide settings, independent of any one VM. Persisted as a single
 /// JSON file so the user only has to point at their QEMU install once -

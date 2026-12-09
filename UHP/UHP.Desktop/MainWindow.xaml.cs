@@ -9,13 +9,14 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
-using QemuManager.Models;
-using QemuManager.Services;
+using UHP.Core.Models;
+using UHP.Desktop.Models;
+using UHP.Core.Services;
 using Color = System.Windows.Media.Color;
 using MessageBox = System.Windows.MessageBox;
 using Point = System.Windows.Point;
 
-namespace QemuManager;
+namespace UHP.Desktop;
 
 public partial class MainWindow : Window
 {

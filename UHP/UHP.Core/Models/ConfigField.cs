@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>How a <see cref="ConfigField"/> should be edited - enough
 /// variety for every field IEngine.GetConfigSchema describes today,

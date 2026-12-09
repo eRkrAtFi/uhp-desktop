@@ -1,4 +1,6 @@
-namespace QemuManager.Models;
+using UHP.Core.Models;
+
+namespace UHP.Desktop.Models;
 
 /// <summary>Wraps one Services.NetworkInfo for the Networking page's own
 /// read-only DataGrid (Phase 6).</summary>

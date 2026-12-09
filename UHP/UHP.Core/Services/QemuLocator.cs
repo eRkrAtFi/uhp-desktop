@@ -5,7 +5,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Finds QEMU's own binaries inside the user-configured install
 /// directory. This app never bundles or installs QEMU itself - it is the

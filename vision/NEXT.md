@@ -1,45 +1,41 @@
-# Next step: refactor/rename-namespaces (then roadmap item 5)
+# Next step: roadmap item 5
 
-**Immediately next, before any other work**: `refactor/rename-uhp`
-moved the folders/projects/`.exe`/runtime identifiers (`%APPDATA%`,
-`UHP_DATA_DIR`, the single-instance mutex names) from `QemuManager` to
-`UHP`, but deliberately left every C# namespace alone - both
-`UHP.Core` and `UHP.Desktop` still declare `namespace QemuManager.*`
-(see each `.csproj`'s own comment on why that was out of scope there).
-`refactor/rename-namespaces` is that follow-up: rename `QemuManager.*`
-to `UHP.Core.*`/`UHP.Desktop.*` throughout, in its own PR, separate
-from everything else.
+`refactor/rename-uhp` moved the folders/projects/`.exe`/runtime
+identifiers (`%APPDATA%`, `UHP_DATA_DIR`, the single-instance mutex
+names) from `QemuManager` to `UHP`. `refactor/rename-namespaces` (done,
+following it) renamed every C# namespace the same way: `UHP.Core.*`
+(was `QemuManager.Models`/`QemuManager.Services`), `UHP.Desktop.*`
+(was bare `QemuManager` for the WPF app's own code, `QemuManager.Models`
+for its view-model classes - now genuinely `UHP.Desktop.Models`, a
+different namespace from `UHP.Core.Models` rather than the same one
+shared across both assemblies, so a few files needed an extra `using`
+they could previously do without), and `UHP.SelfTest`'s own
+`RootNamespace` (it declares no namespace of its own - a top-level-
+statements `Program.cs` - so this was cosmetic there).
 
-The actual renaming (namespace declarations, `using` directives) is
-the easy, compiler-checked part. What this PR must also verify, because
-the compiler will not catch any of it:
+What the compiler could not have caught, verified directly:
+`x:Class`/`xmlns:local` in every `UHP.Desktop/*.xaml` file (a stale one
+is a runtime `XamlParseException`, not a build error); the generated
+`.g.cs` files' own `pack://` URIs (confirmed they regenerated clean
+from the renamed XAML, not assumed); two narrative strings in XAML
+comments and one in `UHP.SelfTest/Program.cs` that quoted
+`"QemuManager.Models.VmListItem"` as an example of a WPF `ToString()`
+fallback (now `"UHP.Desktop.Models.VmListItem"`, the type's real name
+post-rename); and that nothing anywhere serializes a type's
+`FullName`/`Namespace` as a string (grepped for
+`GetType().FullName`/`Type.GetType(...)` repo-wide - none exist, so no
+on-disk JSON had a namespace-qualified type name baked into it that
+old data could fail to round-trip). The pre-rename brand name itself
+(`AppPaths.LegacyAppDataDirName = "QemuManager"`, the legacy
+`%APPDATA%\QemuManager` path, mutex names, the migration comments
+around them) is a different, intentionally permanent thing - real data
+on disk from before `refactor/rename-uhp`, not a namespace - and was
+left alone.
 
-- **XAML**: every `x:Class="QemuManager.Foo"` and
-  `xmlns:local="clr-namespace:QemuManager"` in `UHP.Desktop/*.xaml`
-  (`App.xaml`, `MainWindow.xaml`, `ConsoleWindow.xaml`,
-  `CreateDiskWindow.xaml`, `EnvironmentEditWindow.xaml`,
-  `NewEnvironmentWindow.xaml`, `RowDetailWindow.xaml`,
-  `SettingsWindow.xaml`, `TerminalControl.xaml`) - a stale one here is a
-  runtime `XamlParseException`, not a build error, since WPF resolves
-  these by string at startup.
-- **`pack://` URIs** - the generated `.g.cs` files already show the
-  pattern to check for: `new System.Uri("/QemuManager;component/....xaml", ...)`.
-  These regenerate from the XAML above on every build, so fixing the
-  XAML should fix these too - verify it actually did, do not assume it.
-- **Reflection and serialization of type names** - anywhere a type's
-  full name is read back as a string (logging, diagnostics, a
-  `GetType().FullName`/`typeof(...).Namespace` call, anything
-  resembling `Type.GetType("QemuManager....")`) rather than used as a
-  compile-time type reference.
-- **Namespace strings in tests/logs** - `UHP.SelfTest/Program.cs`'s own
-  narrative strings (e.g. `"QemuManager.Models.VmListItem"`, used in
-  this PR specifically because the namespace had NOT changed yet) need
-  the same rename, and need checking for any other literal
-  `QemuManager.` string that is not itself a namespace declaration/
-  `using` (those two are compiler-checked and will simply fail to build
-  if missed).
-
-After that: roadmap item 5 below.
+Confirmed behavior-preserving: `UHP.SelfTest` - 205 PASS / 0 FAIL / 1
+KNOWN-FAIL, unchanged from before the rename - and a real, isolated
+launch of the built `UHP.Desktop.exe` (no `XamlParseException` at
+startup).
 
 ## Roadmap item 5 (a third engine)
 
