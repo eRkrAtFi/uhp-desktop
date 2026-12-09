@@ -96,6 +96,20 @@ fetch_guest_images_release() {
 
 GUEST_IMAGES_RELEASE="guest-images-v1"
 GUEST_IMAGES_SHA256="0c18c2c01acaf48f621dcd7a06644efcdf49f1aa2eb326cd6aca99360af912d7"
-fetch_guest_images_release "$GUEST_IMAGES_RELEASE" "guest-images.tar.gz" "boot/guest-images.tar.gz" "$GUEST_IMAGES_SHA256"
+
+# Dev-only override, never the default: point this at an already-downloaded
+# guest-images.tar.gz (e.g. a CI workflow-run artifact for a branch that has
+# not been released yet, fetched separately with `gh run download` since
+# workflow-run artifacts, unlike release assets, need auth and have no
+# stable URL) to test against it instead of the pinned release. Skips the
+# sha256 check entirely - there is no known-good hash for an unreleased
+# build - so this must never be set for a normal run or in CI.
+if [ -n "$RISCV_EMU_GUEST_IMAGES_TARBALL" ]; then
+    echo "fetch-guest-images: RISCV_EMU_GUEST_IMAGES_TARBALL override set - using $RISCV_EMU_GUEST_IMAGES_TARBALL instead of $GUEST_IMAGES_RELEASE, sha256 check skipped"
+    mkdir -p boot
+    cp "$RISCV_EMU_GUEST_IMAGES_TARBALL" boot/guest-images.tar.gz
+else
+    fetch_guest_images_release "$GUEST_IMAGES_RELEASE" "guest-images.tar.gz" "boot/guest-images.tar.gz" "$GUEST_IMAGES_SHA256"
+fi
 tar xzf "boot/guest-images.tar.gz" -C boot KernelImage initramfs.cpio.gz
-echo "fetch-guest-images: extracted boot/KernelImage and boot/initramfs.cpio.gz from $GUEST_IMAGES_RELEASE"
+echo "fetch-guest-images: extracted boot/KernelImage and boot/initramfs.cpio.gz from ${RISCV_EMU_GUEST_IMAGES_TARBALL:-$GUEST_IMAGES_RELEASE}"
