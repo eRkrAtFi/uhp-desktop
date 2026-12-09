@@ -81,6 +81,14 @@ placeholder:
   other optional path in this app; `UHP/fetch-ovmf.ps1` is
   CI/SelfTest's own way of getting one to test against, not something
   the app downloads on the user's behalf.
+- In a UEFI Environment's console, Delete/Home/End have no effect
+  (arrows and Backspace work normally) - this project's own OVMF
+  build's console terminal type (VT-UTF8) does not implement those
+  key sequences at all. The console no longer sends them at all for a
+  UEFI profile, so they are harmlessly ignored instead of wiping out
+  whatever line was already typed (the previous, actually destructive
+  behavior). See [`vision/NEXT.md`](vision/NEXT.md) for the diagnosis
+  and the terminal-type change this does not yet attempt.
 - Windows only; a web UI and a CLI are later ideas in the roadmap, not
   yet started.
 

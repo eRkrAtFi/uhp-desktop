@@ -61,6 +61,24 @@ public class RunningVm
     /// 127.0.0.1. See VmProcessManager.GetGdbEndpoint.</summary>
     public int? GdbPort { get; init; }
 
+    /// <summary>True when this VM's Firmware.UefiProfile is set (see
+    /// VmProcessManager.HasUefiProfile) - SendInput uses this to drop a
+    /// short list of key sequences that this project's own OVMF build's
+    /// console terminal type (VT-UTF8) does not support at all: Delete
+    /// (ESC[3~), Home (ESC[H / ESC[1~) and End (ESC[F / ESC[4~). Sending
+    /// any of them does not just fail silently - the lone ESC byte that
+    /// starts each one is itself treated as "cancel the current input
+    /// line" by the UEFI Shell's own line editor, so the bytes after it
+    /// land as literal typed text on a now-blank line, destroying
+    /// whatever the user had already typed. Confirmed directly against
+    /// an isolated raw-QEMU-socket test rig (bypassing xterm.js/WebView2
+    /// entirely) in every scenario tried, both sent in one write and
+    /// paced exactly like SendPacedAsync below (1 byte/4ms) - this is a
+    /// firmware terminal-type limitation, not a timing artifact. Arrow
+    /// keys and Backspace were confirmed working correctly in the same
+    /// tests and are deliberately left untouched here.</summary>
+    public bool IsUefiProfile { get; init; }
+
     /// <summary>Previous CPU-time sample, for turning Process.TotalProcessorTime
     /// (a monotonically increasing total) into a live percent - see
     /// VmProcessManager.GetResourceUsage.</summary>
@@ -370,7 +388,7 @@ public class VmProcessManager : IEngine
             return $"Failed to start QEMU: {ex.Message}";
         }
 
-        var running = new RunningVm { Process = process, QmpPort = qmpPort, State = VmRunState.Starting, ConsoleMode = consoleMode, ConsolePort = consolePort, VncPort = vncPort, GdbPort = gdbPort };
+        var running = new RunningVm { Process = process, QmpPort = qmpPort, State = VmRunState.Starting, ConsoleMode = consoleMode, ConsolePort = consolePort, VncPort = vncPort, GdbPort = gdbPort, IsUefiProfile = HasUefiProfile(vm) };
         _running[vm.Id] = running;
         process.Exited += (_, _) => OnProcessExited(vm.Id);
         process.EnableRaisingEvents = true;
@@ -507,6 +525,20 @@ public class VmProcessManager : IEngine
         }
     }
 
+    /// <summary>Delete, Home and End as xterm.js itself encodes them (see
+    /// RunningVm.IsUefiProfile's own remarks for why these specifically -
+    /// not arrows, not Backspace, both confirmed working). Checked as a
+    /// whole-array match: SendInput is called once per keystroke with
+    /// that keystroke's complete byte sequence, never a fragment of one.</summary>
+    private static readonly byte[][] BlockedUefiSequences =
+    [
+        [0x1B, 0x5B, 0x33, 0x7E], // Delete: ESC [ 3 ~
+        [0x1B, 0x5B, 0x48],       // Home:   ESC [ H
+        [0x1B, 0x5B, 0x31, 0x7E], // Home:   ESC [ 1 ~
+        [0x1B, 0x5B, 0x46],       // End:    ESC [ F
+        [0x1B, 0x5B, 0x34, 0x7E], // End:    ESC [ 4 ~
+    ];
+
     /// <summary>Sends raw bytes to a console-mode VM's virtual serial port
     /// (QEMU's "-serial stdio" chardev). A no-op for a VM that was not
     /// started with Display == "console". Paced in small chunks rather
@@ -535,6 +567,7 @@ public class VmProcessManager : IEngine
         // a no-op in either case, the same as this always was for a VM
         // not actually in console mode at all.
         if (running.ConsoleClient is not { Connected: true } client) return;
+        if (running.IsUefiProfile && BlockedUefiSequences.Any(seq => seq.AsSpan().SequenceEqual(data))) return;
         var stream = client.GetStream();
         lock (running.WriteChainLock)
         {
@@ -757,6 +790,7 @@ public class VmProcessManager : IEngine
             ConsoleClient = consoleClient,
             VncPort = state.VncPort,
             GdbPort = state.GdbPort,
+            IsUefiProfile = HasUefiProfile(vm),
             // A freshly-started process has accumulated ~0 CPU time, so
             // LastCpuTime's own Zero default is correct for it - but this
             // process has already been running for a while, so GetResourceUsage's
