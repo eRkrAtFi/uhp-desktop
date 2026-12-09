@@ -5,6 +5,7 @@
 // of the shipped app - it is the harness that proves VmProcessManager and
 // QmpClient actually work against the real qemu-system-*.exe, not just that
 // they compile.
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -2361,6 +2362,142 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
                 while (DateTime.UtcNow < deadline && svc.GetState(pvm) != VmState.Stopped) await Task.Delay(100);
             });
             Console.WriteLine($"NVRAM persistence, full round trip via a clean QMP quit (setvar -> stop -> restart -> survives -> Reset -> gone): {cleanQuitOk} (expected: True)");
+
+            // PR #20 follow-up, after a manual GUI test against the first
+            // version of this fix found two things the raw-socket
+            // diagnostics behind it had missed: Insert (ESC[2~) was never
+            // on the original Delete/Home/End blocklist and reproduced
+            // the exact same line-cancelling bug those three were added
+            // to fix, and 0x7F (Backspace, as xterm.js sends it) does
+            // NOT behave like 0x08 on this OVMF build's own VT-UTF8 - it
+            // is a forward Delete, erasing nothing at the end of a line.
+            // SendInput now allowlists only the arrows for a UEFI-
+            // profiled VM and rewrites 0x7F to 0x08 - see
+            // RunningVm.IsUefiProfile's and VmProcessManager.
+            // AllowedUefiEscapeSequences's own remarks.
+            var allowlistVarsCopy = Path.Combine(ovmfDir, "selftest-allowlist-vars.fd");
+            File.Copy(uefiVarsTemplatePath, allowlistVarsCopy, true);
+            IVmService allowlistService = new VmService();
+            var allowlistVm = new EnvironmentConfig
+            {
+                EngineId = "Qemu",
+                Name = "selftest-uefi-allowlist",
+                Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 512, CpuCores = 1, NetworkMode = "none" },
+                Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = uefiCodePath, UefiVarsTemplatePath = allowlistVarsCopy },
+                Workload = new Workload { Kind = WorkloadKind.UefiApplication, EfiAppPath = "" },
+                Debug = new DebugConfiguration { Display = "console" },
+            };
+            Console.WriteLine($"uefi-allowlist: {await allowlistService.StartAsync(allowlistVm, uefiSettings)}");
+            await WaitForNvramShellPrompt(allowlistService, allowlistVm.Id);
+
+            // Backspace (0x7F) at the end of a line deletes the last
+            // character - proves the 0x7F -> 0x08 rewrite, over the real
+            // SendInput path (not a raw socket): typing "abc" then one
+            // Backspace and submitting the line must report 'ab' as the
+            // unrecognized command, not 'abc' (rewrite never happened)
+            // and not an empty/cancelled line (0x7F mishandled the way
+            // Delete/Home/End used to be).
+            allowlistService.SendInput(allowlistVm.Id, Encoding.ASCII.GetBytes("abc"));
+            await Task.Delay(300);
+            allowlistService.SendInput(allowlistVm.Id, new byte[] { 0x7F });
+            await Task.Delay(300);
+            var backspaceResult = await RunShellCommand(allowlistService, allowlistVm.Id, "");
+            Check(backspaceResult.Contains("'ab' is not recognized"), true, "UEFI allowlist: Backspace (0x7F -> 0x08) at the end of a line deletes the last character", $" (actual tail: {backspaceResult.Trim()})");
+
+            // Insert (ESC[2~) must be dropped outright, not just "not on
+            // the Delete/Home/End blocklist" - typing "xyz" then sending
+            // it must leave the line exactly as it was: if Insert reached
+            // the guest unfiltered, the lone ESC byte that starts it
+            // would cancel the whole line the same way Delete/Home/End
+            // used to (see RunningVm.IsUefiProfile's own remarks), so
+            // submitting afterward would report an empty command or
+            // leftover "[2~" text, never 'xyz' intact.
+            allowlistService.SendInput(allowlistVm.Id, Encoding.ASCII.GetBytes("xyz"));
+            await Task.Delay(300);
+            allowlistService.SendInput(allowlistVm.Id, new byte[] { 0x1B, 0x5B, 0x32, 0x7E });
+            await Task.Delay(300);
+            var insertResult = await RunShellCommand(allowlistService, allowlistVm.Id, "");
+            Check(insertResult.Contains("'xyz' is not recognized"), true, "UEFI allowlist: Insert (ESC[2~) is dropped - the typed line is not cleared", $" (actual tail: {insertResult.Trim()})");
+
+            allowlistService.ForceStop(allowlistVm);
+            await Task.Delay(500);
+            VmProcessManager.DeleteUefiState(allowlistVm.Id);
+
+            // Negative control: none of the above must apply to a
+            // non-UEFI Environment. No real guest in this repo can tell
+            // "0x7F forwarded unchanged" apart from "rewritten to 0x08" -
+            // a real UEFI Shell is the only thing that visibly reacts to
+            // Delete/Home/End/Insert at all, and a generic Linux tty's
+            // own line discipline treats 0x7F and 0x08 as equivalent
+            // anyway (both just erase the previous character) - so this
+            // checks the literal bytes SendInput puts on the wire
+            // instead, via a loopback socket standing in for the guest's
+            // own virtio-serial port. SendInput itself is still the only
+            // thing writing to it - nothing here bypasses it - only the
+            // "guest" on the other end is a stand-in.
+            {
+                var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                var guestSideTask = listener.AcceptTcpClientAsync();
+                var appSideClient = new TcpClient();
+                await appSideClient.ConnectAsync(IPAddress.Loopback, port);
+                var guestSideClient = await guestSideTask;
+                listener.Stop();
+
+                var nonUefiVm = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-non-uefi-passthrough" };
+                var nonUefiRunning = new RunningVm
+                {
+                    Process = Process.GetCurrentProcess(),
+                    QmpPort = 0,
+                    ConsoleMode = true,
+                    ConsolePort = port,
+                    ConsoleClient = appSideClient,
+                    IsUefiProfile = false,
+                };
+                var passthroughMgr = new VmProcessManager();
+                var runningField = typeof(VmProcessManager).GetField("_running", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                var runningDict = (Dictionary<string, RunningVm>)runningField.GetValue(passthroughMgr)!;
+                runningDict[nonUefiVm.Id] = nonUefiRunning;
+
+                async Task<byte[]> ReadFromGuestSide(int expectedLength, int timeoutMs = 2000)
+                {
+                    var buf = new byte[expectedLength];
+                    var read = 0;
+                    var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+                    var stream = guestSideClient.GetStream();
+                    while (read < expectedLength && DateTime.UtcNow < deadline)
+                    {
+                        if (!stream.DataAvailable) { await Task.Delay(20); continue; }
+                        var n = stream.Read(buf, read, expectedLength - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    return buf.Take(read).ToArray();
+                }
+
+                var sequencesToCheck = new (string label, byte[] bytes)[]
+                {
+                    ("Backspace (0x7F)", new byte[] { 0x7F }),
+                    ("Delete (ESC[3~)", new byte[] { 0x1B, 0x5B, 0x33, 0x7E }),
+                    ("Home (ESC[H)", new byte[] { 0x1B, 0x5B, 0x48 }),
+                    ("End (ESC[F)", new byte[] { 0x1B, 0x5B, 0x46 }),
+                    ("Insert (ESC[2~)", new byte[] { 0x1B, 0x5B, 0x32, 0x7E }),
+                };
+                var allUnchanged = true;
+                foreach (var (label, seqBytes) in sequencesToCheck)
+                {
+                    passthroughMgr.SendInput(nonUefiVm.Id, seqBytes);
+                    var received = await ReadFromGuestSide(seqBytes.Length);
+                    var unchanged = received.SequenceEqual(seqBytes);
+                    allUnchanged &= unchanged;
+                    Console.WriteLine($"  non-UEFI passthrough - {label}: sent {Convert.ToHexString(seqBytes)}, guest received {Convert.ToHexString(received)} -> {(unchanged ? "unchanged (OK)" : "MODIFIED (FAIL)")}");
+                }
+                Check(allUnchanged, true, "Non-UEFI Environment: 0x7F and Delete/Home/End/Insert reach the guest's virtual serial port unchanged (the UEFI-only allowlist/Backspace rewrite does not apply)");
+
+                appSideClient.Close();
+                guestSideClient.Close();
+            }
         }
         else
         {

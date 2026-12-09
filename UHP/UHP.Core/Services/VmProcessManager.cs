@@ -62,12 +62,25 @@ public class RunningVm
     public int? GdbPort { get; init; }
 
     /// <summary>True when this VM's Firmware.UefiProfile is set (see
-    /// VmProcessManager.HasUefiProfile) - SendInput uses this to drop a
-    /// short list of key sequences that this project's own OVMF build's
-    /// console terminal type (VT-UTF8) does not support at all: Delete
-    /// (ESC[3~), Home (ESC[H / ESC[1~) and End (ESC[F / ESC[4~). Sending
-    /// any of them does not just fail silently - the lone ESC byte that
-    /// starts each one is itself treated as "cancel the current input
+    /// VmProcessManager.HasUefiProfile) - SendInput uses this to switch
+    /// from "forward everything" to an allowlist: only Up/Down/Left/Right
+    /// (confirmed working) and a lone, unmodified Esc pass through
+    /// unchanged; every other escape sequence (Delete, Home, End, Insert,
+    /// PgUp/PgDn, F-keys, Alt+key - anything xterm.js encodes starting
+    /// with ESC) is dropped outright, and Backspace (0x7F, as xterm.js
+    /// sends it) is rewritten to 0x08 before forwarding. See
+    /// VmProcessManager.AllowedUefiEscapeSequences and SendInput's own
+    /// remarks for why an allowlist, not a blocklist of the ones we
+    /// happen to know about: Insert (ESC[2~) was not on the original
+    /// Delete/Home/End blocklist and reached the guest unfiltered,
+    /// reproducing the exact same line-cancelling bug those three were
+    /// added to fix in the first place. True list of sequences this
+    /// project's own OVMF build's console terminal type (VT-UTF8) does
+    /// not support at all: Delete (ESC[3~), Home (ESC[H / ESC[1~), End
+    /// (ESC[F / ESC[4~), Insert (ESC[2~), and - by construction - every
+    /// other escape sequence nobody has specifically verified works.
+    /// Sending any of them does not just fail silently - the lone ESC byte
+    /// that starts each one is itself treated as "cancel the current input
     /// line" by the UEFI Shell's own line editor, so the bytes after it
     /// land as literal typed text on a now-blank line, destroying
     /// whatever the user had already typed. Confirmed directly against
@@ -75,8 +88,15 @@ public class RunningVm
     /// entirely) in every scenario tried, both sent in one write and
     /// paced exactly like SendPacedAsync below (1 byte/4ms) - this is a
     /// firmware terminal-type limitation, not a timing artifact. Arrow
-    /// keys and Backspace were confirmed working correctly in the same
-    /// tests and are deliberately left untouched here.</summary>
+    /// keys were confirmed working correctly in the same tests and are
+    /// deliberately left untouched here. Backspace is NOT - an earlier
+    /// pass through this same test rig concluded "both 0x7F and 0x08
+    /// work", which a later manual GUI test against the real app showed
+    /// was wrong: OVMF's VT-UTF8 takes xterm.js's own 0x7F as a forward
+    /// Delete, not Backspace - it erases nothing at the end of a line,
+    /// and after moving left with an arrow key it erases the character
+    /// AHEAD of the cursor instead of behind it. SendInput rewrites it to
+    /// 0x08 for a UEFI-profiled VM specifically because of this.</summary>
     public bool IsUefiProfile { get; init; }
 
     /// <summary>Previous CPU-time sample, for turning Process.TotalProcessorTime
@@ -525,18 +545,25 @@ public class VmProcessManager : IEngine
         }
     }
 
-    /// <summary>Delete, Home and End as xterm.js itself encodes them (see
-    /// RunningVm.IsUefiProfile's own remarks for why these specifically -
-    /// not arrows, not Backspace, both confirmed working). Checked as a
-    /// whole-array match: SendInput is called once per keystroke with
-    /// that keystroke's complete byte sequence, never a fragment of one.</summary>
-    private static readonly byte[][] BlockedUefiSequences =
+    /// <summary>The only multi-byte escape sequences a UEFI-profiled VM's
+    /// SendInput forwards as-is - arrows, confirmed working against the
+    /// real UEFI Shell line editor (see RunningVm.IsUefiProfile's own
+    /// remarks). Everything else starting with ESC (Delete, Home, End,
+    /// Insert, PgUp/PgDn, F-keys, Alt+key, ...) is dropped, not just the
+    /// three that were on the original blocklist here (Delete/Home/End) -
+    /// Insert (ESC[2~) reached the guest unfiltered under that approach
+    /// and reproduced the same line-cancelling bug, because nobody had
+    /// thought to add it specifically. An allowlist means a sequence has
+    /// to be proven safe before it is let through, not proven dangerous
+    /// before it is blocked. Checked as a whole-array match: SendInput is
+    /// called once per keystroke with that keystroke's complete byte
+    /// sequence, never a fragment of one.</summary>
+    private static readonly byte[][] AllowedUefiEscapeSequences =
     [
-        [0x1B, 0x5B, 0x33, 0x7E], // Delete: ESC [ 3 ~
-        [0x1B, 0x5B, 0x48],       // Home:   ESC [ H
-        [0x1B, 0x5B, 0x31, 0x7E], // Home:   ESC [ 1 ~
-        [0x1B, 0x5B, 0x46],       // End:    ESC [ F
-        [0x1B, 0x5B, 0x34, 0x7E], // End:    ESC [ 4 ~
+        [0x1B, 0x5B, 0x41], // Up:    ESC [ A
+        [0x1B, 0x5B, 0x42], // Down:  ESC [ B
+        [0x1B, 0x5B, 0x43], // Right: ESC [ C
+        [0x1B, 0x5B, 0x44], // Left:  ESC [ D
     ];
 
     /// <summary>Sends raw bytes to a console-mode VM's virtual serial port
@@ -567,7 +594,16 @@ public class VmProcessManager : IEngine
         // a no-op in either case, the same as this always was for a VM
         // not actually in console mode at all.
         if (running.ConsoleClient is not { Connected: true } client) return;
-        if (running.IsUefiProfile && BlockedUefiSequences.Any(seq => seq.AsSpan().SequenceEqual(data))) return;
+        if (running.IsUefiProfile)
+        {
+            // A lone, unmodified Esc (length 1) is not one of the
+            // multi-byte sequences this allowlist is about and always
+            // passes through - only an ESC that STARTS a longer sequence
+            // (arrows aside) is the actual problem; see
+            // RunningVm.IsUefiProfile's own remarks.
+            if (data.Length > 1 && data[0] == 0x1B && !AllowedUefiEscapeSequences.Any(seq => seq.AsSpan().SequenceEqual(data))) return;
+            if (data.Length == 1 && data[0] == 0x7F) data = [0x08];
+        }
         var stream = client.GetStream();
         lock (running.WriteChainLock)
         {

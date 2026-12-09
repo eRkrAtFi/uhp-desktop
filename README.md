@@ -81,14 +81,20 @@ placeholder:
   other optional path in this app; `UHP/fetch-ovmf.ps1` is
   CI/SelfTest's own way of getting one to test against, not something
   the app downloads on the user's behalf.
-- In a UEFI Environment's console, Delete/Home/End have no effect
-  (arrows and Backspace work normally) - this project's own OVMF
-  build's console terminal type (VT-UTF8) does not implement those
-  key sequences at all. The console no longer sends them at all for a
-  UEFI profile, so they are harmlessly ignored instead of wiping out
-  whatever line was already typed (the previous, actually destructive
-  behavior). See [`vision/NEXT.md`](vision/NEXT.md) for the diagnosis
-  and the terminal-type change this does not yet attempt.
+- In a UEFI Environment's console, only the arrow keys pass through
+  unchanged and Backspace works correctly (translated from the 0x7F
+  xterm.js itself sends to the 0x08 this project's own OVMF build's
+  console terminal type - VT-UTF8 - actually treats as Backspace, not
+  as a forward Delete). Every other special key (Delete, Home, End,
+  Insert, PgUp/PgDn, F-keys, Alt+key) is harmlessly dropped instead of
+  reaching the guest: VT-UTF8 does not implement most of them at all,
+  and a lone, unrecognized ESC byte is treated by the UEFI Shell's own
+  line editor as "cancel the current input line", actively wiping out
+  whatever was already typed - confirmed directly for Delete/Home/End
+  first, then again for Insert, which was not on the first version of
+  this fix's list and reproduced the exact same bug. See
+  [`vision/NEXT.md`](vision/NEXT.md) for the diagnosis and the
+  terminal-type change this does not yet attempt.
 - Windows only; a web UI and a CLI are later ideas in the roadmap, not
   yet started.
 
