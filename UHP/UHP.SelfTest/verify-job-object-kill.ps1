@@ -167,6 +167,9 @@ finally {
     if ($qemuPid) { try { Stop-Process -Id $qemuPid -Force -ErrorAction SilentlyContinue } catch {} }
     if ($riscvPid) { try { Stop-Process -Id $riscvPid -Force -ErrorAction SilentlyContinue } catch {} }
     try { Stop-Process -Id $foreign.Pid -Force -ErrorAction SilentlyContinue } catch {}
+    Start-Sleep -Milliseconds 500
+    $foreignGoneAfterCleanup = $null -eq (Get-Process -Id $foreign.Pid -ErrorAction SilentlyContinue)
+    Write-Host "Cleanup: foreign process (pid=$($foreign.Pid)) killed by this script - confirmed gone: $foreignGoneAfterCleanup"
     try { Remove-Item -Path $foreign.TempDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}
     if ($pauseFile) { try { Remove-Item -Path $pauseFile -Force -ErrorAction SilentlyContinue } catch {} }
     if ($stdoutFile) {
