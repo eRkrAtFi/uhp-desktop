@@ -125,6 +125,10 @@ public partial class App : Application
         try
         {
             var process = Process.GetProcessById(pid.Value);
+            // Same reasoning as SingleInstanceGuard.HasVisibleWindow: a
+            // recycled pid could belong to an unrelated process by now -
+            // cheap to rule out before touching its window at all.
+            if (!string.Equals(process.ProcessName, "UHP.Desktop", StringComparison.OrdinalIgnoreCase)) return;
             var hwnd = process.MainWindowHandle;
             if (hwnd == IntPtr.Zero) return;
             if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);

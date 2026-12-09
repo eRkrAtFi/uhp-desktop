@@ -421,6 +421,7 @@ public class VmProcessManager : IEngine
         {
             Pid = process.Id,
             ProcessName = process.ProcessName,
+            StartedUtc = process.StartTime.ToUniversalTime(),
             QmpPort = qmpPort,
             VncPort = vncPort,
             GdbPort = gdbPort,
@@ -638,6 +639,20 @@ public class VmProcessManager : IEngine
         catch { return null; }
     }
 
+    /// <summary>This VM's actual OS process id, for a caller that needs to
+    /// act on that exact process directly (e.g. UHP.SelfTest's
+    /// selftest-unexpected-stop, which kills it from outside this class's
+    /// own API entirely, to prove VmService notices an externally-killed
+    /// process) - never GetProcessesByName or similar, which cannot tell
+    /// this VM's process apart from any other instance of the same binary
+    /// that happens to also be running. Null while not running.</summary>
+    public int? GetProcessId(string vmId)
+    {
+        if (!_running.TryGetValue(vmId, out var running)) return null;
+        try { return running.Process.HasExited ? null : running.Process.Id; }
+        catch { return null; }
+    }
+
     private static async Task SendPacedAsync(Stream stream, byte[] data)
     {
         const int chunkSize = 1;
@@ -770,10 +785,18 @@ public class VmProcessManager : IEngine
         try
         {
             process = Process.GetProcessById(state.Pid);
-            if (!string.Equals(process.ProcessName, state.ProcessName, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(process.ProcessName, state.ProcessName, StringComparison.OrdinalIgnoreCase)
+                || process.StartTime.ToUniversalTime() != state.StartedUtc)
             {
                 // Windows recycled this PID for an unrelated process since
-                // this VM's own process exited - it really is gone.
+                // this VM's own process exited - it really is gone. A
+                // ProcessName match alone is not enough: two VMs of the
+                // same engine (or a developer's own unrelated manual run)
+                // share that name, so the recycled PID could coincidentally
+                // land on one of those instead - StartTime (read fresh from
+                // the OS for this exact PID, not from the saved state)
+                // either matches exactly or proves it is a different
+                // process. See RuntimeState.StartedUtc's own remarks.
                 RuntimeStateStore.Delete(vm.Id);
                 return false;
             }

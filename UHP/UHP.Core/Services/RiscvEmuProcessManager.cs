@@ -275,6 +275,7 @@ public class RiscvEmuProcessManager : IEngine
         {
             Pid = process.Id,
             ProcessName = process.ProcessName,
+            StartedUtc = process.StartTime.ToUniversalTime(),
             GdbPort = gdbPort,
         });
 
@@ -384,6 +385,14 @@ public class RiscvEmuProcessManager : IEngine
         catch { return null; }
     }
 
+    /// <summary>See VmProcessManager.GetProcessId - same reasoning.</summary>
+    public int? GetProcessId(string vmId)
+    {
+        if (!_running.TryGetValue(vmId, out var running)) return null;
+        try { return running.Process.HasExited ? null : running.Process.Id; }
+        catch { return null; }
+    }
+
     /// <summary>Types Workload.ShutdownCommand at the guest's own console
     /// and waits (up to <paramref name="timeout"/>) for the real
     /// riscv-emu.exe process to exit on its own in response - a real
@@ -486,8 +495,13 @@ public class RiscvEmuProcessManager : IEngine
         try
         {
             process = Process.GetProcessById(state.Pid);
-            if (!string.Equals(process.ProcessName, state.ProcessName, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(process.ProcessName, state.ProcessName, StringComparison.OrdinalIgnoreCase)
+                || process.StartTime.ToUniversalTime() != state.StartedUtc)
             {
+                // See VmProcessManager.TryReattach's own remarks - a
+                // ProcessName match alone cannot rule out a recycled PID
+                // landing on an unrelated riscv-emu.exe (another VM,
+                // another UHP instance, a developer's own manual run).
                 RuntimeStateStore.Delete(vm.Id);
                 return false;
             }
