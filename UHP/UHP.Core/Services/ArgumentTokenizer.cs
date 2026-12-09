@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>
 /// Splits/joins a free-form command-line-style string the same way

@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
-using QemuManager.Models;
+using UHP.Core.Models;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Loads and saves <see cref="EnvironmentConfig"/> as one JSON
 /// file per Environment - the same role VmStore played, same folder

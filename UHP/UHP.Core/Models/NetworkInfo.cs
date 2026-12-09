@@ -1,4 +1,4 @@
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>One Environment's own network configuration, read-only - the
 /// Networking page's own list (Phase 6; no port forwarding yet - see

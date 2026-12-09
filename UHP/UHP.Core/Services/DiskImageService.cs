@@ -4,7 +4,7 @@ using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Wraps qemu-img.exe, QEMU's own disk image tool, to create new
 /// virtual disks. This app never writes a disk image format itself.</summary>

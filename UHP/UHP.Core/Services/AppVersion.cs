@@ -1,6 +1,6 @@
 using System.Reflection;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Reads the version string UHP.Desktop.csproj's own
 /// SetSourceRevisionId target bakes in at build time ("0.1.0+&lt;short

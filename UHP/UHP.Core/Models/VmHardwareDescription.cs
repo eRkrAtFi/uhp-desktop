@@ -1,4 +1,4 @@
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>The "Hardware" facts about one VM, in display-ready text, with
 /// whatever each engine's real capabilities are already baked in - e.g.

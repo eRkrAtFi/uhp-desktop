@@ -1,4 +1,4 @@
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>Consoles, GDB, and (later) tracing/logs - see
 /// vision/VISION.md's own data-model table ("Debug configuration |

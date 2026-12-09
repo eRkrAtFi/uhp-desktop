@@ -1,6 +1,6 @@
 using System;
 
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>
 /// The minimum needed to re-discover a VM's actual OS process after this

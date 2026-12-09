@@ -1,4 +1,4 @@
-<Window x:Class="QemuManager.EnvironmentEditWindow"
+<Window x:Class="UHP.Desktop.EnvironmentEditWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Environment Configuration" SizeToContent="Height" MaxHeight="900" Width="560" WindowStartupLocation="CenterOwner"

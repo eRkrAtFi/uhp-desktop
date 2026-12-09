@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using QemuManager.Models;
+using UHP.Core.Models;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>
 /// Every <see cref="IEngine"/> this app knows about - the one place

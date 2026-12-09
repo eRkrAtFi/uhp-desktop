@@ -12,8 +12,8 @@ using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
-using QemuManager.Models;
-using QemuManager.Services;
+using UHP.Core.Models;
+using UHP.Core.Services;
 
 // Must be set before anything touches AppPaths (whose AppDataDir is a
 // static field computed once, on first access) - without this, the very
@@ -2672,7 +2672,7 @@ Console.WriteLine("\n--- No DataGrid in the app is editable unless explicitly in
 Console.WriteLine("\n--- VM tree nodes have a real accessible name, not ToString() (Phase 3 detail-page work) ---");
 // Found while verifying the new VM detail page via UI Automation: without
 // an explicit AutomationProperties.Name on the generated TreeViewItem
-// containers, each VM's node read as "QemuManager.Models.VmListItem" to a
+// containers, each VM's node read as "UHP.Desktop.Models.VmListItem" to a
 // screen reader or any other UI Automation client - the same class of bug
 // as the DataGrid's stray DataGridDetailsPresenter (see the check above),
 // just audible/inspectable rather than visible on screen, so a plain

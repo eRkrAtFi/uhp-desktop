@@ -1,12 +1,13 @@
 using System;
 using System.ComponentModel;
 using System.IO;
-using QemuManager.Services;
+using UHP.Core.Models;
+using UHP.Core.Services;
 using Brush = System.Windows.Media.Brush;
 using SolidColorBrush = System.Windows.Media.SolidColorBrush;
 using Color = System.Windows.Media.Color;
 
-namespace QemuManager.Models;
+namespace UHP.Desktop.Models;
 
 /// <summary>Wraps an <see cref="EnvironmentConfig"/> for the main window's
 /// grid, adding the live status/resource-usage state that the config

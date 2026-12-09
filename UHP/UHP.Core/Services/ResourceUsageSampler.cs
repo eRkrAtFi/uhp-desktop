@@ -1,7 +1,7 @@
 using System;
 using System.Diagnostics;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Shared CPU%/memory sampling logic that VmProcessManager and
 /// RiscvEmuProcessManager's GetResourceUsage both need: turning

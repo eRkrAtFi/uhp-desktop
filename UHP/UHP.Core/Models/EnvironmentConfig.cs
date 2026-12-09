@@ -1,6 +1,6 @@
 using System;
 
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>
 /// The whole runnable setup the user creates, opens, and runs - see

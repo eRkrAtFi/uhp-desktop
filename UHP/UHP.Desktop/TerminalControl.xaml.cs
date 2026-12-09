@@ -6,10 +6,10 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
-using QemuManager.Services;
+using UHP.Core.Services;
 using UserControl = System.Windows.Controls.UserControl;
 
-namespace QemuManager;
+namespace UHP.Desktop;
 
 /// <summary>
 /// Phase 5's real terminal (xterm.js in WebView2 - see Assets\terminal.html

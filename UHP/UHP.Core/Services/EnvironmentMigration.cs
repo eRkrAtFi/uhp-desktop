@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
-using QemuManager.Models;
+using UHP.Core.Models;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>The pre-Environment/Platform/Workload shape every VM config
 /// on disk used to be (was simply called "VmConfig") - kept only so

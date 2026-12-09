@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Whether Windows Hypervisor Platform (QEMU's own -accel whpx)
 /// is actually usable on this machine right now - the Host/Engines

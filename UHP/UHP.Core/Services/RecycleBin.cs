@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Sends a file or folder to the Windows Recycle Bin instead of
 /// deleting it outright - plain P/Invoke against shell32.dll's own

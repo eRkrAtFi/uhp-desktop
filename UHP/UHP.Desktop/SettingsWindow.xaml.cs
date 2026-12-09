@@ -1,6 +1,7 @@
 using System.Windows;
+using UHP.Core.Services;
 
-namespace QemuManager;
+namespace UHP.Desktop;
 
 public partial class SettingsWindow : Window
 {
@@ -11,7 +12,7 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         RiscvShutdownTimeoutSeconds = currentRiscvShutdownTimeoutSeconds;
         RiscvShutdownTimeoutBox.Text = currentRiscvShutdownTimeoutSeconds.ToString();
-        VersionText.Text = Services.AppVersion.DisplayString;
+        VersionText.Text = AppVersion.DisplayString;
     }
 
     private void OkButton_Click(object sender, RoutedEventArgs e)

@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Data;
 
-namespace QemuManager;
+namespace UHP.Desktop;
 
 /// <summary>The inverse of WPF's own BooleanToVisibilityConverter (true ->
 /// Collapsed, false -> Visible) - used for "show this only while the VM

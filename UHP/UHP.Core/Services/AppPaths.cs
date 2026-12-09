@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Centralizes where this app keeps its own state, separate from
 /// QEMU's. Two modes, chosen explicitly rather than inferred from where the

@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using QemuManager.Models;
+using UHP.Core.Models;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>ShutdownAsync's own result. TimedOut is what the caller uses
 /// to decide whether to offer Force Stop - see ShutdownAsync's own

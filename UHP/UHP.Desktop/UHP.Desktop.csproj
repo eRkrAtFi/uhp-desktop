@@ -8,16 +8,12 @@
     <UseWPF>true</UseWPF>
     <!-- Only for System.Windows.Forms.FolderBrowserDialog; the UI itself stays WPF. -->
     <UseWindowsForms>true</UseWindowsForms>
-    <!-- AssemblyName is now UHP.Desktop (refactor/rename-uhp) - the exe,
-         project file, and folder are all UHP.Desktop now. RootNamespace is
-         deliberately LEFT as QemuManager for now: renaming every C#
-         namespace (~30 files, across UHP.Core/UHP.Desktop/UHP.SelfTest) is
-         its own, separate, purely cosmetic follow-up
-         (refactor/rename-namespaces, see vision/NEXT.md) - this PR is the
-         structural/runtime-identifier rename only, kept small and
-         low-risk on purpose. -->
+    <!-- AssemblyName is UHP.Desktop (refactor/rename-uhp) - the exe,
+         project file, and folder are all UHP.Desktop now. RootNamespace
+         now matches too (refactor/rename-namespaces): every C# namespace
+         declaration here is UHP.Desktop.*, not QemuManager.* any more. -->
     <AssemblyName>UHP.Desktop</AssemblyName>
-    <RootNamespace>QemuManager</RootNamespace>
+    <RootNamespace>UHP.Desktop</RootNamespace>
     <Product>Universal Hypervisor Platform (UHP)</Product>
     <AssemblyTitle>UHP Desktop</AssemblyTitle>
     <ApplicationIcon>Assets\uhp.ico</ApplicationIcon>

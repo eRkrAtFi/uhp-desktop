@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Runs an external engine binary with --version and returns its
 /// first non-blank stdout line - shared between QemuLocator and

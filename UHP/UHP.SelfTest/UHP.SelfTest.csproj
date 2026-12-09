@@ -5,7 +5,7 @@
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <RootNamespace>QemuManager</RootNamespace>
+    <RootNamespace>UHP.SelfTest</RootNamespace>
   </PropertyGroup>
 
   <!-- The whole engine/business-logic layer now lives in its own project

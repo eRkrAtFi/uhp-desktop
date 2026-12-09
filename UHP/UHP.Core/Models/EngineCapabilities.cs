@@ -1,4 +1,4 @@
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>What an engine can actually do - vision/VISION.md's roadmap
 /// item 1 ("capabilities"). Distinct from VmHardwareDescription's own

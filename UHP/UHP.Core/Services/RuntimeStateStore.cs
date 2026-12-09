@@ -1,9 +1,9 @@
 using System;
 using System.IO;
 using System.Text.Json;
-using QemuManager.Models;
+using UHP.Core.Models;
 
-namespace QemuManager.Services;
+namespace UHP.Core.Services;
 
 /// <summary>Persists one <see cref="RuntimeState"/> per currently-running VM
 /// under %APPDATA%\UHP\run\&lt;Id&gt;.json - a sidecar to VmStore's own

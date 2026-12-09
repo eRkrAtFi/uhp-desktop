@@ -1,4 +1,4 @@
-<Window x:Class="QemuManager.NewEnvironmentWindow"
+<Window x:Class="UHP.Desktop.NewEnvironmentWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="New Environment" SizeToContent="Height" Width="420" WindowStartupLocation="CenterOwner"

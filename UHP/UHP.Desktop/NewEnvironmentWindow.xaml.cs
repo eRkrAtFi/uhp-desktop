@@ -1,6 +1,6 @@
 using System.Windows;
 
-namespace QemuManager;
+namespace UHP.Desktop;
 
 /// <summary>
 /// Template picker for a new Environment - was NewVmKindWindow (just

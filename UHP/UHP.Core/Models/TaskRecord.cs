@@ -1,6 +1,6 @@
 using System;
 
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>One row of Recent Tasks' own history (see ITaskHistory) - a
 /// real action the app took (Power On, Shut Down, Force Stop, Create/Edit/

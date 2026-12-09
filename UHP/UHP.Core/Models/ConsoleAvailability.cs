@@ -1,4 +1,4 @@
-namespace QemuManager.Models;
+namespace UHP.Core.Models;
 
 /// <summary>What clicking "Console" on a VM should actually do, decided by
 /// the owning engine (riscv-emu is always Stream; QEMU depends on its own
