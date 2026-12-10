@@ -146,7 +146,16 @@ public static class SingleInstanceGuard
         if (pid == null) return false;
         try
         {
-            return Process.GetProcessById(pid.Value).MainWindowHandle != IntPtr.Zero;
+            // instance.pid is a best-effort sidecar, not the actual
+            // exclusion mechanism (the named Mutex above is) - a recycled
+            // PID landing on some unrelated process here only ever costs a
+            // wrong window-activation decision, never a second real
+            // instance running. Still worth ruling out cheaply: a process
+            // name check, the same one TryReattach's own recycled-PID
+            // defense uses for an actual VM process.
+            var process = Process.GetProcessById(pid.Value);
+            return string.Equals(process.ProcessName, "UHP.Desktop", StringComparison.OrdinalIgnoreCase)
+                && process.MainWindowHandle != IntPtr.Zero;
         }
         catch (Exception)
         {

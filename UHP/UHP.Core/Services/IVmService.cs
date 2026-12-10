@@ -72,6 +72,12 @@ public interface IVmService : IConsoleSource, IDisposable
     VmState GetState(EnvironmentConfig vm);
     bool IsRunning(EnvironmentConfig vm);
 
+    /// <summary>See IEngine.GetProcessId's own remarks - this VM's actual
+    /// OS process id, for a caller that needs to act on that exact process
+    /// directly rather than through this interface. Null while not
+    /// running.</summary>
+    int? GetProcessId(EnvironmentConfig vm);
+
     /// <summary>Real host-side CPU%/memory/uptime for the VM's actual OS
     /// process. All zero/null fields when not running. Prefer subscribing
     /// to StatsReceived for live updates over polling this in a loop - see

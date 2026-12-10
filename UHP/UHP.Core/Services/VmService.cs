@@ -373,6 +373,8 @@ public class VmService : IVmService, IDisposable
 
     public bool IsRunning(EnvironmentConfig vm) => _engines.GetFor(vm).IsRunning(vm.Id);
 
+    public int? GetProcessId(EnvironmentConfig vm) => _engines.GetFor(vm).GetProcessId(vm.Id);
+
     public VmSnapshot GetSnapshot(EnvironmentConfig vm)
     {
         var engine = _engines.GetFor(vm);
