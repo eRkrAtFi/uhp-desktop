@@ -76,8 +76,8 @@ function Fetch-GuestImagesRelease([string]$ReleaseTag, [string]$AssetName, [stri
     Verify-Sha256 $Destination $ExpectedSha256
 }
 
-$GuestImagesRelease = "guest-images-v1"
-$GuestImagesSha256 = "0c18c2c01acaf48f621dcd7a06644efcdf49f1aa2eb326cd6aca99360af912d7"
+$GuestImagesRelease = "guest-images-v2"
+$GuestImagesSha256 = "7da002dea9e4a54e62d606e99fda0c5db5f9c8a451e7e4abded12279a26900e5"
 
 # Dev-only override, never the default: point this at an already-downloaded
 # guest-images.tar.gz (e.g. a CI workflow-run artifact for a branch that has

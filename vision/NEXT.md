@@ -294,3 +294,46 @@ rather than leaving it permanently skipped - options, not yet tried:
   debugger binary at all - the most CI-robust option (nothing external
   to crash), at the cost of not being a real end-to-end test of lldb/gdb
   interoperability specifically.
+
+## Open item: UEFI terminal type TtyTerm (Option A)
+
+`VmProcessManager.SendInput`'s own UEFI escape-sequence allowlist (PR
+#20, see `AllowedUefiEscapeSequences`/`IsUefiProfile`'s own remarks) is
+a workaround for this project's OVMF build defaulting its console to
+the `VT-UTF8` terminal type, which does not support Delete/Home/End/
+Insert at all (ESC itself cancels the UEFI Shell's current input line
+the moment one of those sequences starts). Switching OVMF's own console
+terminal type to `TTY Terminal` instead - which does not have this
+limitation - would fix the underlying cause rather than filtering
+around it; not yet attempted end-to-end.
+
+What is already known:
+- Not settable through `fw_cfg` - OVMF's console terminal type is
+  decided by firmware PCDs at OVMF's own build time, not something QEMU
+  can override from outside at VM start.
+- Reachable at runtime through OVMF's own UI: the UEFI Shell's `exit`
+  command returns to the Boot Manager, and from there Boot Maintenance
+  Manager -> Console -> Console Output Device / Console Input Device
+  lets a human pick "TTY Terminal" instead of the default "VT-UTF8" -
+  confirmed reachable this way, not yet confirmed to stick.
+- A pristine `vars.fd` (before any boot) has no `ConIn`/`ConOut`
+  variables at all - they are created fresh on the VM's first real boot,
+  defaulting to `VT-UTF8`, not read from some pre-set default baked
+  into the pflash image itself.
+- Until this is actually verified end-to-end, the allowlist from PR #20
+  stays the real, in-place fix - this is tracked as something to try
+  instead, not a replacement already in progress.
+
+What still needs verifying before this could replace the allowlist:
+- Whether a "TTY Terminal" choice, once made through Boot Maintenance
+  Manager, actually persists in `ConIn`/`ConOut` across more than one
+  restart (NVRAM variables can be scoped non-volatile or volatile per
+  variable - nothing here has confirmed which one OVMF uses for these
+  two specifically) - test by setting it, rebooting twice, and checking
+  it is still `TTY Terminal` on the third boot, not just the one
+  immediately after the change.
+- Whether OVMF's own BDS silently re-adds `VT-UTF8` back on some later
+  boot path (e.g. a fresh boot option, a firmware update, a path that
+  re-runs the same first-boot default-creation logic the pristine-
+  `vars.fd` case above goes through) rather than only ever appending to
+  whatever is already there.
