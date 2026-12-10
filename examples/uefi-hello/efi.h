@@ -61,6 +61,46 @@ typedef struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
     EFI_STATUS (*OutputString)(struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, CHAR16 *String);
 } EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL;
 
+/* EFI_RESET_TYPE/EFI_RESET_SYSTEM - the one EFI_RUNTIME_SERVICES member
+ * this program actually calls, to power the guest off cleanly after the
+ * keypress instead of just returning to whatever booted it (see hello.c).
+ * No explicit calling-convention attribute (no __attribute__((ms_abi)) or
+ * similar) - exactly like ReadKeyStroke/OutputString above, and for the
+ * same reason stated at the top of this file: this whole translation
+ * unit is already compiled --target=x86_64-unknown-windows, so the
+ * Microsoft x64 ABI (what EFIAPI means) is already its default calling
+ * convention. Nothing about ResetSystem specifically changes that - same
+ * target, same translation unit, no reason the ABI would differ for this
+ * one function pointer and not the others already declared this way. */
+typedef enum {
+    EfiResetCold,
+    EfiResetWarm,
+    EfiResetShutdown,
+    EfiResetPlatformSpecific,
+} EFI_RESET_TYPE;
+
+typedef void (*EFI_RESET_SYSTEM)(EFI_RESET_TYPE ResetType, EFI_STATUS ResetStatus, UINTN DataSize, void *ResetData);
+
+/* Every member before ResetSystem must still be declared, at its real
+ * size, for ResetSystem's own offset to come out right - see this file's
+ * own top-of-file remarks. The ten function pointers below are never
+ * called here, so each is just an opaque void* rather than its own full
+ * typedef'd signature. */
+typedef struct {
+    EFI_TABLE_HEADER Hdr;
+    void *GetTime;
+    void *SetTime;
+    void *GetWakeupTime;
+    void *SetWakeupTime;
+    void *SetVirtualAddressMap;
+    void *ConvertPointer;
+    void *GetVariable;
+    void *GetNextVariableName;
+    void *SetVariable;
+    void *GetNextHighMonotonicCount;
+    EFI_RESET_SYSTEM ResetSystem;
+} EFI_RUNTIME_SERVICES;
+
 typedef struct {
     EFI_TABLE_HEADER Hdr;
     CHAR16                          *FirmwareVendor;
@@ -69,6 +109,9 @@ typedef struct {
     EFI_SIMPLE_TEXT_INPUT_PROTOCOL  *ConIn;
     EFI_HANDLE                       ConsoleOutHandle;
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
+    EFI_HANDLE                       StandardErrorHandle;
+    void                            *StdErr;
+    EFI_RUNTIME_SERVICES            *RuntimeServices;
 } EFI_SYSTEM_TABLE;
 
 #endif

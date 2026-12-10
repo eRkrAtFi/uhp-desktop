@@ -2094,12 +2094,15 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         };
         var nvramPath = Path.Combine(AppPaths.NvramDir, uefiVm.Id + ".fd");
 
-        // hello.efi waits for a keypress forever by design (see its own
-        // remarks) - it never exits on its own. Polls for its own output
-        // to actually appear (OVMF+a short boot takes well under this in
-        // practice) rather than sleeping a fixed amount, then force-stops
-        // - there is no "ran to completion" for this one, unlike
-        // examples/baremetal-hello's own test-finisher-based exit.
+        // RunUefiBriefly always force-stops rather than sending a key and
+        // waiting for hello.efi's own ResetSystem(EfiResetShutdown) call
+        // to actually finish the boot - it is used here purely to get a
+        // VM up and its NVRAM touched as fast as possible, not to
+        // exercise the shutdown path itself. Polls for its own output to
+        // actually appear (OVMF+a short boot takes well under this in
+        // practice) rather than sleeping a fixed amount. See the
+        // dedicated "keypress -> ResetSystem" check further below for
+        // the actual "ran to completion" case.
         async Task WaitForStoppedAsync(TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow.Add(timeout);
@@ -2160,6 +2163,38 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         await RunUefiBriefly("uefi-app (after reset)");
         var markerGoneAfterReset = File.Exists(nvramPath) && !File.ReadAllBytes(nvramPath).Take(marker.Length).SequenceEqual(marker);
         Console.WriteLine($"Reset copied a fresh NVRAM file from the vars template again (synthetic marker gone): {markerGoneAfterReset} (expected: True)");
+
+        // hello.efi's own ResetSystem(EfiResetShutdown) call after the
+        // keypress (see examples/uefi-hello/hello.c) - the actual
+        // "RanToCompletion" case this phase adds, not covered by
+        // RunUefiBriefly's own ForceStop-based helper above. No echo to
+        // strip here (nothing in hello.efi itself echoes ConIn) - any key
+        // byte satisfies ReadKeyStroke's busy-poll.
+        Console.WriteLine($"uefi-app (keypress -> ResetSystem): {await uefiService.StartAsync(uefiVm, uefiSettings)}");
+        var keyDeadline = DateTime.UtcNow.AddSeconds(8);
+        while (DateTime.UtcNow < keyDeadline && !uefiService.GetConsoleBuffer(uefiVm.Id).Contains("Press any key"))
+            await Task.Delay(100);
+        uefiService.SendInput(uefiVm.Id, Encoding.ASCII.GetBytes("x"));
+        // OVMF's own ACPI poweroff path (what ResetSystem(EfiResetShutdown)
+        // triggers) is not instant - give it a real deadline rather than
+        // asserting right after SendInput returns.
+        await WaitForStoppedAsync(TimeSpan.FromSeconds(10));
+        Check(uefiService.GetState(uefiVm) == VmState.Stopped, true, "hello.efi's own ResetSystem(EfiResetShutdown) call after the keypress actually stops the VM, not just returns to the Boot Manager Front Page");
+        Check(uefiService.GetLastExitCode(uefiVm) == 0, true, "Exit code after a clean ResetSystem(EfiResetShutdown) shutdown", $" (actual: {uefiService.GetLastExitCode(uefiVm)})");
+
+        // DetectUnexpectedStop's own row is recorded from a separate
+        // StateChanged subscriber, not synchronously with GetState above
+        // reporting Stopped - poll with its own deadline rather than
+        // asserting immediately (same reasoning as WaitForStoppedAsync).
+        TaskRecord? ranToCompletionRow = null;
+        var ranToCompletionDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < ranToCompletionDeadline && ranToCompletionRow == null)
+        {
+            ranToCompletionRow = uefiService.GetRecentTasks().FirstOrDefault(t => t.Name == "Ran to completion" && t.Target == uefiVm.Name);
+            if (ranToCompletionRow == null) await Task.Delay(100);
+        }
+        Check(ranToCompletionRow != null, true, "Recent Tasks shows a \"Ran to completion\" row for hello.efi's own ResetSystem shutdown (DetectUnexpectedStop's three-way row naming)");
+        Check(ranToCompletionRow?.Status == "Succeeded", true, "  that row's Status is Succeeded (exit code 0), not Warning", $" (actual: {ranToCompletionRow?.Status})");
 
         // No workload configured at all (empty EfiAppPath) falls back to
         // an actual UEFI Shell (shell.efi next to UefiCodePath - see
