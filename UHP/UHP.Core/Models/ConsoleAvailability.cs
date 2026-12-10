@@ -17,4 +17,12 @@ public enum ConsoleAvailability
     /// <summary>A QEMU VM with Display == "gtk"/"sdl" - it owns its own
     /// window; there is nothing for this app to show.</summary>
     ExternalWindow,
+    /// <summary>Not running, but a previous run's output was captured and
+    /// is still available (VmService.GetLastRunInfo) - the Console tab can
+    /// show it read-only instead of a dead end. Only VmService itself ever
+    /// returns this (wrapping whichever of NotRunning/Stream/Vnc/
+    /// ExternalWindow each engine reports on its own) - no IEngine
+    /// implementation returns it directly, since only VmService knows
+    /// about LastRunStore.</summary>
+    StoppedWithLastRun,
 }

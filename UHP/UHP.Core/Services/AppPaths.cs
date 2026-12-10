@@ -103,6 +103,15 @@ public static class AppPaths
     /// deleted along with the Environment itself, same as NvramDir.</summary>
     public static string UefiBootDir { get; } = Path.Combine(AppDataDir, "uefi-boot");
 
+    /// <summary>Per-Environment last-run console output + outcome (UX-1's
+    /// Console tab, shown read-only for a Stopped VM) - one file per
+    /// Environment Id (same one-file-per-id convention as VmsDir/NvramDir),
+    /// written once per run as it ends (see VmService's own ProcessExited
+    /// subscriber), overwritten by the next run. Deleted along with the
+    /// Environment itself (VmService.Delete), same as NvramDir - this is
+    /// derived, disposable state, not a user asset of its own.</summary>
+    public static string LastRunDir { get; } = Path.Combine(AppDataDir, "last-run");
+
     public static void EnsureDirectories()
     {
         Directory.CreateDirectory(VmsDir);
@@ -110,6 +119,7 @@ public static class AppPaths
         Directory.CreateDirectory(DisksDir);
         Directory.CreateDirectory(NvramDir);
         Directory.CreateDirectory(UefiBootDir);
+        Directory.CreateDirectory(LastRunDir);
     }
 
     private static string ResolveAppDataDir() => ResolveAppDataDir(

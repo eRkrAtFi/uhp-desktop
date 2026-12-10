@@ -90,11 +90,19 @@ public interface IEngine : IConsoleSource
     /// when not running.</summary>
     (double cpuPercent, long memoryBytes)? GetResourceUsage(string vmId);
 
+    /// <summary>This Environment's last real OS exit code, captured when
+    /// its process exited while this engine instance was tracking it. Null
+    /// if it has never exited this way yet (never started, still running,
+    /// or the app restarted and this engine instance never saw it exit at
+    /// all) - see VmProcessManager/RiscvEmuProcessManager's own
+    /// OnProcessExited for where this is actually set.</summary>
+    int? GetLastExitCode(string vmId);
+
     /// <summary>How long the OS process has been alive. Null when not
     /// running.</summary>
     TimeSpan? GetUptime(string vmId);
 
-    Task<string> StartAsync(EnvironmentConfig env, AppSettings settings);
+    Task<StartResult> StartAsync(EnvironmentConfig env, AppSettings settings);
 
     /// <summary>Graceful shutdown - see IVmService.ShutdownAsync's own
     /// remarks for what "graceful" means per engine and why

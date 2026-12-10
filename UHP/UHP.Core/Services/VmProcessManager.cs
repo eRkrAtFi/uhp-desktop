@@ -123,6 +123,13 @@ public class VmProcessManager : IEngine
 {
     private readonly Dictionary<string, RunningVm> _running = new();
 
+    /// <summary>Set in OnProcessExited, from the real Process object still
+    /// available there (before it is disposed) - the one place an exit
+    /// code already existed (see StartAsync's own "Started and already
+    /// exited" check) but was previously only ever embedded in a message
+    /// string instead of surfaced structurally. See GetLastExitCode.</summary>
+    private readonly Dictionary<string, int> _lastExitCode = new();
+
     public event Action? StateChanged;
 
     // --- IEngine (vision/VISION.md roadmap item 1) - additive: every
@@ -300,7 +307,7 @@ public class VmProcessManager : IEngine
         _ => VmState.Stopped,
     };
 
-    public async Task<string> StartAsync(EnvironmentConfig env, AppSettings settings) =>
+    public async Task<StartResult> StartAsync(EnvironmentConfig env, AppSettings settings) =>
         await StartAsync(env, settings.QemuDir);
 
     public async Task<ShutdownResult> ShutdownAsync(EnvironmentConfig env, AppSettings settings) =>
@@ -358,16 +365,16 @@ public class VmProcessManager : IEngine
 
     public bool IsRunning(string vmId) => GetState(vmId) is VmRunState.Running or VmRunState.Starting or VmRunState.Stopping;
 
-    public async Task<string> StartAsync(EnvironmentConfig vm, string qemuDir)
+    public async Task<StartResult> StartAsync(EnvironmentConfig vm, string qemuDir)
     {
-        if (IsRunning(vm.Id)) return "VM is already running.";
+        if (IsRunning(vm.Id)) return new StartResult(StartOutcome.Started, "VM is already running.");
 
         var binary = QemuLocator.SystemBinaryFor(qemuDir, vm.Platform.Architecture);
         if (binary == null)
-            return $"No qemu-system-{vm.Platform.Architecture}.exe found in {qemuDir}.";
+            return new StartResult(StartOutcome.Failed, $"No qemu-system-{vm.Platform.Architecture}.exe found in {qemuDir}.");
 
         var (uefiError, uefiNvramPath, uefiFatBootDir) = PrepareUefiState(vm);
-        if (uefiError != null) return uefiError;
+        if (uefiError != null) return new StartResult(StartOutcome.Failed, uefiError);
 
         var qmpPort = GetFreeTcpPort();
         var consoleMode = vm.Debug.Display == "console";
@@ -405,7 +412,7 @@ public class VmProcessManager : IEngine
         }
         catch (Exception ex)
         {
-            return $"Failed to start QEMU: {ex.Message}";
+            return new StartResult(StartOutcome.Failed, $"Failed to start QEMU: {ex.Message}");
         }
 
         var running = new RunningVm { Process = process, QmpPort = qmpPort, State = VmRunState.Starting, ConsoleMode = consoleMode, ConsolePort = consolePort, VncPort = vncPort, GdbPort = gdbPort, IsUefiProfile = HasUefiProfile(vm) };
@@ -456,7 +463,7 @@ public class VmProcessManager : IEngine
         if (qmp == null)
         {
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
-            return "Could not start: QEMU's QMP control channel never came up, so the guest was never resumed - the process has been terminated." + vncSuffix;
+            return new StartResult(StartOutcome.Failed, "Could not start: QEMU's QMP control channel never came up, so the guest was never resumed - the process has been terminated." + vncSuffix);
         }
 
         try
@@ -467,7 +474,7 @@ public class VmProcessManager : IEngine
         {
             await qmp.DisposeAsync();
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
-            return $"Could not start: QMP connected but \"cont\" failed ({ex.Message}) - the process has been terminated." + vncSuffix;
+            return new StartResult(StartOutcome.Failed, $"Could not start: QMP connected but \"cont\" failed ({ex.Message}) - the process has been terminated." + vncSuffix);
         }
         await qmp.DisposeAsync();
 
@@ -481,12 +488,12 @@ public class VmProcessManager : IEngine
         // this only decides what message to return.
         if (process.HasExited)
         {
-            return $"Started and already exited (exit code {process.ExitCode})." + vncSuffix;
+            return new StartResult(StartOutcome.RanToCompletion, $"Started and already exited (exit code {process.ExitCode})." + vncSuffix);
         }
 
         running.State = VmRunState.Running;
         StateChanged?.Invoke();
-        return "Started." + vncSuffix;
+        return new StartResult(StartOutcome.Started, "Started." + vncSuffix);
     }
 
     /// <summary>The "host:port" a running VM's VNC server is listening on,
@@ -748,6 +755,10 @@ public class VmProcessManager : IEngine
         {
             running.State = VmRunState.Stopped;
             _running.Remove(vmId);
+            // Read before StateChanged/ProcessExited fire - a subscriber
+            // (VmService.DetectUnexpectedStop) reacting to either of those
+            // needs GetLastExitCode to already reflect this run's result.
+            _lastExitCode[vmId] = running.Process.ExitCode;
             // The console chardev socket dies with the process anyway
             // (QEMU is gone) - disposing it here just closes our own end
             // promptly instead of waiting on the OS to notice.
@@ -757,6 +768,11 @@ public class VmProcessManager : IEngine
         StateChanged?.Invoke();
         ProcessExited?.Invoke(vmId);
     }
+
+    /// <summary>The real OS exit code of this VM's last run, or null if it
+    /// has never exited while this engine instance was tracking it (never
+    /// started, or still running). See IEngine's own remarks.</summary>
+    public int? GetLastExitCode(string vmId) => _lastExitCode.TryGetValue(vmId, out var code) ? code : null;
 
     /// <summary>Called once per VM at app startup (see MainWindow.LoadVms):
     /// if a runtime-state file says this VM's process was still running the

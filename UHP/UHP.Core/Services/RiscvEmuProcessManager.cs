@@ -51,6 +51,10 @@ public class RiscvEmuProcessManager : IEngine
 {
     private readonly Dictionary<string, RunningRiscvEmu> _running = new();
 
+    /// <summary>See VmProcessManager's own identical field for why this
+    /// exists.</summary>
+    private readonly Dictionary<string, int> _lastExitCode = new();
+
     public event Action? StateChanged;
 
     // --- IEngine (vision/VISION.md roadmap item 1) - additive, same
@@ -165,7 +169,7 @@ public class RiscvEmuProcessManager : IEngine
         _ => VmState.Stopped,
     };
 
-    public Task<string> StartAsync(EnvironmentConfig vm, AppSettings settings) =>
+    public Task<StartResult> StartAsync(EnvironmentConfig vm, AppSettings settings) =>
         Task.FromResult(Start(vm, settings.RiscvEmuDir));
 
     public Task<ShutdownResult> ShutdownAsync(EnvironmentConfig vm, AppSettings settings) =>
@@ -223,9 +227,9 @@ public class RiscvEmuProcessManager : IEngine
     /// IsRunning already uses for VmRunState.Stopping.</summary>
     public bool IsRunning(string vmId) => GetState(vmId) is RiscvEmuRunState.Running or RiscvEmuRunState.Stopping;
 
-    public string Start(EnvironmentConfig vm, string riscvEmuDir)
+    public StartResult Start(EnvironmentConfig vm, string riscvEmuDir)
     {
-        if (IsRunning(vm.Id)) return "Already running.";
+        if (IsRunning(vm.Id)) return new StartResult(StartOutcome.Started, "Already running.");
 
         // Debug.GdbPort == 0 means "pick any free port", same convention
         // VmProcessManager's own vncPort/gdbPort resolution uses.
@@ -238,7 +242,7 @@ public class RiscvEmuProcessManager : IEngine
         }
         catch (Exception ex)
         {
-            return $"Could not build the boot command line: {ex.Message}";
+            return new StartResult(StartOutcome.Failed, $"Could not build the boot command line: {ex.Message}");
         }
 
         var psi = new ProcessStartInfo
@@ -260,7 +264,7 @@ public class RiscvEmuProcessManager : IEngine
         }
         catch (Exception ex)
         {
-            return $"Failed to start riscv-emu: {ex.Message}";
+            return new StartResult(StartOutcome.Failed, $"Failed to start riscv-emu: {ex.Message}");
         }
 
         var running = new RunningRiscvEmu { Process = process, State = RiscvEmuRunState.Running, GdbPort = gdbPort };
@@ -289,9 +293,9 @@ public class RiscvEmuProcessManager : IEngine
         _ = ReadStderrAsync(vm.Id, process.StandardError);
 
         StateChanged?.Invoke();
-        return gdbPort.HasValue
+        return new StartResult(StartOutcome.Started, gdbPort.HasValue
             ? $"Started. GDB: 127.0.0.1:{gdbPort} - attach with lldb/gdb's own 'gdb-remote'/'target remote'."
-            : "Started.";
+            : "Started.");
     }
 
     private static int GetFreeTcpPort()
@@ -472,11 +476,17 @@ public class RiscvEmuProcessManager : IEngine
         {
             running.State = RiscvEmuRunState.Stopped;
             _running.Remove(vmId);
+            // Read before StateChanged/ProcessExited fire - see
+            // VmProcessManager.OnProcessExited's own identical remarks.
+            _lastExitCode[vmId] = running.Process.ExitCode;
         }
         RuntimeStateStore.Delete(vmId);
         StateChanged?.Invoke();
         ProcessExited?.Invoke(vmId);
     }
+
+    /// <summary>See IEngine.GetLastExitCode's own remarks.</summary>
+    public int? GetLastExitCode(string vmId) => _lastExitCode.TryGetValue(vmId, out var code) ? code : null;
 
     /// <summary>Called once per VM at app startup (see MainWindow.LoadVms) -
     /// mirrors VmProcessManager.TryReattach for the riscv-emu engine. Its

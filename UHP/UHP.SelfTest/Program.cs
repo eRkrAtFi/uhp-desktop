@@ -1017,9 +1017,23 @@ Console.WriteLine("\n--- Recent Tasks: a VM's process exiting on its own is reco
             // immediately.
             for (var i = 0; i < 50 && svc.IsRunning(stopTestVm); i++) await Task.Delay(100);
             var tasks = svc.GetRecentTasks();
-            var stopped = tasks.FirstOrDefault(t => t.Name == "Environment stopped" && t.Target == stopTestVm.Name);
-            Check(stopped != null, true, "Recorded as \"Environment stopped\" even though nothing called ForceStop/ShutdownAsync - this process was killed directly");
-            Check(stopped?.Status == "Succeeded" && stopped.Result == "Process exited.", true, "  Status == Succeeded, Result == \"Process exited.\"");
+            // DetectUnexpectedStop names this row by the real exit code
+            // (see VmService's own DescribeStop) - a killed process does
+            // NOT exit with code 0 (Process.Kill terminates with a
+            // nonzero code on both Windows and Linux), so this is
+            // expected to land as "Exited"/Warning, not the old, always-
+            // "Environment stopped" wording that applied regardless of
+            // exit code before this phase's own three-way fix.
+            var killExitCode = svc.GetLastExitCode(stopTestVm);
+            var (expectedStatus, expectedName) = killExitCode switch
+            {
+                0 => ("Succeeded", "Ran to completion"),
+                int => ("Warning", "Exited"),
+                null => ("Succeeded", "Environment stopped"),
+            };
+            var stopped = tasks.FirstOrDefault(t => t.Name == expectedName && t.Target == stopTestVm.Name);
+            Check(stopped != null, true, $"Recorded as \"{expectedName}\" even though nothing called ForceStop/ShutdownAsync - this process was killed directly (real exit code: {killExitCode})");
+            Check(stopped?.Status == expectedStatus, true, $"  Status == {expectedStatus}", $" (actual: {stopped?.Status})");
         }
     }
 }
@@ -1072,7 +1086,7 @@ Console.WriteLine("\n--- Idempotency guards (bug report: double-clicking Console
         var firstResult = await firstStart;
         var secondResult = await secondStart;
         Console.WriteLine($"First StartAsync result: {firstResult}");
-        Check(secondResult == "Another action is already in progress for this VM.", true, "Second (overlapping) StartAsync result", $" (actual: {secondResult})");
+        Check(secondResult.Message == "Another action is already in progress for this VM.", true, "Second (overlapping) StartAsync result", $" (actual: {secondResult})");
         Check(guardService.IsActionInProgress(vmGuard.Id), false, "IsActionInProgress after both completed");
         Check(guardService.GetState(vmGuard) == VmState.Running, true, "GetState (exactly one qemu-system-x86_64.exe actually started, not two)", $" (actual: {guardService.GetState(vmGuard)})");
 
@@ -1700,7 +1714,7 @@ Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md r
     {
         var neitherVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-neither-kernel-nor-elf", Workload = new Workload { Kind = WorkloadKind.LinuxKernel } };
         var neitherResult = new RiscvEmuProcessManager().Start(neitherVm, riscvEmuDir);
-        Check(neitherResult.Contains("Needs either a Bare-metal ELF or a Kernel Image"), true, "Start() with neither Kernel Image nor Bare-metal ELF set fails cleanly, rather than launching with an empty path", $" (actual: {neitherResult})");
+        Check(neitherResult.Message.Contains("Needs either a Bare-metal ELF or a Kernel Image"), true, "Start() with neither Kernel Image nor Bare-metal ELF set fails cleanly, rather than launching with an empty path", $" (actual: {neitherResult})");
     }
 
     var qemuSchema = schemaService.GetConfigSchema("Qemu");
@@ -1892,7 +1906,7 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Firmware.UefiProf
             Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = "nonexistent-code.fd", UefiVarsTemplatePath = "nonexistent-vars.fd" },
         };
         var uefiMismatchResult = await new VmService().StartAsync(wrongMachineType, new AppSettings { QemuDir = qemuDir });
-        Console.WriteLine($"StartAsync refuses UEFI profile + Machine type != q35: {uefiMismatchResult.Contains("q35")} (actual: {uefiMismatchResult})");
+        Console.WriteLine($"StartAsync refuses UEFI profile + Machine type != q35: {uefiMismatchResult.Message.Contains("q35")} (actual: {uefiMismatchResult})");
     }
 }
 

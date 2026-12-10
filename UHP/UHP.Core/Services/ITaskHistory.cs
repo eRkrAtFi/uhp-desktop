@@ -37,6 +37,10 @@ public interface ITaskHistory
     /// own) - records Started and Completed as the same instant.</summary>
     void RecordInstant(string name, string target, bool success, string result);
 
+    /// <summary>Same as the bool overload, but for a status beyond plain
+    /// success/failure - see TaskHistoryService's own remarks.</summary>
+    void RecordInstant(string name, string target, string status, string result);
+
     /// <summary>Fires after every BeginTask/CompleteTask/RecordInstant -
     /// the UI's own cue to re-read GetRecent and rebind, rather than
     /// trying to patch one row of an already-bound collection in place.</summary>
