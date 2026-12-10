@@ -6,7 +6,23 @@
 # (undocumented-provenance) image this one replaces. See
 # ../rootfs-overlay/bin/riscv-emu-shell for why a wrapper script, not
 # /bin/sh directly, is what -l points at.
+#
+# The pre-rcS mount lines below are NOT our own addition - they are
+# Buildroot's own default busybox-init inittab (package/busybox/inittab
+# upstream), lost entirely because this file replaces /etc/inittab
+# wholesale rather than appending to it. Without them, /proc and /sys
+# are never mounted, so anything that reads either - ps, free, top,
+# and S40network/wait_iface polling for /sys/class/net/eth0 - hangs or
+# comes back empty forever (issue #13). Restored verbatim except for
+# swap (this image has none, so swapon/swapoff would just be no-ops)
+# and the getty line, which keeps our own autologin override below.
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -o remount,rw /
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm
+::sysinit:/bin/mount -a
+::sysinit:/bin/hostname -F /etc/hostname
 ::sysinit:/etc/init.d/rcS
 ttyS0::respawn:/sbin/getty -L -n -l /bin/riscv-emu-shell 115200 ttyS0 vt100
 ::shutdown:/etc/init.d/rcK
+::shutdown:/bin/umount -a -r
 ::ctrlaltdel:/sbin/reboot
