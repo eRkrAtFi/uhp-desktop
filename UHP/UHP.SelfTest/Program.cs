@@ -53,30 +53,11 @@ bool Check(bool actual, bool expected, string label, string note = "")
     return ok;
 }
 
-// A quarantine for exactly one known, already-root-caused, already-filed
-// failure - never a pattern or a blanket mechanism, see
-// https://github.com/eRkrAtFi/uhp-desktop/issues/13's own remarks on why
-// this specific call site is named explicitly rather than matched. Still
-// runs every time (nothing here is skipped) and never silently swallowed:
-// a genuine FAIL here is counted as KNOWN-FAIL (K), separate from both
-// PASS and FAIL and excluded from the exit code, but if it ever
-// unexpectedly PASSES that is loudly flagged instead, since a quarantine
-// that stops being true and nobody notices is worse than no quarantine.
-bool CheckKnownFail(bool actual, bool expected, string label, string issueUrl, string note = "")
-{
-    var ok = actual == expected;
-    if (ok)
-    {
-        passCount++;
-        Console.WriteLine($"{label}: {actual} (expected: {expected}{note}) [KNOWN-FAIL NOW PASSING - remove the quarantine, see {issueUrl}]");
-    }
-    else
-    {
-        knownFailCount++;
-        Console.WriteLine($"{label}: {actual} (expected: {expected}{note}) [KNOWN-FAIL, quarantined pending a guest-image fix - see {issueUrl}]");
-    }
-    return ok;
-}
+// CheckKnownFail (the one-off quarantine for issue #13's own eth0/DHCP
+// failure) lived here - removed now that guest-images-v2 fixes the
+// underlying cause and Scenario 3 above uses a plain Check again.
+// knownFailCount/the summary line's own "KNOWN-FAIL" count stay, in case
+// a future issue needs the same mechanism again.
 
 Console.WriteLine(ProcessJobIsolation.EnableKillOnClose());
 
@@ -464,16 +445,17 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
                 // boot-time DHCP) before pinging at all; ping run with no
                 // address yet is this test's own race, not a network bug.
                 var gotIpv4 = await WaitForEth0Ipv4Async(console, vmId, mgr, 20000);
-                // Quarantined: root-caused to the guest image's own
-                // /etc/inittab missing the sysinit mount lines for /proc
-                // and /sys - confirmed directly (manually mounting either
-                // makes eth0/udhcpc work immediately, no waiting needed;
-                // wait_iface's own timeout is on a /sys path that cannot
-                // exist without /sys mounted at all). Not a riscv-emu or
-                // udhcpc bug. Fix needs a new guest image release; tracked
-                // there, not applied in this PR. See the issue for the
-                // full diagnosis (boot log, proc/sys verification).
-                CheckKnownFail(gotIpv4, true, "eth0 has an IPv4 address within 20s of reaching the shell (BR2_SYSTEM_DHCP finished on its own)", "https://github.com/eRkrAtFi/uhp-desktop/issues/13");
+                // Was quarantined (CheckKnownFail): root-caused to the
+                // guest image's own /etc/inittab missing the sysinit mount
+                // lines for /proc and /sys - confirmed directly (manually
+                // mounting either made eth0/udhcpc work immediately, no
+                // waiting needed; wait_iface's own timeout was on a /sys
+                // path that cannot exist without /sys mounted at all). Not
+                // a riscv-emu or udhcpc bug. Fixed by the guest-images-v2
+                // release (inittab restores Buildroot's own default
+                // sysinit mount lines - see PR #22/issue #13) - a plain
+                // Check now, no quarantine.
+                Check(gotIpv4, true, "eth0 has an IPv4 address within 20s of reaching the shell (BR2_SYSTEM_DHCP finished on its own)");
 
                 if (!gotIpv4)
                 {

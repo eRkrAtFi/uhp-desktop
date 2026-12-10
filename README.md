@@ -154,7 +154,7 @@ development). It is fetched instead: run
 from-scratch, fully reproducible Buildroot build (Linux 6.18.64 - see
 [`THIRD_PARTY.md`](THIRD_PARTY.md) for exactly what it targets and how it
 is verified) from this repo's own
-[`guest-images-v1`](../../releases/tag/guest-images-v1) release, then
+[`guest-images-v2`](../../releases/tag/guest-images-v2) release, then
 point a new riscv-emu Environment at the `boot/KernelImage` and
 `boot/initramfs.cpio.gz` it extracts. The fetch itself needs nothing
 extra - a plain HTTPS download, same as any other release asset; the

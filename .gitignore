@@ -84,9 +84,14 @@ logs/
 
 # Third-party guest images (Linux kernel, initramfs, Alpine minirootfs) -
 # GPL-licensed and/or too large for git; fetched on demand instead, see
-# scripts/fetch-guest-images.ps1 / .sh.
+# scripts/fetch-guest-images.ps1 / .sh. The intermediate downloaded
+# guest-images.tar.gz itself (kept after extracting, so a re-run can skip
+# re-downloading once its sha256 already matches) was missing here too -
+# noticed because running the fetch script for this exact version bump
+# left it showing up as an untracked file.
 /riscv-emu/boot/KernelImage
 /riscv-emu/boot/initramfs.cpio.gz
+/riscv-emu/boot/guest-images.tar.gz
 /riscv-emu/tests/alpine-minirootfs.tar.gz
 
 # Ad-hoc debug scratch output from past manual debugging sessions - not
