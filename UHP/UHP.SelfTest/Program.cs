@@ -1093,6 +1093,41 @@ Console.WriteLine("\n--- Idempotency guards (bug report: double-clicking Console
         Console.WriteLine(guardService.ForceStop(vmGuard));
         await Task.Delay(300);
         Check(guardService.GetState(vmGuard) == VmState.Stopped, true, "GetState after cleanup", $" (actual: {guardService.GetState(vmGuard)})");
+
+        // Explicit user requirement: DetectUnexpectedStop's own fix
+        // (reacting to a stop WHILE Power On is in progress) must not
+        // ALSO fire for Shut Down/Force Stop in progress - those already
+        // record their own single row via CompleteTask/RecordInstant.
+        // Two fresh VMs (not vmGuard above, already stopped/counted by
+        // the checks before this), one per action.
+        Console.WriteLine("\n--- DetectUnexpectedStop regression: a manual Shut Down/Force Stop still produces exactly one Recent Tasks row (no duplicate from the Power-On-in-progress fix) ---");
+
+        var forceStopVm = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-no-dup-forcestop", Platform = new Platform { Architecture = "x86_64", MemoryMB = 128, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "none" } };
+        Console.WriteLine(await guardService.StartAsync(forceStopVm, settings));
+        Console.WriteLine(guardService.ForceStop(forceStopVm));
+        // DetectUnexpectedStop's row (if it wrongly fired too) is recorded
+        // asynchronously from a separate StateChanged subscriber - give it
+        // a real window before counting, not just the instant ForceStop
+        // itself returns.
+        await Task.Delay(1000);
+        var forceStopRows = guardService.GetRecentTasks().Count(t => t.Target == forceStopVm.Name);
+        Check(forceStopRows == 1, true, "Force Stop still produces exactly one Recent Tasks row for this VM, not a second row from DetectUnexpectedStop", $" (actual: {forceStopRows})");
+
+        var shutdownVmNoDup = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-no-dup-shutdown", Platform = new Platform { Architecture = "x86_64", MemoryMB = 128, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "none" } };
+        Console.WriteLine(await guardService.StartAsync(shutdownVmNoDup, settings));
+        // No OS/no power button driver - QEMU's own ShutdownAsync only
+        // ever reports "the ACPI request was sent" (TimedOut is always
+        // false for it - see VmService.ShutdownAsync's own remarks) and
+        // returns near-instantly without waiting for the guest to
+        // actually stop, so the VM is still Running right after this -
+        // which is fine, this only needs ShutdownAsync's own CompleteTask
+        // to have recorded its one row.
+        var shutdownResultNoDup = await guardService.ShutdownAsync(shutdownVmNoDup, settings);
+        Console.WriteLine($"ShutdownAsync (no disk/no OS - ACPI request only): \"{shutdownResultNoDup.Message}\"");
+        await Task.Delay(1000);
+        var shutdownRows = guardService.GetRecentTasks().Count(t => t.Target == shutdownVmNoDup.Name);
+        Check(shutdownRows == 1, true, "Shut Down still produces exactly one Recent Tasks row for this VM, not a second row from DetectUnexpectedStop", $" (actual: {shutdownRows})");
+        Console.WriteLine(guardService.ForceStop(shutdownVmNoDup));
     }
     else
     {
@@ -2047,6 +2082,39 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
                 if (output.Contains("hello from bare-metal RISC-V")) uartBannerHits++;
             }
             Check(uartBannerHits == repeatRuns, true, $"QEMU bare-metal ELF produced full UART output in all {repeatRuns} consecutive runs", $" (actual: {uartBannerHits}/{repeatRuns})");
+
+            // The previously-silently-dropped race DetectUnexpectedStop's
+            // own fix addresses: this bare-metal guest can finish
+            // (StateChanged -> DetectUnexpectedStop) WHILE Power On's own
+            // StartAsync call is still awaiting QMP - before this phase,
+            // that stop was simply dropped (!IsActionInProgress guarded
+            // it out). Confirms BOTH rows now exist: Power On's own task
+            // completes Succeeded (read from the engine's own StartResult,
+            // never a since-stale IsRunning check), and a separate "Ran to
+            // completion" row also appears, recorded asynchronously - poll
+            // with a deadline, never assert on it immediately.
+            var raceVm = new EnvironmentConfig
+            {
+                EngineId = "Qemu",
+                Name = "selftest-baremetal-race",
+                Platform = new Platform { Architecture = "riscv64", MachineType = "virt", MemoryMB = 128, CpuCores = 1 },
+                Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
+                Debug = new DebugConfiguration { Display = "console" },
+            };
+            var powerOnResult = await bareMetalService.StartAsync(raceVm, bareMetalSettings);
+            Check(powerOnResult.Outcome != StartOutcome.Failed, true, "Power On's own task completes Succeeded even for a guest that may finish before StartAsync itself returns", $" (actual: {powerOnResult})");
+            var powerOnRow = bareMetalService.GetRecentTasks().FirstOrDefault(t => t.Name == "Power On" && t.Target == raceVm.Name);
+            Check(powerOnRow?.Status == "Succeeded", true, "Power On's own Recent Tasks row is Succeeded, not re-derived from a since-stale IsRunning", $" (actual: {powerOnRow?.Status})");
+
+            TaskRecord? raceRanToCompletion = null;
+            var raceDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < raceDeadline && raceRanToCompletion == null)
+            {
+                raceRanToCompletion = bareMetalService.GetRecentTasks().FirstOrDefault(t => t.Name == "Ran to completion" && t.Target == raceVm.Name);
+                if (raceRanToCompletion == null) await Task.Delay(100);
+            }
+            Check(raceRanToCompletion != null, true, "A separate \"Ran to completion\" row also appears - the stop-during-Power-On case is no longer silently dropped");
+            if (bareMetalService.GetState(raceVm) != VmState.Stopped) Console.WriteLine(bareMetalService.ForceStop(raceVm));
         }
     }
 }
