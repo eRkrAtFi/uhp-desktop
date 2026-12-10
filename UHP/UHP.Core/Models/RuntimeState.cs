@@ -48,5 +48,16 @@ public class RuntimeState
     /// value and for every RiscvEmu VM.</summary>
     public int? ConsolePort { get; set; }
 
+    /// <summary>Process.StartTime (UTC) at the moment this app itself
+    /// started the process - not just "when this object was saved", which
+    /// would be a moment later and not bit-for-bit comparable. Checked on
+    /// reattach alongside ProcessName: the same binary name is not enough
+    /// to prove it is the SAME process, since two VMs of the same engine
+    /// (or an unrelated riscv-emu.exe/qemu-system-*.exe a developer started
+    /// by hand) share a ProcessName - a recycled PID could coincidentally
+    /// land on one of those instead of genuinely being this VM's own
+    /// process. Process.StartTime is read from the OS for the exact same
+    /// PID both times, so it either matches exactly or it is provably a
+    /// different process.</summary>
     public DateTime StartedUtc { get; set; } = DateTime.UtcNow;
 }

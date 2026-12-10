@@ -14,6 +14,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using UHP.Core.Models;
 using UHP.Core.Services;
+using UHP.SelfTest;
 
 // Must be set before anything touches AppPaths (whose AppDataDir is a
 // static field computed once, on first access) - without this, the very
@@ -58,6 +59,8 @@ bool Check(bool actual, bool expected, string label, string note = "")
 // knownFailCount/the summary line's own "KNOWN-FAIL" count stay, in case
 // a future issue needs the same mechanism again.
 
+Console.WriteLine(ProcessJobIsolation.EnableKillOnClose());
+
 try
 {
 
@@ -77,6 +80,59 @@ var qemuDir = Path.GetFullPath(args.Length > 0 ? args[0] : @"C:\Program Files\qe
 var riscvEmuDir = Path.GetFullPath(args.Length > 1 ? args[1] : Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "riscv-emu"));
 Console.WriteLine($"QEMU dir: {qemuDir}");
 Console.WriteLine($"LooksLikeQemuDir: {QemuLocator.LooksLikeQemuDir(qemuDir)}");
+
+// Decisive-crash-test checkpoint for verify-job-object-kill.ps1: starts a
+// throwaway QEMU VM and a throwaway RiscvEmu VM side by side, confirms
+// both are genuinely running with a real PID, and records both PIDs to a
+// file in TEMP named with this process's own pid - so the external script
+// can find them deterministically, with no process-name or CIM lookup of
+// any kind (the exact thing being fixed here). When
+// UHP_SELFTEST_PAUSE_AT=both-engines-running, blocks here forever instead
+// of cleaning up: the external script force-kills this whole process
+// while both children are confirmed alive and checks, by those exact
+// PIDs, that KILL_ON_JOB_CLOSE took both down with it. Unset (every
+// normal run, including finish.ps1/CI), this just starts, confirms, and
+// immediately stops both again - ordinary extra coverage, no behavior
+// change.
+if (QemuLocator.LooksLikeQemuDir(qemuDir) && RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir) && File.Exists(Path.Combine(riscvEmuDir, "boot", "KernelImage")))
+{
+    Console.WriteLine("\n--- Decisive-crash-test checkpoint: one QEMU VM and one RiscvEmu VM running side by side ---");
+    var pauseQemuVm = new EnvironmentConfig { Name = "selftest-pause-qemu", Platform = new Platform { Architecture = "x86_64", MemoryMB = 128, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "none" } };
+    var pauseQemuManager = new VmProcessManager();
+    Console.WriteLine(await pauseQemuManager.StartAsync(pauseQemuVm, qemuDir));
+
+    var pauseRiscvVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-pause-riscv", Workload = new Workload { KernelPath = Path.Combine(riscvEmuDir, "boot", "KernelImage") } };
+    var pauseRiscvManager = new RiscvEmuProcessManager();
+    Console.WriteLine(pauseRiscvManager.Start(pauseRiscvVm, riscvEmuDir));
+
+    var pauseQemuPid = pauseQemuManager.GetProcessId(pauseQemuVm.Id);
+    var pauseRiscvPid = pauseRiscvManager.GetProcessId(pauseRiscvVm.Id);
+    Check(pauseQemuManager.GetState(pauseQemuVm.Id) == VmRunState.Running && pauseQemuPid != null, true,
+        "Decisive-crash-test checkpoint: QEMU side came up with a real PID", $" (state: {pauseQemuManager.GetState(pauseQemuVm.Id)}, pid: {pauseQemuPid})");
+    Check(pauseRiscvManager.IsRunning(pauseRiscvVm.Id) && pauseRiscvPid != null, true,
+        "Decisive-crash-test checkpoint: RiscvEmu side came up with a real PID", $" (running: {pauseRiscvManager.IsRunning(pauseRiscvVm.Id)}, pid: {pauseRiscvPid})");
+
+    if (pauseQemuPid != null && pauseRiscvPid != null)
+    {
+        var pauseFile = Path.Combine(Path.GetTempPath(), $"uhp-selftest-pause-pids-{Environment.ProcessId}.txt");
+        File.WriteAllText(pauseFile, $"qemu={pauseQemuPid}{Environment.NewLine}riscvemu={pauseRiscvPid}{Environment.NewLine}");
+        Console.WriteLine($"Wrote both PIDs to {pauseFile} for the external decisive-crash-test script to read.");
+
+        if (Environment.GetEnvironmentVariable("UHP_SELFTEST_PAUSE_AT") == "both-engines-running")
+        {
+            Console.WriteLine("UHP_SELFTEST_PAUSE_AT=both-engines-running - pausing here forever; expecting to be force-killed from outside.");
+            while (true) { await Task.Delay(1000); }
+        }
+    }
+
+    pauseQemuManager.ForceStop(pauseQemuVm);
+    pauseRiscvManager.ForceStop(pauseRiscvVm);
+    await Task.Delay(300);
+}
+else
+{
+    Console.WriteLine("\nSkipping the decisive-crash-test checkpoint (QEMU and/or riscv-emu not found) - verify-job-object-kill.ps1 cannot run against this environment.");
+}
 
 var archs = QemuLocator.ListArchitectures(qemuDir);
 Console.WriteLine($"Architectures found: {archs.Count} (first few: {string.Join(", ", archs.Take(5))})");
@@ -938,8 +994,17 @@ Console.WriteLine("\n--- Recent Tasks: a VM's process exiting on its own is reco
         Console.WriteLine(await svc.StartAsync(stopTestVm, settings));
         Check(svc.IsRunning(stopTestVm), true, "Running");
 
-        var proc = System.Diagnostics.Process.GetProcessesByName("riscv-emu").FirstOrDefault();
-        Console.WriteLine($"Found the real OS process to kill from outside: {proc != null}");
+        // By PID (IVmService.GetProcessId), never GetProcessesByName -
+        // that matched ANY "riscv-emu" process on the whole system, not
+        // specifically this VM's own. Confirmed directly that this is not
+        // a hypothetical: a leftover riscv-emu.exe from an unrelated
+        // manual test running at the same time let FirstOrDefault() pick
+        // the wrong one, killing that instead and leaving THIS test's own
+        // subject orphaned (see ProcessJobIsolation's own remarks for the
+        // full incident and its general backstop for every other scenario).
+        var stopTestPid = svc.GetProcessId(stopTestVm);
+        Check(stopTestPid != null, true, "Found the real OS process to kill from outside, by PID");
+        var proc = stopTestPid is { } pid ? System.Diagnostics.Process.GetProcessById(pid) : null;
         if (proc != null)
         {
             proc.Kill();
@@ -953,8 +1018,8 @@ Console.WriteLine("\n--- Recent Tasks: a VM's process exiting on its own is reco
             for (var i = 0; i < 50 && svc.IsRunning(stopTestVm); i++) await Task.Delay(100);
             var tasks = svc.GetRecentTasks();
             var stopped = tasks.FirstOrDefault(t => t.Name == "Environment stopped" && t.Target == stopTestVm.Name);
-            Console.WriteLine($"Recorded as \"Environment stopped\" even though nothing called ForceStop/ShutdownAsync - this process was killed directly: {stopped != null}");
-            Console.WriteLine($"  Status == Succeeded, Result == \"Process exited.\": {stopped?.Status == "Succeeded" && stopped.Result == "Process exited."}");
+            Check(stopped != null, true, "Recorded as \"Environment stopped\" even though nothing called ForceStop/ShutdownAsync - this process was killed directly");
+            Check(stopped?.Status == "Succeeded" && stopped.Result == "Process exited.", true, "  Status == Succeeded, Result == \"Process exited.\"");
         }
     }
 }
@@ -3100,6 +3165,31 @@ catch (Exception ex)
     // this file should depend on silently).
     failCount++;
     Console.WriteLine($"\nUNHANDLED EXCEPTION: {ex}");
+}
+
+// A genuinely foreign/unrelated process can no longer be simulated safely
+// from in-process code at all (see ProcessJobIsolation's own remarks on
+// why the breakaway-based version of this check was removed) - that half
+// of the original requirement is now verified externally, by
+// verify-job-object-kill.ps1's own Start-ForeignRiscvEmu, not here.
+if (ProcessJobIsolation.Enabled)
+{
+    var remaining = ProcessJobIsolation.GetProcessIdsInJob();
+    if (remaining == null)
+    {
+        Console.WriteLine("ProcessJobIsolation: GetProcessIdsInJob query failed - skipping the \"nothing leaked\" assertion.");
+    }
+    else
+    {
+        var leaked = remaining.Where(p => p != Environment.ProcessId).ToArray();
+        Check(leaked.Length == 0, true,
+            "No process any scenario started is still running (Job Object's own process list, excluding this SelfTest process itself)",
+            leaked.Length > 0 ? $" (leaked PID(s): {string.Join(", ", leaked)})" : "");
+    }
+}
+else
+{
+    Console.WriteLine("ProcessJobIsolation: not enabled on this host (see its own message above) - skipping the \"nothing leaked\" assertion.");
 }
 
 Console.WriteLine($"\n{passCount} PASS / {failCount} FAIL / {knownFailCount} KNOWN-FAIL");

@@ -77,6 +77,15 @@ public interface IEngine : IConsoleSource
 
     bool IsRunning(string vmId);
 
+    /// <summary>This Environment's actual OS process id - for a caller
+    /// that needs to act on that exact process directly (kill it, inspect
+    /// it) rather than through this interface, and must not mistake some
+    /// OTHER instance of the same engine binary for it. Never
+    /// GetProcessesByName or similar for this reason - see
+    /// UHP.SelfTest.ProcessJobIsolation's own remarks for the real leak
+    /// that came from doing exactly that. Null while not running.</summary>
+    int? GetProcessId(string vmId);
+
     /// <summary>Real host-side CPU%/memory for the actual OS process. Null
     /// when not running.</summary>
     (double cpuPercent, long memoryBytes)? GetResourceUsage(string vmId);
