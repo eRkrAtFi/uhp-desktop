@@ -2135,6 +2135,45 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
         var riscvOutput = await RunToCompletion(riscvVm, "riscv-emu");
         Console.WriteLine($"riscv-emu UART output: {riscvOutput.Replace("\n", "\\n").Replace("\r", "")}");
 
+        // LastRunStore / GetLastRunInfo / ConsoleAvailability.
+        // StoppedWithLastRun (UX-1's own persisted-last-run-output
+        // feature, the Console tab's read-only view for a Stopped VM) -
+        // not exercised anywhere else in this file. riscvVm above
+        // already ran to completion via StartAsync (this instance's own
+        // run, so StartedAt is NOT null - see LastRunInfo's own remarks
+        // on when it legitimately is).
+        var riscvLastRun = bareMetalService.GetLastRunInfo(riscvVm);
+        Check(riscvLastRun != null, true, "GetLastRunInfo is non-null once a VM this instance started has actually run and stopped");
+        Check(riscvLastRun?.StartedAt != null, true, "StartedAt is non-null for a run this VmService instance itself started (not a reattach)");
+        Check(riscvLastRun?.ExitCode == 0, true, "ExitCode matches the bare-metal ELF's own clean halt", $" (actual: {riscvLastRun?.ExitCode})");
+        Check(riscvLastRun?.Output.Contains("hello from bare-metal RISC-V") == true, true, "LastRunInfo.Output contains the program's own banner, same as the live console buffer");
+        var riscvAvailabilityAfterStop = bareMetalService.GetConsoleAvailability(riscvVm);
+        Check(riscvAvailabilityAfterStop.kind == ConsoleAvailability.StoppedWithLastRun, true, "GetConsoleAvailability upgrades NotRunning to StoppedWithLastRun once a last-run file exists", $" (actual: {riscvAvailabilityAfterStop.kind})");
+
+        // Direct LastRunStore round trip - the actual risk surface for
+        // the nullable StartedAt (LastRunInfo's own remarks: "callers
+        // must handle that without erroring") and the MaxOutputChars
+        // truncation (keeps the newest/tail bytes, not the oldest - a
+        // guest's final, most relevant output, not its earliest).
+        var nullStartedAtInfo = new LastRunInfo { StartedAt = null, CompletedAt = DateTime.Now, ExitCode = 0, Output = "no start time, reattached run" };
+        LastRunStore.Save("selftest-lastrun-null-started", nullStartedAtInfo);
+        var reloadedNullStarted = LastRunStore.Load("selftest-lastrun-null-started");
+        Check(reloadedNullStarted != null, true, "LastRunStore round-trips a null StartedAt without throwing");
+        Check(reloadedNullStarted?.StartedAt == null, true, "...and StartedAt is still null after the round trip, not a bogus default date", $" (actual: {reloadedNullStarted?.StartedAt})");
+
+        var longOutput = new string('x', LastRunStore.MaxOutputChars + 1000) + "TAIL-MARKER";
+        LastRunStore.Save("selftest-lastrun-truncation", new LastRunInfo { StartedAt = DateTime.Now, CompletedAt = DateTime.Now, ExitCode = 0, Output = longOutput });
+        var reloadedTruncated = LastRunStore.Load("selftest-lastrun-truncation");
+        Check(reloadedTruncated?.Output.Length == LastRunStore.MaxOutputChars, true, "Output over MaxOutputChars is truncated to exactly the cap, not left oversized", $" (actual: {reloadedTruncated?.Output.Length})");
+        Check(reloadedTruncated?.Output.EndsWith("TAIL-MARKER") == true, true, "...keeping the TAIL of the output (the guest's most recent/final words), not the head");
+
+        // Delete integration - VmService.Delete must clear the
+        // persisted last-run file too, same Recycle-Bin-not-outright-
+        // delete policy as VmProcessManager.DeleteUefiState's own NVRAM
+        // file (CLAUDE.md's "Real user data" section).
+        bareMetalService.Delete(riscvVm);
+        Check(bareMetalService.GetLastRunInfo(riscvVm) == null, true, "GetLastRunInfo is null again once the Environment itself is deleted");
+
         if (QemuLocator.LooksLikeQemuDir(qemuDir))
         {
             var qemuVm = new EnvironmentConfig
@@ -3382,13 +3421,10 @@ Console.WriteLine("\n--- Version embedded in the built UHP.Desktop.exe (SetSourc
 // runs after the SDK's own (AfterTargets="InitializeSourceControlInformation").
 {
     var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "UHP.Desktop"));
-    // "net8.0-windows10.0.17763.0", not plain "net8.0-windows" - UHP.Desktop's
-    // own TargetFramework needed a Windows-SDK-versioned TFM for
-    // WebView2CompositionControl (see TerminalControl.xaml's own remarks);
-    // this hardcoded segment must track whatever that csproj's own
-    // TargetFramework actually is, or this check silently "not found...
-    // skipping"s instead of ever running.
-    var exePath = Path.Combine(wpfProjectDir, "bin", "Release", "net8.0-windows10.0.17763.0", "win-x64", "UHP.Desktop.exe");
+    // Must track whatever UHP.Desktop.csproj's own TargetFramework
+    // actually is, or this check silently "not found... skipping"s
+    // instead of ever running.
+    var exePath = Path.Combine(wpfProjectDir, "bin", "Release", "net8.0-windows", "win-x64", "UHP.Desktop.exe");
     if (!Directory.Exists(wpfProjectDir))
     {
         // A genuinely missing sibling checkout (e.g. SelfTest run from a
