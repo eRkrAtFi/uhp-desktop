@@ -417,6 +417,30 @@ not survive the app's own process exiting - so the failure mode
 becomes an explained, visible warning instead of a silent, unexplained
 disappearance.
 
+## Known issue: riscv-emu's console cannot survive a reattach (unlike QEMU's)
+
+`RiscvEmuProcessManager` talks to the guest over the child process's own
+stdio pipes (`RedirectStandardInput/Output/Error` in `Start`) - those
+pipe handles belong to whichever app instance actually called
+`Process.Start`, and there is no OS mechanism for a later, unrelated
+process to obtain them by PID alone. `TryReattach` picks the process
+back up for state/stats purposes, but its console is permanently dark
+for that run - `ConsoleAvailability.NoLiveConsole` (new, this PR) makes
+the Console tab say so explicitly instead of showing an empty terminal
+that looks broken.
+
+`VmProcessManager`'s own QEMU console does not have this problem: PR
+#11 moved it onto a local TCP socket (`ConsolePort`), and `TryReattach`
+there just opens a fresh client connection to the same port - confirmed
+working end-to-end (uefi-shell, reconnect after an app restart).
+
+Fix direction for riscv-emu, not done in this PR: give it the same
+kind of socket-based console - e.g. launch it with
+`--serial tcp:127.0.0.1:<port>` (or equivalent) instead of
+stdio-redirected pipes, so `TryReattach` can reconnect a fresh client
+the same way QEMU's already does, and `NoLiveConsole` becomes
+unreachable for this engine too.
+
 ## Open item: UEFI terminal type TtyTerm (Option A)
 
 `VmProcessManager.SendInput`'s own UEFI escape-sequence allowlist (PR

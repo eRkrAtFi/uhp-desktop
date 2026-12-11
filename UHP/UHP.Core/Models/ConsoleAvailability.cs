@@ -17,6 +17,15 @@ public enum ConsoleAvailability
     /// <summary>A QEMU VM with Display == "gtk"/"sdl" - it owns its own
     /// window; there is nothing for this app to show.</summary>
     ExternalWindow,
+    /// <summary>Running, but this session's own engine instance never had
+    /// a live connection to the guest's console - reattached to an
+    /// already-running riscv-emu.exe by PID rather than having started it
+    /// itself, so there are no stdio pipes to read/write (see
+    /// RiscvEmuProcessManager.TryReattach's own remarks). Only riscv-emu
+    /// can return this today - VmProcessManager's own QEMU console is a
+    /// TCP socket (PR #11), which TryReattach there simply reconnects a
+    /// fresh client to.</summary>
+    NoLiveConsole,
     /// <summary>Not running, but a previous run's output was captured and
     /// is still available (VmService.GetLastRunInfo) - the Console tab can
     /// show it read-only instead of a dead end. Only VmService itself ever

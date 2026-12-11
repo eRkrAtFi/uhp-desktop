@@ -643,6 +643,10 @@ public partial class MainWindow : Window
                 _vmService.RecordTask("Console", item.Config.Name, false,
                     "Display is gtk/sdl - it shows its own window, not a console here. Edit the Environment and set Display to 'console' to change that.");
                 break;
+            case ConsoleAvailability.NoLiveConsole:
+                _vmService.RecordTask("Console", item.Config.Name, false,
+                    detail ?? "Live console is not available after reconnecting to this Environment.");
+                break;
         }
     }
 
@@ -835,18 +839,22 @@ public partial class MainWindow : Window
         if (item == null) return;
 
         var running = _vmService.IsRunning(item.Config);
+        var (consoleKind, _) = _vmService.GetConsoleAvailability(item.Config);
+        var noLiveConsole = consoleKind == ConsoleAvailability.NoLiveConsole;
         if (running && !_detailTerminalWasRunning) DetailConsoleTerminal.Clear();
         _detailTerminalWasRunning = running;
-        DetailConsoleTerminal.SetReadOnly(!running);
+        DetailConsoleTerminal.SetReadOnly(!running || noLiveConsole);
 
         var lastRun = _vmService.GetLastRunInfo(item.Config);
         ConsoleLastRunText.Text = BuildLastRunText(lastRun);
-        ConsoleLastRunText.Visibility = lastRun != null ? Visibility.Visible : Visibility.Collapsed;
+        ConsoleLastRunText.Visibility = !running && lastRun != null ? Visibility.Visible : Visibility.Collapsed;
 
-        ConsoleBannerBorder.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
-        ConsoleBannerText.Text = running ? "" : lastRun != null
-            ? "Stopped - showing the output of the last run (read-only). Power On starts a new run and opens here automatically."
-            : "Stopped - never run yet.";
+        ConsoleBannerBorder.Visibility = running && !noLiveConsole ? Visibility.Collapsed : Visibility.Visible;
+        ConsoleBannerText.Text = noLiveConsole
+            ? "Live console is not available after reconnecting to a riscv-emu environment. Output and input resume on the next Power On."
+            : running ? "" : lastRun != null
+                ? "Stopped - showing the output of the last run (read-only). Power On starts a new run and opens here automatically."
+                : "Stopped - never run yet.";
     }
 
     /// <summary>"Last run {time} - ran {duration} - exit code {code}", or

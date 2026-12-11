@@ -21,6 +21,12 @@ public class RunningRiscvEmu
     public required Process Process { get; init; }
     public RiscvEmuRunState State { get; set; } = RiscvEmuRunState.Running;
 
+    /// <summary>False only for a VM TryReattach picked back up by PID -
+    /// see ConsoleAvailability.NoLiveConsole's own remarks for why a
+    /// reattached process has no live stdio to read/write. True for every
+    /// VM this engine instance actually started itself via Start.</summary>
+    public bool HasLiveConsole { get; init; } = true;
+
     /// <summary>Set when this Environment was started with
     /// Debug.GdbEnabled - the actual resolved port (see
     /// VmProcessManager.RunningVm.GdbPort's own identical remarks).</summary>
@@ -179,10 +185,19 @@ public class RiscvEmuProcessManager : IEngine
     /// always null, regardless of run state.</summary>
     public Task<string?> GetGuestDetailAsync(EnvironmentConfig vm) => Task.FromResult<string?>(null);
 
-    /// <summary>Always Stream while running - riscv-emu's guest UART is
-    /// the only display this engine has ever had.</summary>
-    public (ConsoleAvailability kind, string? detail) GetConsoleAvailability(EnvironmentConfig vm) =>
-        IsRunning(vm.Id) ? (ConsoleAvailability.Stream, null) : (ConsoleAvailability.NotRunning, null);
+    /// <summary>Stream while running and this engine instance actually
+    /// started the process itself; NoLiveConsole while running but only
+    /// ever reattached to it by PID (see RunningRiscvEmu.HasLiveConsole's
+    /// own remarks) - riscv-emu's guest UART is the only display this
+    /// engine has ever had, but a reattached process has no live stdio to
+    /// show it over.</summary>
+    public (ConsoleAvailability kind, string? detail) GetConsoleAvailability(EnvironmentConfig vm)
+    {
+        if (!IsRunning(vm.Id)) return (ConsoleAvailability.NotRunning, null);
+        return _running.TryGetValue(vm.Id, out var running) && !running.HasLiveConsole
+            ? (ConsoleAvailability.NoLiveConsole, "Live console is not available after reconnecting to a riscv-emu environment. Output and input resume on the next Power On.")
+            : (ConsoleAvailability.Stream, null);
+    }
 
     public VmHardwareDescription GetHardwareDescription(EnvironmentConfig vm)
     {
@@ -489,11 +504,23 @@ public class RiscvEmuProcessManager : IEngine
     public int? GetLastExitCode(string vmId) => _lastExitCode.TryGetValue(vmId, out var code) ? code : null;
 
     /// <summary>Called once per VM at app startup (see MainWindow.LoadVms) -
-    /// mirrors VmProcessManager.TryReattach for the riscv-emu engine. Its
-    /// console has no live output or input either, for the same reason
-    /// VmProcessManager's reattached VMs don't: the original process's
-    /// stdio pipes belonged to the app instance that started it, not this
-    /// one.</summary>
+    /// mirrors VmProcessManager.TryReattach for the riscv-emu engine, but
+    /// unlike it, this one's console has no live output or input after
+    /// reattaching: this engine talks to the guest over the child
+    /// process's own stdio pipes (RedirectStandardInput/Output/Error in
+    /// Start, above), not a TCP socket - those pipe handles belong to the
+    /// app instance that originally called Process.Start, and there is no
+    /// OS mechanism for an unrelated process to obtain them after the
+    /// fact, however it refers to the exact same process by PID.
+    /// VmProcessManager's own reattach does not have this problem (see its
+    /// ConsolePort/RunningVm.ConsolePort remarks) - PR #11 moved QEMU's
+    /// guest console onto a local TCP socket specifically so a second
+    /// instance's TryReattach could open its own fresh client connection
+    /// to the same port, confirmed working end-to-end (uefi-shell,
+    /// reconnect after an app restart). Giving riscv-emu the same kind of
+    /// socket-based console (e.g. `--serial tcp:127.0.0.1:port` instead of
+    /// stdio) would close this gap the same way - tracked in
+    /// vision/NEXT.md, not done here.</summary>
     public bool TryReattach(EnvironmentConfig vm)
     {
         if (IsRunning(vm.Id)) return true;
@@ -533,6 +560,7 @@ public class RiscvEmuProcessManager : IEngine
             State = RiscvEmuRunState.Running,
             LastCpuTime = process.TotalProcessorTime,
             GdbPort = state.GdbPort,
+            HasLiveConsole = false,
         };
         _running[vm.Id] = running;
         process.EnableRaisingEvents = true;
