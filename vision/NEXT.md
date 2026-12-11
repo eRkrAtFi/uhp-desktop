@@ -364,6 +364,59 @@ invisible) - narrowing it to the specific COM-unavailable case is a
 separate, smaller fix worth doing in the same `fix/selftest-fake-checks`
 branch.
 
+## Known issue: a VM child process can die with whatever job object its launcher happens to be in
+
+Investigated 2026-12-11 while chasing a "riscv-emu.exe gone after closing
+UHP with no Force Stop row" report. `VmProcessManager`/
+`RiscvEmuProcessManager` start the guest via a plain
+`Process.Start(psi)` with no `JOB_OBJECT_LIMIT_BREAKAWAY_OK`/
+`CREATE_BREAKAWAY_FROM_JOB` request, and neither `UHP.Desktop` nor
+`UHP.Core` creates or assigns any Job Object of its own (confirmed via
+grep - the only Job Object code in the whole solution is
+`UHP.SelfTest/ProcessJobIsolation.cs`, explicitly scoped to
+`SelfTest.exe` only, by design - see its own header comment). So the
+app itself never kills a running VM when its window closes, on this
+branch or on `main` (confirmed via `git diff main...` - neither
+`VmProcessManager.cs` nor `RiscvEmuProcessManager.cs`'s process-start
+code changed in this phase, no `App.xaml.cs` close/exit handler exists
+either).
+
+The actual cause of that specific report was this session's own dev
+shell: a sandboxed tool-call PowerShell process is itself placed in a
+Job Object by the harness running it, confirmed directly
+(`IsProcessInJob` returned `true` for that shell's own PID). Windows
+puts every child of a process into its parent's job automatically
+unless the child explicitly breaks away - so `UHP.Desktop.exe` and, in
+turn, `riscv-emu.exe`, launched via `Start-Process` from that shell,
+silently inherited it, and both were gone (confirmed via
+`Get-CimInstance Win32_Process`) with no crash, no Force Stop, no exit
+event at all explaining it from the app's own side - consistent with
+the *shell's* job (not the app) tearing down its whole process tree
+independent of whether the app's window was ever closed.
+
+This is a real exposure, not just a dev-shell artifact: *any* launcher
+that happens to run `UHP.Desktop.exe` inside its own Job Object (a CI
+runner, a sandboxed shell, possibly some session-management tooling)
+would take the VM down with it the same way, silently, with nothing in
+`tasks.json` to explain it - exactly the failure mode a real user
+closing the app is never supposed to see (`VmProcessManager`'s own doc
+comments are explicit that a VM must survive the app closing).
+
+Proposed defense (not done in this PR, per explicit instruction): when
+starting a VM process (`VmProcessManager.Start`/
+`RiscvEmuProcessManager.Start`), request `CREATE_BREAKAWAY_FROM_JOB`
+explicitly (`Process.Start` has no direct support for extra creation
+flags - needs `CreateProcess` via P/Invoke, or `psi` plus a manual
+`SetInformationJobObject`/breakaway check, same low-level territory
+`ProcessJobIsolation.cs` already works in). If that fails with
+`ERROR_ACCESS_DENIED` (the ambient job forbids breakaway - some jobs
+are created with `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK` deliberately
+withheld), fall back to starting the process normally rather than
+failing the whole VM start, but log a visible warning that this VM may
+not survive the app's own process exiting - so the failure mode
+becomes an explained, visible warning instead of a silent, unexplained
+disappearance.
+
 ## Open item: UEFI terminal type TtyTerm (Option A)
 
 `VmProcessManager.SendInput`'s own UEFI escape-sequence allowlist (PR
