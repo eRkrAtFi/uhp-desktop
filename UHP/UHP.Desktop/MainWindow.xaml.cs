@@ -1075,15 +1075,18 @@ public partial class MainWindow : Window
             RedrawCpuHistory(selectedVm.Config.Id);
 
             var running = _vmService.IsRunning(selectedVm.Config);
-            // Running: the live, in-memory buffer (freshest). Stopped: the
-            // persisted last-run file when one exists - the live buffer
-            // alone would be empty for a VM that was already stopped
-            // before this app instance even started (see LastRunInfo's
-            // own remarks), even though its last run's output is still
-            // sitting on disk. Falls back to the live buffer if there is
-            // no last-run file at all (never run, or deleted) - never a
-            // hard error either way.
-            var seedBuffer = running
+            var noLiveConsole = _vmService.GetConsoleAvailability(selectedVm.Config).kind == ConsoleAvailability.NoLiveConsole;
+            // Running with a live console: the live, in-memory buffer
+            // (freshest). Stopped, or running-but-reattached-with-no-live-
+            // I/O (riscv-emu only - see ConsoleAvailability.NoLiveConsole's
+            // own remarks): the persisted last-run file when one exists -
+            // the live buffer alone would be empty for a VM that was
+            // already stopped (or already running, unattached) before this
+            // app instance even started, even though its last run's output
+            // is still sitting on disk. Falls back to the live buffer if
+            // there is no last-run file at all (never run, or deleted) -
+            // never a hard error either way.
+            var seedBuffer = running && !noLiveConsole
                 ? _vmService.GetConsoleBuffer(selectedVm.Config.Id)
                 : _vmService.GetLastRunInfo(selectedVm.Config)?.Output ?? _vmService.GetConsoleBuffer(selectedVm.Config.Id);
             DetailConsoleTerminal.Attach(_vmService, selectedVm.Config.Id, seedBuffer, selectedVm.Config.Debug.EnterSends);
