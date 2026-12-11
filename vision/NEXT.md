@@ -114,6 +114,24 @@ release and is tracked for a future `fix/guest-network` branch targeting
 
 ## Known issue: short-lived VM UX (Recent Tasks color, missed stop log, Console on Stopped)
 
+**Since 2026-12-11 (UX-1, `feature/console-tab`): fixed, except the
+template bullet.** `IEngine.StartAsync` now returns a structured
+`StartResult` (`StartOutcome.Started`/`RanToCompletion`/`Failed`) -
+Recent Tasks' own Power On row color comes from that, never from a
+second, later `IsRunning` check. `DetectUnexpectedStop` now records a
+stop that happens while Power On's own action is still in progress
+(three-way: exit code 0 -> "Ran to completion", nonzero -> "Exited"/
+`Warning`, unknown -> the original "Environment stopped" wording)
+instead of dropping it. Console is its own tab, backed by
+`LastRunStore` (one JSON file per VM, `AtomicFile`-written) - open
+read-only for a Stopped VM showing its last run's output and exit
+code, survives an app restart. `examples/uefi-hello`'s `hello.efi` now
+calls `RuntimeServices->ResetSystem(EfiResetShutdown, ...)` after the
+keypress instead of just returning, so "Press any key to exit" means
+an actual `Stopped` VM, SelfTest-covered end to end. **Still open**:
+the "Bare-metal / Embedded" template still doesn't hide the need to
+know about `-bios none` by hand - not in scope for this PR.
+
 Found while manually testing PR #14's own `-S`/`cont` fix against a real
 bare-metal-ELF Environment on QEMU (`examples/baremetal-hello/hello.elf`,
 which deliberately halts the whole VM within well under a second via the
@@ -440,6 +458,53 @@ kind of socket-based console - e.g. launch it with
 stdio-redirected pipes, so `TryReattach` can reconnect a fresh client
 the same way QEMU's already does, and `NoLiveConsole` becomes
 unreachable for this engine too.
+
+## Known issue: `UHP_SELFTEST_PAUSE_AT` blocks forever with no loud warning or timeout
+
+`UHP.SelfTest/Program.cs` (~line 225, PR #23, already on `main`): when
+`UHP_SELFTEST_PAUSE_AT=both-engines-running` is set, SelfTest prints one
+`Console.WriteLine` and then blocks forever (`while (true) { await
+Task.Delay(1000); }`), by design - an external script is meant to
+force-kill the whole process while both engines are confirmed alive,
+to check `KILL_ON_JOB_CLOSE` took both children down with it. Left set
+by accident (a stray environment variable from a prior manual run,
+inherited by a later `finish.ps1`/CI invocation that was never meant
+to pause), this hangs that run forever with nothing louder than a
+single line of console text scrolled past - no distinct warning, no
+self-timeout. Not fixed here, tracked only. Fix direction: a loud,
+repeated warning (not a single `Console.WriteLine`) plus a bounded own
+wait (e.g. a `WaitUntilAsync`-style loop with a timeout that fails the
+check instead of hanging) so an accidentally-set variable produces a
+clear, fast failure instead of an indefinite hang.
+
+## Known issue: WebView2CompositionControl tried and reverted - no measurable benefit once Console moved out of the ScrollViewer
+
+UX-1 tried swapping `TerminalControl.xaml`'s `wv2:WebView2` for
+`wv2:WebView2CompositionControl` (needs `net8.0-windows10.0.17763.0`,
+not plain `net8.0-windows` - a WinRT-backed control), reasoning that
+its DirectComposition/Visual-layer rendering would avoid WebView2's
+whole class of HWND-airspace issue generally, not just the one bug
+actually seen (Console painting over Recent Tasks while the page
+scrolled - already fixed by moving Console into its own tab, outside
+any `ScrollViewer`, so it is never a sibling of a scrolling panel at
+all any more). Measured under an output flood (`dmesg; seq 1 200000`
+over a live riscv-emu Linux console, host-side `UHP.Desktop.exe` +
+`msedgewebview2.exe` combined CPU, 25 s sampling window):
+
+| Variant | UHP.Desktop.exe | WebView2 (all procs) | Combined | Input latency |
+|---|---|---|---|---|
+| WebView2CompositionControl | 22.9% | 34.2% | 57.1% | instant, snappy |
+| Plain WebView2 | 19.1% | 33.2% | 52.2% | instant, snappy |
+
+Plain `WebView2` used *less* combined CPU, not more, and input latency
+was indistinguishable between the two. Kept plain `WebView2`
+(`TerminalControl.xaml`, reverted) - no measured benefit remained once
+the real airspace bug already had its own, separate fix, and
+Composition costs a WinRT-versioned TFM (`net8.0-windows10.0.17763.0`
+instead of plain `net8.0-windows`: ~23 MB larger self-contained `.exe`,
+~6 MB larger portable zip) for no upside this app actually needs. Worth
+revisiting only if a *new*, still-unfixed airspace symptom turns up
+somewhere Console's own tab restructuring doesn't reach.
 
 ## Open item: UEFI terminal type TtyTerm (Option A)
 
