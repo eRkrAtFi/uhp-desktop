@@ -73,6 +73,11 @@ void Skip(string label, string reason)
     Console.WriteLine($"SKIP - {label}: {reason}");
 }
 
+// The compiler embeds the absolute source path at compile time via
+// CallerFilePath - used by the "every assertion goes through Check()"
+// meta-check below to read this file's own text at runtime.
+static string ThisFilePath([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
+
 // CheckKnownFail (the one-off quarantine for issue #13's own eth0/DHCP
 // failure) lived here - removed now that guest-images-v2 fixes the
 // underlying cause and Scenario 3 above uses a plain Check again.
@@ -100,6 +105,85 @@ var qemuDir = Path.GetFullPath(args.Length > 0 ? args[0] : @"C:\Program Files\qe
 var riscvEmuDir = Path.GetFullPath(args.Length > 1 ? args[1] : Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "riscv-emu"));
 Console.WriteLine($"QEMU dir: {qemuDir}");
 Console.WriteLine($"LooksLikeQemuDir: {QemuLocator.LooksLikeQemuDir(qemuDir)}");
+
+Console.WriteLine("\n--- Meta: every NEW assertion in this file's own source goes through Check(), never a bare print shaped like one (see Check()'s own remarks above) ---");
+// Prevents the exact anti-pattern found and partly fixed elsewhere in
+// this same change (the AtomicFile checks) from creeping back in: a
+// bare Console.WriteLine that looks like a Check() result but isn't one
+// counts toward nothing and fails silently. Scans this file's own
+// source text at runtime for the literal marker Check() always prints -
+// built up via concatenation below, deliberately never spelled out
+// contiguously here or in the code, so this very check does not flag
+// its own source as an offender.
+//
+// KnownPreExistingSites is a ratchet, not an amnesty: the 32 sites
+// tracked in vision/NEXT.md's own "32 assertions that never call
+// Check()" entry, not converted here because that is a separate,
+// larger change (fix/selftest-fake-checks, right after UX-1). Matched
+// by each line's own exact trimmed text, not line number, so an
+// unrelated edit elsewhere in the file can never accidentally exempt a
+// new, different bare assertion. Remove an entry here in the SAME
+// commit that actually converts it to a real Check() call - leaving it
+// here afterward would just silently stop checking that line at all,
+// not catch a regression on it.
+{
+    var marker = "(" + "expected:";
+    var knownPreExistingSites = new HashSet<string>
+    {
+        @"Console.WriteLine($""Holder TryAcquire for dirA succeeds: {holder.Acquired} (expected: True)"");",
+        @"Console.WriteLine($""TryAcquireWaitingForExit against a holder with no visible window that never releases: still fails after waiting out the full timeout: {!neverReleased.Acquired && waitedFullTimeout} (expected: True)"");",
+        @"Console.WriteLine($""TryAcquireWaitingForExit succeeds once the holder actually releases, well before a longer timeout runs out: {releasedInTime.Acquired && retryElapsed < TimeSpan.FromSeconds(2)} (expected: True, actual elapsed: {retryElapsed.TotalMilliseconds:0}ms)"");",
+        @"Console.WriteLine($""UEFI application (.efi) visible for Kind == UefiApplication: {IsVisible(efiAppField, uefiEnv)} (expected: True)"");",
+        @"Console.WriteLine($""UEFI application (.efi) hidden otherwise: {!IsVisible(efiAppField, plainEnv)} (expected: True)"");",
+        @"Console.WriteLine($""UEFI application (.efi) is NOT required even when visible - empty is valid (falls back to the UEFI Shell): {!IsRequiredNow(efiAppField, uefiEnv)} (expected: True)"");",
+        @"Console.WriteLine($""UEFI code/vars required once UefiProfile is set: {IsRequiredNow(codeField, uefiEnv) && IsRequiredNow(varsField, uefiEnv)} (expected: True)"");",
+        @"Console.WriteLine($""UEFI code/vars NOT required for a plain Environment: {!IsRequiredNow(codeField, plainEnv) && !IsRequiredNow(varsField, plainEnv)} (expected: True)"");",
+        @"Console.WriteLine($""Machine type required once UefiProfile is set (on top of DependsOn's own Architecture-based check): {IsRequiredNow(machineTypeField, uefiEnv)} (expected: True)"");",
+        @"Console.WriteLine($""Workload.SupportsGracefulShutdown for UefiApplication: {!new Workload { Kind = WorkloadKind.UefiApplication }.SupportsGracefulShutdown} (expected: True - i.e. SupportsGracefulShutdown itself is False)"");",
+        @"Console.WriteLine($""riscv-emu schema has no Firmware.UefiProfile field: {!riscvSchema.Any(f => f.Key == ""Firmware.UefiProfile"")} (expected: True)"");",
+        @"Console.WriteLine($""Architecture = x86_64: {templateVm.Platform.Architecture == ""x86_64""} (expected: True)"");",
+        @"Console.WriteLine($""Machine type = q35: {templateVm.Platform.MachineType == ""q35""} (expected: True)"");",
+        @"Console.WriteLine($""Workload.Kind = UefiApplication: {templateVm.Workload.Kind == WorkloadKind.UefiApplication} (expected: True)"");",
+        @"Console.WriteLine($""Firmware.UefiProfile = OVMF: {templateVm.Firmware.UefiProfile == ""OVMF""} (expected: True)"");",
+        @"Console.WriteLine($""Debug.Display = console (not the plain \""gtk\"" default): {templateVm.Debug.Display == ""console""} (expected: True)"");",
+        @"Console.WriteLine($""hello.efi's own output appears in the serial console: {firstOutput.Contains(""Hello from UEFI!"")} (expected: True)"");",
+        @"Console.WriteLine($""NVRAM file created on first start: {File.Exists(nvramPath)} (expected: True)"");",
+        @"Console.WriteLine($""NVRAM file NOT recreated on a second start (synthetic marker survives): {stillHasMarker} (expected: True)"");",
+        @"Console.WriteLine($""NVRAM file deleted by Reset: {!File.Exists(nvramPath)} (expected: True)"");",
+        @"Console.WriteLine($""Reset copied a fresh NVRAM file from the vars template again (synthetic marker gone): {markerGoneAfterReset} (expected: True)"");",
+        @"Console.WriteLine($""No .efi configured lands in an actual UEFI Shell: {shellOutput.Contains(""UEFI Interactive Shell"")} (expected: True)"");",
+        @"Console.WriteLine($""\""ver\"" + Enter (CR) actually submits and runs in the UEFI Shell: {uefiService.GetConsoleBuffer(shellVm.Id).Contains(""UEFI v2."")} (expected: True)"");",
+        @"Console.WriteLine($""Ctrl+C delivered with no ill effect: {uefiService.GetState(shellVm) == VmState.Running} (expected: True)"");",
+        @"Console.WriteLine($""TryReattach (second app instance) reconnects a console-mode Environment's own console socket: {reconnected} (expected: True)"");",
+        @"Console.WriteLine($""Live console output flows again through the reconnected (second instance's own) socket: {secondInstanceUefiService.GetConsoleBuffer(shellVm.Id).Contains(""UEFI v2."")} (expected: True)"");",
+        @"Console.WriteLine($""NVRAM persistence, full round trip via ForceStop (setvar -> stop -> restart -> survives -> Reset -> gone): {forceStopOk} (expected: True)"");",
+        @"Console.WriteLine($""NVRAM persistence, full round trip via a clean QMP quit (setvar -> stop -> restart -> survives -> Reset -> gone): {cleanQuitOk} (expected: True)"");",
+        @"Console.WriteLine($""RecycleBin.Delete returned success: {deleted} (expected: True)"");",
+        @"Console.WriteLine($""File gone from its original path: {!File.Exists(recycleTestFile)} (expected: True)"");",
+        @"Console.WriteLine($""The deleted file is actually present in the Recycle Bin (not just gone): {found} (expected: True)"");",
+        @"Console.WriteLine($""RecycleBin.Delete on an already-nonexistent path still reports success: {RecycleBin.Delete(recycleTestFile)} (expected: True)"");",
+    };
+
+    var selfLines = File.ReadAllLines(ThisFilePath());
+    var offenders = new List<string>();
+    var matchedKnown = new HashSet<string>();
+    for (var i = 0; i < selfLines.Length; i++)
+    {
+        var line = selfLines[i];
+        if (!line.Contains(marker)) continue;
+        if (line.Contains("label}: {actual} " + marker)) continue; // Check()'s own formatting line
+        if (line.Contains("Check(")) continue;
+        var trimmed = line.Trim();
+        if (trimmed.StartsWith("@\"")) continue; // a verbatim-string entry inside knownPreExistingSites itself, not a real line of code
+        if (knownPreExistingSites.Contains(trimmed)) { matchedKnown.Add(trimmed); continue; }
+        offenders.Add($"line {i + 1}: {trimmed}");
+    }
+    if (matchedKnown.Count < knownPreExistingSites.Count)
+        Console.WriteLine($"NOTE: {knownPreExistingSites.Count - matchedKnown.Count} previously-tracked pre-existing site(s) no longer found verbatim - if converted to Check(), remove them from knownPreExistingSites; if only reworded, update the entry here to match.");
+    if (offenders.Count > 0)
+        Console.WriteLine("New offending line(s), not already tracked in vision/NEXT.md:\n  " + string.Join("\n  ", offenders));
+    Check(offenders.Count == 0, true, $"No NEW bare marker-shaped assertion outside Check() ({offenders.Count} found, {matchedKnown.Count}/{knownPreExistingSites.Count} already-tracked pre-existing sites excluded - see vision/NEXT.md)");
+}
 
 // Decisive-crash-test checkpoint for verify-job-object-kill.ps1: starts a
 // throwaway QEMU VM and a throwaway RiscvEmu VM side by side, confirms
@@ -2776,21 +2860,21 @@ Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bi
     // saved back over it.
     var atomicPath = Path.Combine(scratchDir, "selftest-atomic.json");
     AtomicFile.WriteAllTextAtomic(atomicPath, "{\"a\":1}");
-    Console.WriteLine($"WriteAllTextAtomic produced the expected content: {File.ReadAllText(atomicPath) == "{\"a\":1}"} (expected: True)");
-    Console.WriteLine($"No leftover .tmp file after a normal write: {!File.Exists(atomicPath + ".tmp")} (expected: True)");
+    Check(File.ReadAllText(atomicPath) == "{\"a\":1}", true, "WriteAllTextAtomic produced the expected content");
+    Check(!File.Exists(atomicPath + ".tmp"), true, "No leftover .tmp file after a normal write");
 
     const string corruptContent = "{ this is not valid json";
     File.WriteAllText(atomicPath, corruptContent);
     AtomicFile.QuarantineCorruptFile(atomicPath);
     var bakPath = atomicPath + ".bak";
-    Console.WriteLine($"QuarantineCorruptFile copied the corrupt content to .bak: {File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent} (expected: True)");
+    Check(File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent, true, "QuarantineCorruptFile copied the corrupt content to .bak");
 
     // The actual end-to-end shape every store (TaskHistoryStore,
     // EnvironmentStore, DiskRegistryStore, AppSettings) now follows: a
     // fresh/default value gets saved right back over the corrupt file
     // the moment anything changes - .bak must survive exactly that.
     AtomicFile.WriteAllTextAtomic(atomicPath, "{\"a\":2}");
-    Console.WriteLine($"A later legitimate save does not touch the .bak made from the earlier corruption: {File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent} (expected: True)");
+    Check(File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent, true, "A later legitimate save does not touch the .bak made from the earlier corruption");
 
     Directory.Delete(scratchDir, recursive: true); // this test's own temp scratch dir, not user data - a plain delete is correct here
 }

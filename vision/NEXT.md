@@ -295,6 +295,75 @@ rather than leaving it permanently skipped - options, not yet tried:
   to crash), at the cost of not being a real end-to-end test of lldb/gdb
   interoperability specifically.
 
+## Known issue: UHP.SelfTest has 32 assertions that never call Check()
+
+Found while auditing `UHP.SelfTest/Program.cs` for a different, related
+problem (silent "skipping" sites not being counted - see
+`fix(selftest): every "skipping" site is counted, not silently
+invisible`, UX-1). A broader grep for the same output shape as
+`Check()`'s own formatting - the literal text `(expected:` appearing
+outside any `Check(...)` call - turned up call sites that print
+exactly that text via a bare `Console.WriteLine`, but never actually
+call `Check()`. A failing assertion at one of these sites prints as
+ordinary console text and affects neither `passCount`/`failCount` nor
+the exit code - precisely the anti-pattern this file's own top-of-file
+comment on `Check()` already warns against, just not actually
+eliminated at these sites. The first pass at counting these (reported
+live, mid-session) undercounted by anchoring the grep to an exact
+`"(expected: True)"`/`"(expected: False)"` closing shape, missing two
+sites whose text continues past `True`/`False` before the closing
+paren (e.g. `(expected: True, actual elapsed: ...)`,
+`(expected: True - i.e. ... is False)`) - the real original total was
+36. 4 of those (the `AtomicFile` ones, directly relevant to UX-1's own
+`AtomicFile`/`LastRunStore` changes) were converted to real `Check()`
+calls in UX-1 itself, with no weakened expectations and no failures
+found (`227 PASS / 0 FAIL`, confirmed live). **A new SelfTest meta-check
+now gates the remaining 32** so none of them, and no new site like
+them, goes unnoticed again (see the entry on `UHP.SelfTest` guards
+itself below) - it currently reports all 32 as a known, pre-existing
+baseline, not yet a hard failure. The 32 are tracked here for a
+dedicated `fix/selftest-fake-checks` branch right after UX-1 - **when
+converting them, the expectation must never be weakened to make a
+newly-real check pass; a check that starts failing once converted is a
+finding to report, not a reason to adjust what it asserts.** Line
+numbers below are as of UX-1's own HEAD on `feature/console-tab` and
+will drift with further edits - re-grep (the meta-check's own source,
+`grep -n "Program.cs"`, prints the exact offending lines directly) and
+also remove each fixed site from `KnownPreExistingSites` in that
+meta-check once converted, rather than trusting these numbers blindly.
+
+- 1266, 1271, 1280 - `SingleInstanceGuard` holder-acquisition checks
+  (3 - one more than first reported, missed by the narrower grep
+  above).
+- 1980-1993 (8 sites) - UEFI template-defaults / field-visibility
+  checks (`IsVisible`/`IsRequiredNow`, `SupportsGracefulShutdown` for
+  `UefiApplication`, riscv-emu schema has no `Firmware.UefiProfile`).
+- 2020-2029 (5 sites) - Firmware/UEFI template defaults (Architecture/
+  MachineType/Workload.Kind/UefiProfile/Debug.Display).
+- 2261-2434 (9 sites) - UEFI Shell/console checks: `hello.efi`'s own
+  output, NVRAM file creation/survival/reset-deletion, UEFI Shell
+  banner/`ver` command output, Ctrl+C no-ill-effect, `TryReattach`
+  console reconnection (both the reconnect itself and live output
+  flowing again afterward).
+- 2587, 2595 - NVRAM persistence full round trips (via `ForceStop` and
+  via a clean QMP quit).
+- 2749-2798 (4 sites) - Real user data protection checks:
+  `RecycleBin.Delete`'s own success and the file actually leaving its
+  original path, the deleted file actually present in the Recycle
+  Bin's own contents, and `RecycleBin.Delete` on an already-nonexistent
+  path still reporting success. Sensitive: these exist specifically to
+  prove CLAUDE.md's own "Real user data" deletion guarantees hold.
+
+Also flagged while converting the `AtomicFile` sites, not itself one
+of the 32: the Recycle Bin content check's own `catch (Exception ex)`
+(~line 2760) swallows *any* exception as a legitimate "Shell.Application
+COM not available" skip, not just that specific case - could just as
+easily hide a real regression in the reflection calls it wraps. Left
+broad for now (now at least counted via `Skip()`, no longer silently
+invisible) - narrowing it to the specific COM-unavailable case is a
+separate, smaller fix worth doing in the same `fix/selftest-fake-checks`
+branch.
+
 ## Open item: UEFI terminal type TtyTerm (Option A)
 
 `VmProcessManager.SendInput`'s own UEFI escape-sequence allowlist (PR
