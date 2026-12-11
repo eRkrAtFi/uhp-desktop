@@ -354,8 +354,39 @@
                                         </Setter.Value>
                                     </Setter>
                                 </Style>
-                                <Style TargetType="TabPanel">
-                                    <Setter Property="Background" Value="{StaticResource PanelBg}"/>
+                                <!-- Not a Style TargetType="TabPanel" any more - the built-in
+                                     TabPanel's own internal arrange-clip (LayoutInformation.
+                                     GetLayoutClip, confirmed directly, reproduced in total
+                                     isolation outside this app too) comes out exactly
+                                     ActualWidth-Margin.Left wide per TabItem instead of the
+                                     full ActualWidth - it appears to double-count each child's
+                                     own left Margin (the one right above, 20,0,0,0) when
+                                     computing that clip, cutting the tail off every header's
+                                     own text ("Summary" -> "Summ") even though every other
+                                     layout property (ActualWidth, DesiredSize, TextTrimming,
+                                     Clip, TextWrapping) reports completely correct, unclipped
+                                     values throughout. A plain horizontal StackPanel as the
+                                     header host does not have this bug - standard, simple
+                                     Margin handling, confirmed by swapping it in. -->
+                                <Style TargetType="TabControl">
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="TabControl">
+                                                <Grid Background="{TemplateBinding Background}">
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto"/>
+                                                        <RowDefinition Height="*"/>
+                                                    </Grid.RowDefinitions>
+                                                    <StackPanel x:Name="HeaderPanel" Grid.Row="0" Orientation="Horizontal"
+                                                                IsItemsHost="True" Background="{StaticResource PanelBg}"/>
+                                                    <Border Grid.Row="1" BorderThickness="{TemplateBinding BorderThickness}"
+                                                            BorderBrush="{TemplateBinding BorderBrush}" Padding="{TemplateBinding Padding}">
+                                                        <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"/>
+                                                    </Border>
+                                                </Grid>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
                                 </Style>
                             </TabControl.Resources>
 
