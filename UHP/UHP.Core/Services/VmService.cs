@@ -68,6 +68,25 @@ public class VmService : IVmService, IDisposable
     private readonly Dictionary<string, string> _inProgressAction = new();
     private readonly object _busyLock = new();
 
+    // Force Stop (Process.Kill) is near-instant - EndAction already runs,
+    // clearing _inProgressAction, a short moment before the OS's own
+    // Process.Exited notification actually arrives (an async callback on
+    // a different thread). Without this, that late-arriving StateChanged
+    // reaches DetectUnexpectedStop with GetInProgressAction already back
+    // to null, so its own in-progress guard no longer applies, and it
+    // records a second, duplicate row for the exact same stop Force
+    // Stop's own RecordInstant already recorded - confirmed directly as
+    // a real race, not a hypothetical, by UHP.SelfTest's own dedicated
+    // regression check. Shut Down is deliberately NOT included here: its
+    // own ACPI request does not reliably cause an immediate transition
+    // (the guest decides if/when), so a later, separate stop is still
+    // supposed to get DetectUnexpectedStop's own row - see ShutdownAsync's
+    // own remarks. Cleared at the start of the VM's next StartAsync too,
+    // so a flag that is somehow never consumed (the process was already
+    // gone, no Exited event ever fires) cannot leak into suppressing an
+    // unrelated, later stop after a restart.
+    private readonly HashSet<string> _suppressNextDetectedStop = new();
+
     // Recent Tasks (Phase 4) - see ITaskHistory's own remarks. _lastKnownState
     // is this service's own copy of "what did GetState(vm) last report",
     // used only to detect a transition INTO Stopped nobody here asked for
@@ -217,6 +236,14 @@ public class VmService : IVmService, IDisposable
             // two.
             var inProgress = GetInProgressAction(vm.Id);
             if (inProgress != null && inProgress != "Power On") continue;
+
+            // See _suppressNextDetectedStop's own remarks - Force Stop's
+            // own row for THIS exact transition may already have been
+            // recorded a moment ago, even though the in-progress check
+            // above no longer sees anything in progress (EndAction
+            // already ran). Removed, not just read, so it is consumed at
+            // most once per Force Stop.
+            lock (_busyLock) { if (_suppressNextDetectedStop.Remove(vm.Id)) continue; }
 
             var (status, name, result) = DescribeStop(vm);
             _history.RecordInstant(name, vm.Name, status, result);
@@ -491,6 +518,13 @@ public class VmService : IVmService, IDisposable
             // actual start.
             lock (_consoleBuffersLock) _consoleBuffers.Remove(vm.Id);
 
+            // See _suppressNextDetectedStop's own remarks - a flag left
+            // over from a previous run's own Force Stop (one that, for
+            // whatever reason, never got consumed by a matching
+            // StateChanged) must never suppress THIS run's own eventual
+            // stop.
+            lock (_busyLock) _suppressNextDetectedStop.Remove(vm.Id);
+
             // This run's own start time - only ever set for a run this
             // VmService instance itself started, which is exactly what
             // makes a missing entry (a VM reattached already-running)
@@ -549,6 +583,16 @@ public class VmService : IVmService, IDisposable
             // RecordInstant's "started and completed at once" fits better
             // than a Running row that would never actually be visible.
             _history.RecordInstant("Force Stop", vm.Name, !IsRunning(vm), message);
+            // See _suppressNextDetectedStop's own remarks - set
+            // unconditionally (even if the kill itself somehow failed, or
+            // the process was already not running) rather than only on a
+            // confirmed success: the worst case of setting it needlessly
+            // is a real, later, unrelated stop for this same vmId getting
+            // its own row silently dropped, but that can only happen if
+            // this same VM is restarted AND stops again before this flag
+            // is ever consumed - and StartAsync clears it on every new
+            // run anyway, closing that window.
+            lock (_busyLock) _suppressNextDetectedStop.Add(vm.Id);
             return message;
         }
         finally { EndAction(vm.Id); }

@@ -1108,10 +1108,15 @@ Console.WriteLine("\n--- Idempotency guards (bug report: double-clicking Console
         // DetectUnexpectedStop's row (if it wrongly fired too) is recorded
         // asynchronously from a separate StateChanged subscriber - give it
         // a real window before counting, not just the instant ForceStop
-        // itself returns.
+        // itself returns. Counts everything except the initial "Power On"
+        // row (always present, not part of what this is checking) rather
+        // than asserting a fixed total - a clearer match for the actual
+        // claim ("exactly one row for the STOP itself") than a count that
+        // would also have to track how many other rows this VM happens
+        // to have picked up along the way.
         await Task.Delay(1000);
-        var forceStopRows = guardService.GetRecentTasks().Count(t => t.Target == forceStopVm.Name);
-        Check(forceStopRows == 1, true, "Force Stop still produces exactly one Recent Tasks row for this VM, not a second row from DetectUnexpectedStop", $" (actual: {forceStopRows})");
+        var forceStopRows = guardService.GetRecentTasks().Count(t => t.Target == forceStopVm.Name && t.Name != "Power On");
+        Check(forceStopRows == 1, true, "Force Stop still produces exactly one Recent Tasks row for this VM's stop, not a second row from DetectUnexpectedStop", $" (actual: {forceStopRows})");
 
         var shutdownVmNoDup = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-no-dup-shutdown", Platform = new Platform { Architecture = "x86_64", MemoryMB = 128, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "none" } };
         Console.WriteLine(await guardService.StartAsync(shutdownVmNoDup, settings));
@@ -1121,12 +1126,15 @@ Console.WriteLine("\n--- Idempotency guards (bug report: double-clicking Console
         // returns near-instantly without waiting for the guest to
         // actually stop, so the VM is still Running right after this -
         // which is fine, this only needs ShutdownAsync's own CompleteTask
-        // to have recorded its one row.
+        // to have recorded its one row. Unlike Force Stop, nothing here
+        // is expected to ALSO appear from DetectUnexpectedStop - this
+        // guest never actually stops on its own (no power button driver),
+        // so there is no real transition for it to react to at all.
         var shutdownResultNoDup = await guardService.ShutdownAsync(shutdownVmNoDup, settings);
         Console.WriteLine($"ShutdownAsync (no disk/no OS - ACPI request only): \"{shutdownResultNoDup.Message}\"");
         await Task.Delay(1000);
-        var shutdownRows = guardService.GetRecentTasks().Count(t => t.Target == shutdownVmNoDup.Name);
-        Check(shutdownRows == 1, true, "Shut Down still produces exactly one Recent Tasks row for this VM, not a second row from DetectUnexpectedStop", $" (actual: {shutdownRows})");
+        var shutdownRows = guardService.GetRecentTasks().Count(t => t.Target == shutdownVmNoDup.Name && t.Name != "Power On");
+        Check(shutdownRows == 1, true, "Shut Down still produces exactly one Recent Tasks row for this VM's stop, not a second row from DetectUnexpectedStop", $" (actual: {shutdownRows})");
         Console.WriteLine(guardService.ForceStop(shutdownVmNoDup));
     }
     else
