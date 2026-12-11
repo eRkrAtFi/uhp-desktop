@@ -53,6 +53,26 @@ bool Check(bool actual, bool expected, string label, string note = "")
     return ok;
 }
 
+// Same gate reasoning as Check() above, for the OTHER way a real problem
+// used to go unnoticed: a prerequisite-missing "skipping" message was
+// just a Console.WriteLine, counted nowhere - a genuinely missing
+// prerequisite (QEMU not installed, an example not built yet) and an
+// actual regression (a check that should have run just silently not
+// running, for any reason) printed the exact same kind of line and were
+// indistinguishable in the one place anyone actually reads: the final
+// summary. Every "skipping" site in this file must go through this
+// instead of a bare Console.WriteLine, same rule as Check() itself -
+// skipReasons prints as its own section right before the final summary
+// line, so a skip is never silently invisible from it either.
+var skipCount = 0;
+var skipReasons = new List<string>();
+void Skip(string label, string reason)
+{
+    skipCount++;
+    skipReasons.Add($"{label}: {reason}");
+    Console.WriteLine($"SKIP - {label}: {reason}");
+}
+
 // CheckKnownFail (the one-off quarantine for issue #13's own eth0/DHCP
 // failure) lived here - removed now that guest-images-v2 fixes the
 // underlying cause and Scenario 3 above uses a plain Check again.
@@ -131,7 +151,7 @@ if (QemuLocator.LooksLikeQemuDir(qemuDir) && RiscvEmuLocator.LooksLikeRiscvEmuDi
 }
 else
 {
-    Console.WriteLine("\nSkipping the decisive-crash-test checkpoint (QEMU and/or riscv-emu not found) - verify-job-object-kill.ps1 cannot run against this environment.");
+    Skip("Decisive crash-test checkpoint", "QEMU and/or riscv-emu not found - verify-job-object-kill.ps1 cannot run against this environment.");
 }
 
 var archs = QemuLocator.ListArchitectures(qemuDir);
@@ -221,7 +241,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
     var initrdPath = Path.Combine(riscvEmuDir, "boot", "initramfs.cpio.gz");
     if (!File.Exists(kernelPath))
     {
-        Console.WriteLine($"No kernel Image found at '{kernelPath}' - skipping.");
+        Skip("riscv-emu pause/reattach check", $"No kernel Image found at '{kernelPath}'.");
     }
     else
     {
@@ -550,7 +570,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
 }
 else
 {
-    Console.WriteLine($"riscv-emu.exe or boot\\firmware.bin not found in '{riscvEmuDir}' - skipping. Pass it as a second argument to `dotnet run` if it lives elsewhere.");
+    Skip("riscv-emu-based checks", $"riscv-emu.exe or boot\\firmware.bin not found in '{riscvEmuDir}'. Pass it as a second argument to `dotnet run` if it lives elsewhere.");
 }
 
 Console.WriteLine("\n--- Machine type (ARCHITECTURE_AUDIT.md recommendation #3) ---");
@@ -578,7 +598,7 @@ if (QemuLocator.ListArchitectures(qemuDir).Contains("aarch64", StringComparer.Or
 }
 else
 {
-    Console.WriteLine("qemu-system-aarch64.exe not found in this QEMU install - skipping.");
+    Skip("aarch64 QEMU scenario", "qemu-system-aarch64.exe not found in this QEMU install.");
 }
 
 Console.WriteLine("\n--- QMP timeout (ARCHITECTURE_AUDIT.md recommendation #4) ---");
@@ -687,6 +707,7 @@ Console.WriteLine("\n--- VNC headless display mode ---");
 // connection, before the client sends anything, is "RFB <version>\n" -
 // reading that back is a much stronger check than "the port accepted a
 // connection" (lots of things would).
+if (QemuLocator.LooksLikeQemuDir(qemuDir))
 {
     var vncVm = new EnvironmentConfig { Name = "selftest-vnc", Platform = new Platform { Architecture = "x86_64", MemoryMB = 256, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "vnc" } };
     var vncManager = new VmProcessManager();
@@ -694,13 +715,16 @@ Console.WriteLine("\n--- VNC headless display mode ---");
 
     var endpoint = vncManager.GetVncEndpoint(vncVm.Id);
     Console.WriteLine($"GetVncEndpoint: {endpoint}");
-    if (endpoint == null)
+    // QEMU is already confirmed present (the outer guard above) - a null
+    // endpoint here is a real regression in VNC display mode itself, not
+    // a missing prerequisite, so this is a FAIL, not a skip. Previously
+    // this printed "skipping" for a null endpoint with no outer QEMU
+    // guard at all, making a genuinely broken VNC display indistinguishable
+    // from "QEMU is not installed" in the one place anyone actually reads
+    // (the final PASS/FAIL summary).
+    if (Check(endpoint != null, true, "VNC endpoint reported while QEMU is present"))
     {
-        Console.WriteLine("No VNC endpoint reported - skipping the protocol check.");
-    }
-    else
-    {
-        var parts = endpoint.Split(':');
+        var parts = endpoint!.Split(':');
         using var tcp = new TcpClient();
         await tcp.ConnectAsync(parts[0], int.Parse(parts[1]));
         var buffer = new byte[12];
@@ -712,6 +736,10 @@ Console.WriteLine("\n--- VNC headless display mode ---");
     Console.WriteLine(vncManager.ForceStop(vncVm));
     await Task.Delay(300);
     Console.WriteLine($"State after force stop: {vncManager.GetState(vncVm.Id)}");
+}
+else
+{
+    Skip("VNC headless display mode", $"{qemuDir} is not a QEMU install.");
 }
 
 Console.WriteLine("\n--- Disk image creation (qemu-img) ---");
@@ -854,14 +882,14 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
         }
         else
         {
-            Console.WriteLine($"No initramfs found at '{facadeInitrdPath}' - skipping the real graceful-shutdown test.");
+            Skip("Engine facade: riscv-emu graceful shutdown", $"No initramfs found at '{facadeInitrdPath}'.");
         }
     }
     else
     {
-        Console.WriteLine(RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir)
-            ? $"No kernel Image found at '{facadeKernelPath}' - skipping the riscv-emu half of the facade test."
-            : "riscv-emu not found - skipping the riscv-emu half of the facade test.");
+        Skip("Engine facade: riscv-emu half", RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir)
+            ? $"No kernel Image found at '{facadeKernelPath}'."
+            : "riscv-emu not found.");
     }
 
     if (QemuLocator.LooksLikeQemuDir(qemuDir))
@@ -910,7 +938,7 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
     }
     else
     {
-        Console.WriteLine("QEMU not found - skipping the QEMU half of the facade test.");
+        Skip("Engine facade: QEMU half", "QEMU not found.");
     }
 }
 
@@ -979,7 +1007,7 @@ Console.WriteLine("\n--- Recent Tasks: a VM's process exiting on its own is reco
     var kernelPath = Path.Combine(riscvEmuDir, "boot", "KernelImage");
     if (!RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir) || !File.Exists(kernelPath))
     {
-        Console.WriteLine("riscv-emu not found - skipping.");
+        Skip("DetectUnexpectedStop (riscv-emu)", "riscv-emu not found.");
     }
     else
     {
@@ -1139,7 +1167,7 @@ Console.WriteLine("\n--- Idempotency guards (bug report: double-clicking Console
     }
     else
     {
-        Console.WriteLine("QEMU not found - skipping the action-in-progress half of this test.");
+        Skip("Force Stop / Shut Down no-duplicate-row check", "QEMU not found.");
     }
 }
 
@@ -1991,7 +2019,7 @@ Console.WriteLine("\n--- \"Firmware / UEFI\" New Environment template: ApplyUefi
     }
     else
     {
-        Console.WriteLine($"{qemuDir} is not a QEMU install - skipping the OvmfLocator file-existence checks (Display/Architecture/MachineType/Kind above still ran).");
+        Skip("OvmfLocator file-existence checks", $"{qemuDir} is not a QEMU install (Display/Architecture/MachineType/Kind above still ran).");
     }
 }
 
@@ -2000,7 +2028,7 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
     var elfPath = Path.Combine(riscvEmuDir, "examples", "baremetal-hello", "hello.elf");
     if (!File.Exists(elfPath))
     {
-        Console.WriteLine($"{elfPath} not built - run `make baremetal-hello` in riscv-emu first. Skipping.");
+        Skip("Bare-metal ELF Environment (both engines)", $"{elfPath} not built - run `make baremetal-hello` in riscv-emu first.");
     }
     else
     {
@@ -2061,7 +2089,7 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
         }
         else
         {
-            Console.WriteLine($"QEMU not found in '{qemuDir}' - skipping the QEMU leg of this comparison.");
+            Skip("Bare-metal ELF UART comparison (QEMU leg)", $"QEMU not found in '{qemuDir}'.");
         }
 
         // The specific regression this guards: QEMU's QMP channel racing
@@ -2145,15 +2173,15 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
 
     if (!File.Exists(uefiCodePath) || !File.Exists(uefiVarsTemplatePath))
     {
-        Console.WriteLine($"{ovmfDir} not fetched - run UHP/fetch-ovmf.ps1 first. Skipping (CI may not have this either - see vision/NEXT.md).");
+        Skip("UEFI Environment tests", $"{ovmfDir} not fetched - run UHP/fetch-ovmf.ps1 first (CI may not have this either - see vision/NEXT.md).");
     }
     else if (!File.Exists(uefiHelloEfi))
     {
-        Console.WriteLine($"{uefiHelloEfi} not built - run `make` in examples/uefi-hello first. Skipping.");
+        Skip("UEFI Environment tests", $"{uefiHelloEfi} not built - run `make` in examples/uefi-hello first.");
     }
     else if (!QemuLocator.LooksLikeQemuDir(qemuDir))
     {
-        Console.WriteLine($"{qemuDir} is not a QEMU install - skipping UEFI Environment tests.");
+        Skip("UEFI Environment tests", $"{qemuDir} is not a QEMU install.");
     }
     else
     {
@@ -2673,7 +2701,7 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         }
         else
         {
-            Console.WriteLine($"{ovmfDir} not fetched - skipping the NVRAM persistence round trip.");
+            Skip("NVRAM persistence round trip", $"{ovmfDir} not fetched.");
         }
     }
 }
@@ -2706,7 +2734,7 @@ Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bi
         var shell = shellType != null ? Activator.CreateInstance(shellType) : null;
         if (shell == null)
         {
-            Console.WriteLine("Shell.Application COM object not available here - skipping the direct Recycle Bin content check.");
+            Skip("Recycle Bin direct content check", "Shell.Application COM object not available here.");
         }
         else
         {
@@ -2727,7 +2755,13 @@ Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bi
     }
     catch (Exception ex)
     {
-        Console.WriteLine($"Could not check the Recycle Bin's own contents directly ({ex.Message}) - skipping.");
+        // Broad catch, kept broad deliberately for now - flagged for a
+        // closer look separately, since swallowing ANY exception here
+        // (not just "COM unavailable") could just as easily hide a real
+        // regression in the reflection calls above as a real environment
+        // gap. At minimum this is no longer silently invisible from the
+        // final summary.
+        Skip("Recycle Bin direct content check", $"Could not check the Recycle Bin's own contents directly ({ex.Message}).");
     }
 
     Console.WriteLine($"RecycleBin.Delete on an already-nonexistent path still reports success: {RecycleBin.Delete(recycleTestFile)} (expected: True)");
@@ -2792,7 +2826,7 @@ Console.WriteLine("\n--- No DataGrid in the app is editable unless explicitly in
     var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "UHP.Desktop"));
     if (!Directory.Exists(wpfProjectDir))
     {
-        Console.WriteLine($"WPF project directory not found at '{wpfProjectDir}' - pass it as a third argument. Skipping.");
+        Skip("DataGrid read-only default check", $"WPF project directory not found at '{wpfProjectDir}' - pass it as a third argument.");
     }
     else
     {
@@ -2811,7 +2845,7 @@ Console.WriteLine("\n--- No DataGrid in the app is editable unless explicitly in
         }
         else
         {
-            Console.WriteLine($"App.xaml not found under '{wpfProjectDir}' - skipping the default-style check.");
+            Skip("DataGrid read-only default check", $"App.xaml not found under '{wpfProjectDir}'.");
         }
 
         var offenders = new List<string>();
@@ -2856,7 +2890,7 @@ Console.WriteLine("\n--- VM tree nodes have a real accessible name, not ToString
     var mainWindowXamlPath = Path.Combine(wpfProjectDir, "MainWindow.xaml");
     if (!File.Exists(mainWindowXamlPath))
     {
-        Console.WriteLine($"MainWindow.xaml not found under '{wpfProjectDir}' - skipping.");
+        Skip("VM tree node accessible-name check", $"MainWindow.xaml not found under '{wpfProjectDir}'.");
     }
     else
     {
@@ -2891,7 +2925,7 @@ Console.WriteLine("\n--- NoResize dialogs must not have a fixed Height (content 
     var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "UHP.Desktop"));
     if (!Directory.Exists(wpfProjectDir))
     {
-        Console.WriteLine($"WPF project directory not found at '{wpfProjectDir}' - skipping.");
+        Skip("NoResize dialog Height check", $"WPF project directory not found at '{wpfProjectDir}'.");
     }
     else
     {
@@ -2900,7 +2934,7 @@ Console.WriteLine("\n--- NoResize dialogs must not have a fixed Height (content 
         foreach (var name in dialogFiles)
         {
             var path = Path.Combine(wpfProjectDir, name);
-            if (!File.Exists(path)) { Console.WriteLine($"{name}: not found - skipping"); continue; }
+            if (!File.Exists(path)) { Skip("NoResize dialog Height check", $"{name}: not found."); continue; }
             var doc = XDocument.Load(path);
             var window = doc.Root!;
             var isNoResize = (string?)window.Attribute("ResizeMode") == "NoResize";
@@ -3264,10 +3298,40 @@ Console.WriteLine("\n--- Version embedded in the built UHP.Desktop.exe (SetSourc
 // runs after the SDK's own (AfterTargets="InitializeSourceControlInformation").
 {
     var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "UHP.Desktop"));
-    var exePath = Path.Combine(wpfProjectDir, "bin", "Release", "net8.0-windows", "win-x64", "UHP.Desktop.exe");
-    if (!File.Exists(exePath))
+    // "net8.0-windows10.0.17763.0", not plain "net8.0-windows" - UHP.Desktop's
+    // own TargetFramework needed a Windows-SDK-versioned TFM for
+    // WebView2CompositionControl (see TerminalControl.xaml's own remarks);
+    // this hardcoded segment must track whatever that csproj's own
+    // TargetFramework actually is, or this check silently "not found...
+    // skipping"s instead of ever running.
+    var exePath = Path.Combine(wpfProjectDir, "bin", "Release", "net8.0-windows10.0.17763.0", "win-x64", "UHP.Desktop.exe");
+    if (!Directory.Exists(wpfProjectDir))
     {
-        Console.WriteLine($"UHP.Desktop.exe not found at '{exePath}' (build it first with `dotnet build UHP.Desktop/UHP.Desktop.csproj -c Release`) - skipping.");
+        // A genuinely missing sibling checkout (e.g. SelfTest run from a
+        // layout with no UHP.Desktop next to it at all) - legitimate,
+        // same as every other WPF-project-dir-dependent check in this
+        // file.
+        Skip("UHP.Desktop.exe ProductVersion check", $"WPF project directory not found at '{wpfProjectDir}' - pass it as a third argument.");
+    }
+    else if (!File.Exists(exePath))
+    {
+        // Unlike the directory-missing case above, this is NOT a
+        // legitimate skip once wpfProjectDir itself exists: finish.ps1
+        // (the one pipeline this whole suite exists to gate) always runs
+        // `dotnet build UHP.Desktop -c Release` immediately before this
+        // check - a missing exe at that point means either the build step
+        // was silently skipped, or it built to a different path than this
+        // check expects (exactly the regression this file's own TFM
+        // rename almost caused - see this check's own remarks above). A
+        // silent "skipping" here was an empty check pretending to be a
+        // passed one, same gate problem Check()'s own class remarks warn
+        // about. A standalone `dotnet run` with no prior Release build
+        // (ad hoc, not through finish.ps1) legitimately hits this too -
+        // that is accepted collateral: a real FAIL that is simple to
+        // clear (run the Release build first) beats a check that cannot
+        // tell "ad hoc run" apart from "the build silently didn't happen".
+        Check(false, true, "UHP.Desktop.exe exists at the expected Release build path",
+            $" (not found at '{exePath}' - build it first with `dotnet build UHP.Desktop/UHP.Desktop.csproj -c Release`)");
     }
     else
     {
@@ -3302,7 +3366,7 @@ if (ProcessJobIsolation.Enabled)
     var remaining = ProcessJobIsolation.GetProcessIdsInJob();
     if (remaining == null)
     {
-        Console.WriteLine("ProcessJobIsolation: GetProcessIdsInJob query failed - skipping the \"nothing leaked\" assertion.");
+        Skip("No process leaked (Job Object)", "ProcessJobIsolation.GetProcessIdsInJob query failed.");
     }
     else
     {
@@ -3314,8 +3378,13 @@ if (ProcessJobIsolation.Enabled)
 }
 else
 {
-    Console.WriteLine("ProcessJobIsolation: not enabled on this host (see its own message above) - skipping the \"nothing leaked\" assertion.");
+    Skip("No process leaked (Job Object)", "ProcessJobIsolation not enabled on this host (see its own message above).");
 }
 
-Console.WriteLine($"\n{passCount} PASS / {failCount} FAIL / {knownFailCount} KNOWN-FAIL");
+if (skipReasons.Count > 0)
+{
+    Console.WriteLine("\n--- Skipped checks (environment-dependent prerequisite missing - not counted as PASS or FAIL) ---");
+    foreach (var reason in skipReasons) Console.WriteLine($"  - {reason}");
+}
+Console.WriteLine($"\n{passCount} PASS / {failCount} FAIL / {knownFailCount} KNOWN-FAIL / {skipCount} SKIP");
 Environment.Exit(failCount > 0 ? 1 : 0);
