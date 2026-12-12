@@ -3004,6 +3004,26 @@ Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bi
     Check(!Directory.GetFiles(scratchDir).Any(f => f.Contains(Path.GetFileName(lockedPath) + ".") && f.EndsWith(".tmp")), true,
         "No leftover .tmp file after a write that needed retries to get through");
 
+    // Direct, isolated proof that the exception genuinely propagates
+    // once the lock outlasts the whole retry budget - the fuller
+    // VM-based scenario further below also exercises this, but only
+    // indirectly, through a real VM boot/shutdown and the last-run save
+    // path specifically; this is the fast, single-call version of the
+    // same claim against WriteAllTextAtomic itself.
+    var stuckAtomicPath = Path.Combine(scratchDir, "selftest-atomic-stuck.json");
+    File.WriteAllText(stuckAtomicPath, "original");
+    Exception? stuckAtomicEx = null;
+    using (new FileStream(stuckAtomicPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+    {
+        try { AtomicFile.WriteAllTextAtomic(stuckAtomicPath, "should never land"); }
+        catch (Exception ex) { stuckAtomicEx = ex; }
+    }
+    Check(stuckAtomicEx is UnauthorizedAccessException || stuckAtomicEx is IOException, true,
+        "WriteAllTextAtomic's own final attempt still throws (never hangs, never silently drops the write) once a lock on the destination outlasts the whole retry budget",
+        $" (actual: {stuckAtomicEx?.GetType().Name ?? "<no exception thrown>"})");
+    Check(File.ReadAllText(stuckAtomicPath) == "original", true,
+        "...and the destination is left completely untouched by that failed write - still its old content, never corrupted or half-written");
+
     Directory.Delete(scratchDir, recursive: true); // this test's own temp scratch dir, not user data - a plain delete is correct here
 }
 
