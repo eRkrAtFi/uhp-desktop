@@ -2982,7 +2982,84 @@ Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bi
     AtomicFile.WriteAllTextAtomic(atomicPath, "{\"a\":2}");
     Check(File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent, true, "A later legitimate save does not touch the .bak made from the earlier corruption");
 
+    // fix/atomic-file-write-race: WriteAllTextAtomic's own retry has to
+    // actually ride out a transient lock on the DESTINATION (not just a
+    // temp-file name collision, already covered above) - lock it
+    // exclusively, release partway through the retry budget from a
+    // background task, and confirm the write still lands instead of
+    // failing on the very first attempt. See AtomicFile's own remarks
+    // for the real crash (UHP.SelfTest's own TryReattach scenario) this
+    // closes.
+    var lockedPath = Path.Combine(scratchDir, "selftest-atomic-locked.json");
+    File.WriteAllText(lockedPath, "original");
+    var transientLock = new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    _ = Task.Run(async () => { await Task.Delay(250); transientLock.Dispose(); });
+    var retrySw = Stopwatch.StartNew();
+    AtomicFile.WriteAllTextAtomic(lockedPath, "written after retry");
+    retrySw.Stop();
+    var lockedContent = File.ReadAllText(lockedPath);
+    Check(lockedContent == "written after retry", true,
+        "WriteAllTextAtomic retries through a transient exclusive lock on the destination instead of failing on the first attempt",
+        $" (actual: '{lockedContent}', took {retrySw.ElapsedMilliseconds} ms)");
+    Check(!Directory.GetFiles(scratchDir).Any(f => f.Contains(Path.GetFileName(lockedPath) + ".") && f.EndsWith(".tmp")), true,
+        "No leftover .tmp file after a write that needed retries to get through");
+
     Directory.Delete(scratchDir, recursive: true); // this test's own temp scratch dir, not user data - a plain delete is correct here
+}
+
+Console.WriteLine("\n--- AtomicFile.WriteAllTextAtomic: a SUSTAINED lock still throws (never hangs, never silently drops the write), and the last-run save path survives that without crashing the whole app (fix/atomic-file-write-race) ---");
+{
+    var stuckElfPath = Path.Combine(riscvEmuDir, "examples", "baremetal-hello", "hello.elf");
+    if (!File.Exists(stuckElfPath))
+    {
+        Skip("AtomicFile retry exhaustion / last-run save survives a stuck lock", $"{stuckElfPath} not built - run `make baremetal-hello` in riscv-emu first.");
+    }
+    else
+    {
+        IVmService stuckService = new VmService();
+        var stuckSettings = new AppSettings { QemuDir = qemuDir, RiscvEmuDir = riscvEmuDir };
+        var stuckVm = new EnvironmentConfig
+        {
+            EngineId = "Qemu",
+            Name = "selftest-atomic-file-write-race",
+            Platform = new Platform { Architecture = "riscv64", MachineType = "virt", MemoryMB = 128, CpuCores = 1 },
+            Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = stuckElfPath },
+            Debug = new DebugConfiguration { Display = "console" },
+        };
+        AppPaths.EnsureDirectories();
+        var lastRunPath = Path.Combine(AppPaths.LastRunDir, stuckVm.Id + ".json");
+        // Held through the WHOLE retry budget (5 attempts, 50+100+150+
+        // 200 = 500ms slept between them) so every attempt fails and the
+        // final one's own exception genuinely propagates all the way up
+        // through LastRunStore.Save -> VmService's own ProcessExited
+        // subscriber -> OnProcessExited's ProcessExited?.Invoke - exactly
+        // the path SafeEventInvoke now guards (async void, Process.Exited,
+        // nothing else awaiting it).
+        var stuckLock = new FileStream(lastRunPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            Console.WriteLine($"stuckVm: {await stuckService.StartAsync(stuckVm, stuckSettings)}");
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (DateTime.UtcNow < deadline && stuckService.GetState(stuckVm) != VmState.Stopped)
+                await Task.Delay(100);
+            Check(stuckService.GetState(stuckVm) == VmState.Stopped, true,
+                "The VM itself still reaches Stopped even though its own last-run save is about to fail every retry");
+            // Give the (failing) save its own ~500ms retry budget to
+            // actually finish exhausting every attempt.
+            await Task.Delay(1000);
+            Check(true, true,
+                "The app is still alive and responsive after that failed save ran out every retry - SafeEventInvoke caught the exception instead of letting it crash the process; reaching this line at all (not a crashed exit code) is the actual proof");
+        }
+        finally
+        {
+            stuckLock.Dispose();
+            if (stuckService.GetState(stuckVm) != VmState.Stopped) stuckService.ForceStop(stuckVm);
+        }
+        var stuckLength = File.Exists(lastRunPath) ? new FileInfo(lastRunPath).Length : -1;
+        Check(stuckLength == 0, true,
+            "The locked destination was never corrupted by the failed write - still the empty file this test itself created, never a half-written one",
+            $" (actual length: {stuckLength})");
+    }
 }
 
 Console.WriteLine("\n--- LldbLocator: the detail page's own 'Copy lldb command' button needs a real, runnable path (PR #2 feedback) ---");
