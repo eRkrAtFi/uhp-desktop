@@ -499,27 +499,31 @@ public class RiscvEmuProcessManager : IEngine
     {
         if (_running.TryGetValue(vmId, out var running))
         {
-            running.State = RiscvEmuRunState.Stopped;
-            _running.Remove(vmId);
             // Read before StateChanged/ProcessExited fire - see
             // VmProcessManager.OnProcessExited's own identical remarks.
             _lastExitCode[vmId] = running.Process.ExitCode;
 
             // Let PumpAsync/ReadStderrAsync observe the natural EOF the
             // process exiting already causes and finish dispatching
-            // whatever they already had buffered, BEFORE firing
-            // StateChanged/ProcessExited - a VmService subscriber on the
-            // latter (last-run persistence) reads GetConsoleBuffer
-            // synchronously right there. Same reasoning, same bound, as
+            // whatever they already had buffered, BEFORE disposing
+            // anything, flipping this VM's own externally-visible state
+            // to Stopped, or firing StateChanged/ProcessExited - a
+            // VmService subscriber on the latter (last-run persistence)
+            // reads GetConsoleBuffer synchronously right there. Same
+            // reasoning, same bound and logging, as
             // VmProcessManager.OnProcessExited's own identical await -
-            // see its remarks for the confirmed bug this guards against
-            // (there, a self-inflicted premature Dispose; here, purely
-            // the natural process-exit-vs-pipe-read scheduling race,
-            // since nothing here closes either stream by hand) and for
-            // why the bound is 10s (matching QmpClient.CommandTimeout),
-            // not the originally-unmeasured 2s - confirmed too tight on
-            // a loaded CI runner. The actual wait time is logged every
-            // time, not just on a timeout.
+            // see its remarks in full for the confirmed bug this guards
+            // against and, crucially, for why _running.Remove (and the
+            // State flip) has to happen AFTER this await, not before:
+            // GetState/IsRunning key off membership in _running, so
+            // removing vmId early made the VM look externally Stopped
+            // before ProcessExited had actually fired, letting a caller
+            // that polls GetState() for Stopped and then immediately
+            // reads GetLastRunInfo (UHP.SelfTest's own RunToCompletion
+            // helper does exactly this) win that race against
+            // VmService's own ProcessExited subscriber saving the
+            // LastRunInfo file. A bigger timeout alone cannot close that
+            // window - only this ordering does.
             var pumpTasks = new List<Task>();
             if (running.StdoutPumpTask != null) pumpTasks.Add(running.StdoutPumpTask);
             if (running.StderrPumpTask != null) pumpTasks.Add(running.StderrPumpTask);
@@ -534,6 +538,9 @@ public class RiscvEmuProcessManager : IEngine
                 else
                     Console.Error.WriteLine($"RiscvEmuProcessManager.OnProcessExited({vmId}): stdout/stderr pumps did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
             }
+
+            running.State = RiscvEmuRunState.Stopped;
+            _running.Remove(vmId);
         }
         RuntimeStateStore.Delete(vmId);
         StateChanged?.Invoke();
