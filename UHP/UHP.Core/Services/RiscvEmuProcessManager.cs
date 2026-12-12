@@ -510,18 +510,30 @@ public class RiscvEmuProcessManager : IEngine
             // whatever they already had buffered, BEFORE firing
             // StateChanged/ProcessExited - a VmService subscriber on the
             // latter (last-run persistence) reads GetConsoleBuffer
-            // synchronously right there. Same reasoning, same bounded
-            // timeout, as VmProcessManager.OnProcessExited's own
-            // identical await - see its remarks for the confirmed bug
-            // this guards against (there, a self-inflicted premature
-            // Dispose; here, purely the natural process-exit-vs-pipe-
-            // read scheduling race, since nothing here closes either
-            // stream by hand).
+            // synchronously right there. Same reasoning, same bound, as
+            // VmProcessManager.OnProcessExited's own identical await -
+            // see its remarks for the confirmed bug this guards against
+            // (there, a self-inflicted premature Dispose; here, purely
+            // the natural process-exit-vs-pipe-read scheduling race,
+            // since nothing here closes either stream by hand) and for
+            // why the bound is 10s (matching QmpClient.CommandTimeout),
+            // not the originally-unmeasured 2s - confirmed too tight on
+            // a loaded CI runner. The actual wait time is logged every
+            // time, not just on a timeout.
             var pumpTasks = new List<Task>();
             if (running.StdoutPumpTask != null) pumpTasks.Add(running.StdoutPumpTask);
             if (running.StderrPumpTask != null) pumpTasks.Add(running.StderrPumpTask);
             if (pumpTasks.Count > 0)
-                await Task.WhenAny(Task.WhenAll(pumpTasks), Task.Delay(TimeSpan.FromSeconds(2)));
+            {
+                var sw = Stopwatch.StartNew();
+                var allPumps = Task.WhenAll(pumpTasks);
+                var winner = await Task.WhenAny(allPumps, Task.Delay(TimeSpan.FromSeconds(10)));
+                sw.Stop();
+                if (winner == allPumps)
+                    Console.Error.WriteLine($"RiscvEmuProcessManager.OnProcessExited({vmId}): stdout/stderr pumps finished {sw.ElapsedMilliseconds} ms after the process exited.");
+                else
+                    Console.Error.WriteLine($"RiscvEmuProcessManager.OnProcessExited({vmId}): stdout/stderr pumps did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
+            }
         }
         RuntimeStateStore.Delete(vmId);
         StateChanged?.Invoke();
