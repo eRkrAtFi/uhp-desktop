@@ -765,8 +765,6 @@ public class VmProcessManager : IEngine
     {
         if (_running.TryGetValue(vmId, out var running))
         {
-            running.State = VmRunState.Stopped;
-            _running.Remove(vmId);
             // Read before StateChanged/ProcessExited fire - a subscriber
             // (VmService.DetectUnexpectedStop) reacting to either of those
             // needs GetLastExitCode to already reflect this run's result.
@@ -776,45 +774,54 @@ public class VmProcessManager : IEngine
             // process exiting already causes (the OS closes every
             // handle a dying process held, including this socket) and
             // finish dispatching whatever it already had buffered,
-            // BEFORE disposing ConsoleClient or firing StateChanged/
-            // ProcessExited - a VmService subscriber on the latter
-            // (last-run persistence) reads GetConsoleBuffer synchronously
-            // right there. A guest that runs to completion in well
-            // under a second (the bare-metal-ELF case StartAsync's own
-            // "cont" race fix already exists for) can write its very
-            // last console bytes a moment before the process itself
-            // actually exits - those bytes sit in the OS receive buffer
-            // until PumpAsync's own pending ReadAsync picks them up.
-            // Disposing ConsoleClient immediately here (what this used
-            // to do, unconditionally) raced that read and discarded them
-            // outright - confirmed directly: a QEMU bare-metal-ELF run's
-            // own persisted last-run Output came back empty even though
-            // the guest's real UART output was visible moments earlier,
-            // while still Running. Bounded, not indefinite: the socket's
-            // only peer (QEMU) is already gone by this point, so the
-            // pump should already be at or near EOF - this timeout only
-            // guards against ever hanging a VM's own stop if it somehow
-            // is not.
+            // BEFORE disposing ConsoleClient, flipping this VM's own
+            // externally-visible state to Stopped, or firing
+            // StateChanged/ProcessExited - a VmService subscriber on the
+            // latter (last-run persistence) reads GetConsoleBuffer
+            // synchronously right there. A guest that runs to completion
+            // in well under a second (the bare-metal-ELF case
+            // StartAsync's own "cont" race fix already exists for) can
+            // write its very last console bytes a moment before the
+            // process itself actually exits - those bytes sit in the OS
+            // receive buffer until PumpAsync's own pending ReadAsync
+            // picks them up. Disposing ConsoleClient immediately here
+            // (what this used to do, unconditionally) raced that read
+            // and discarded them outright - confirmed directly: a QEMU
+            // bare-metal-ELF run's own persisted last-run Output came
+            // back empty even though the guest's real UART output was
+            // visible moments earlier, while still Running. Bounded, not
+            // indefinite: the socket's only peer (QEMU) is already gone
+            // by this point, so the pump should already be at or near
+            // EOF - this timeout only guards against ever hanging a
+            // VM's own stop if it somehow is not.
             //
-            // The bound itself was originally 2s, picked without any
-            // measurement - confirmed too tight on a loaded CI runner
-            // (GitHub Actions Windows runner, 2 vCPUs): the SelfTest's
-            // own 5-consecutive-runs bare-metal-ELF check failed its
-            // last-run-Output assertion in exactly 1 of 5 runs there
-            // (PR #27's CI, 2026-12-12), while never failing locally
-            // across many runs on a far less contended machine. Nothing
-            // about the pump itself is slow - a dead peer's socket EOF
-            // and the thread-pool's own chance to run the pump's
-            // continuation are what take longer under contention, not
-            // this code - so the right fix is a bound sized for that
-            // contention, not a tighter race. 10s matches this
-            // codebase's own existing precedent for "how long is
-            // acceptable to wait on this VM's own QMP channel" -
-            // QmpClient.CommandTimeout, used for ContAsync/QueryStatus
-            // on this exact console/QMP pairing - rather than inventing
-            // a second, unrelated number. The actual wait time is logged
-            // every time (not just when the bound is hit) so a future
-            // CI run would show hard numbers instead of another guess.
+            // Crucially, GetState/IsRunning (below) key off membership in
+            // _running, not some separate flag - so removing vmId from
+            // _running BEFORE this await (what this used to do) made the
+            // VM look externally Stopped the instant the OS reported
+            // process exit, well before ProcessExited actually fires at
+            // the bottom of this method. A caller that polls GetState()
+            // for Stopped and then immediately reads GetLastRunInfo
+            // (UHP.SelfTest's own RunToCompletion helper does exactly
+            // this) could win that race and read a last-run file that
+            // VmService's own ProcessExited subscriber had not saved yet -
+            // confirmed directly: PR #28's CI run that failed 4/5 logged
+            // every pump wait at 0ms, proving the pump itself was never
+            // the bottleneck; a bigger timeout here only widens this
+            // exact window, it does not close it. The real fix is this
+            // ordering - _running.Remove (and the State flip) now happens
+            // after the pump is drained, with no other await between it
+            // and ProcessExited?.Invoke below, so nothing can observe
+            // Stopped before this run's LastRunInfo is already persisted.
+            //
+            // The bound itself is 10s, matching this codebase's own
+            // existing precedent for "how long is acceptable to wait on
+            // this VM's own QMP channel" - QmpClient.CommandTimeout, used
+            // for ContAsync/QueryStatus on this exact console/QMP pairing -
+            // rather than inventing a second, unrelated number (it was
+            // originally an unmeasured 2s). The actual wait time is
+            // logged every time (not just on a timeout) so a future CI
+            // run would show hard numbers instead of another guess.
             if (running.ConsolePumpTask != null)
             {
                 var sw = Stopwatch.StartNew();
@@ -826,6 +833,8 @@ public class VmProcessManager : IEngine
                     Console.Error.WriteLine($"VmProcessManager.OnProcessExited({vmId}): console pump finished {sw.ElapsedMilliseconds} ms after the process exited.");
             }
 
+            running.State = VmRunState.Stopped;
+            _running.Remove(vmId);
             try { running.ConsoleClient?.Dispose(); } catch (Exception) { }
         }
         RuntimeStateStore.Delete(vmId);
