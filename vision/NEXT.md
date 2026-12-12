@@ -114,6 +114,24 @@ release and is tracked for a future `fix/guest-network` branch targeting
 
 ## Known issue: short-lived VM UX (Recent Tasks color, missed stop log, Console on Stopped)
 
+**Since 2026-12-11 (UX-1, `feature/console-tab`): fixed, except the
+template bullet.** `IEngine.StartAsync` now returns a structured
+`StartResult` (`StartOutcome.Started`/`RanToCompletion`/`Failed`) -
+Recent Tasks' own Power On row color comes from that, never from a
+second, later `IsRunning` check. `DetectUnexpectedStop` now records a
+stop that happens while Power On's own action is still in progress
+(three-way: exit code 0 -> "Ran to completion", nonzero -> "Exited"/
+`Warning`, unknown -> the original "Environment stopped" wording)
+instead of dropping it. Console is its own tab, backed by
+`LastRunStore` (one JSON file per VM, `AtomicFile`-written) - open
+read-only for a Stopped VM showing its last run's output and exit
+code, survives an app restart. `examples/uefi-hello`'s `hello.efi` now
+calls `RuntimeServices->ResetSystem(EfiResetShutdown, ...)` after the
+keypress instead of just returning, so "Press any key to exit" means
+an actual `Stopped` VM, SelfTest-covered end to end. **Still open**:
+the "Bare-metal / Embedded" template still doesn't hide the need to
+know about `-bios none` by hand - not in scope for this PR.
+
 Found while manually testing PR #14's own `-S`/`cont` fix against a real
 bare-metal-ELF Environment on QEMU (`examples/baremetal-hello/hello.elf`,
 which deliberately halts the whole VM within well under a second via the
@@ -294,6 +312,199 @@ rather than leaving it permanently skipped - options, not yet tried:
   debugger binary at all - the most CI-robust option (nothing external
   to crash), at the cost of not being a real end-to-end test of lldb/gdb
   interoperability specifically.
+
+## Known issue: UHP.SelfTest has 32 assertions that never call Check()
+
+Found while auditing `UHP.SelfTest/Program.cs` for a different, related
+problem (silent "skipping" sites not being counted - see
+`fix(selftest): every "skipping" site is counted, not silently
+invisible`, UX-1). A broader grep for the same output shape as
+`Check()`'s own formatting - the literal text `(expected:` appearing
+outside any `Check(...)` call - turned up call sites that print
+exactly that text via a bare `Console.WriteLine`, but never actually
+call `Check()`. A failing assertion at one of these sites prints as
+ordinary console text and affects neither `passCount`/`failCount` nor
+the exit code - precisely the anti-pattern this file's own top-of-file
+comment on `Check()` already warns against, just not actually
+eliminated at these sites. The first pass at counting these (reported
+live, mid-session) undercounted by anchoring the grep to an exact
+`"(expected: True)"`/`"(expected: False)"` closing shape, missing two
+sites whose text continues past `True`/`False` before the closing
+paren (e.g. `(expected: True, actual elapsed: ...)`,
+`(expected: True - i.e. ... is False)`) - the real original total was
+36. 4 of those (the `AtomicFile` ones, directly relevant to UX-1's own
+`AtomicFile`/`LastRunStore` changes) were converted to real `Check()`
+calls in UX-1 itself, with no weakened expectations and no failures
+found (`227 PASS / 0 FAIL`, confirmed live). **A new SelfTest meta-check
+now gates the remaining 32** so none of them, and no new site like
+them, goes unnoticed again (see the entry on `UHP.SelfTest` guards
+itself below) - it currently reports all 32 as a known, pre-existing
+baseline, not yet a hard failure. The 32 are tracked here for a
+dedicated `fix/selftest-fake-checks` branch right after UX-1 - **when
+converting them, the expectation must never be weakened to make a
+newly-real check pass; a check that starts failing once converted is a
+finding to report, not a reason to adjust what it asserts.** Line
+numbers below are as of UX-1's own HEAD on `feature/console-tab` and
+will drift with further edits - re-grep (the meta-check's own source,
+`grep -n "Program.cs"`, prints the exact offending lines directly) and
+also remove each fixed site from `KnownPreExistingSites` in that
+meta-check once converted, rather than trusting these numbers blindly.
+
+- 1266, 1271, 1280 - `SingleInstanceGuard` holder-acquisition checks
+  (3 - one more than first reported, missed by the narrower grep
+  above).
+- 1980-1993 (8 sites) - UEFI template-defaults / field-visibility
+  checks (`IsVisible`/`IsRequiredNow`, `SupportsGracefulShutdown` for
+  `UefiApplication`, riscv-emu schema has no `Firmware.UefiProfile`).
+- 2020-2029 (5 sites) - Firmware/UEFI template defaults (Architecture/
+  MachineType/Workload.Kind/UefiProfile/Debug.Display).
+- 2261-2434 (9 sites) - UEFI Shell/console checks: `hello.efi`'s own
+  output, NVRAM file creation/survival/reset-deletion, UEFI Shell
+  banner/`ver` command output, Ctrl+C no-ill-effect, `TryReattach`
+  console reconnection (both the reconnect itself and live output
+  flowing again afterward).
+- 2587, 2595 - NVRAM persistence full round trips (via `ForceStop` and
+  via a clean QMP quit).
+- 2749-2798 (4 sites) - Real user data protection checks:
+  `RecycleBin.Delete`'s own success and the file actually leaving its
+  original path, the deleted file actually present in the Recycle
+  Bin's own contents, and `RecycleBin.Delete` on an already-nonexistent
+  path still reporting success. Sensitive: these exist specifically to
+  prove CLAUDE.md's own "Real user data" deletion guarantees hold.
+
+Also flagged while converting the `AtomicFile` sites, not itself one
+of the 32: the Recycle Bin content check's own `catch (Exception ex)`
+(~line 2760) swallows *any* exception as a legitimate "Shell.Application
+COM not available" skip, not just that specific case - could just as
+easily hide a real regression in the reflection calls it wraps. Left
+broad for now (now at least counted via `Skip()`, no longer silently
+invisible) - narrowing it to the specific COM-unavailable case is a
+separate, smaller fix worth doing in the same `fix/selftest-fake-checks`
+branch.
+
+## Known issue: a VM child process can die with whatever job object its launcher happens to be in
+
+Investigated 2026-12-11 while chasing a "riscv-emu.exe gone after closing
+UHP with no Force Stop row" report. `VmProcessManager`/
+`RiscvEmuProcessManager` start the guest via a plain
+`Process.Start(psi)` with no `JOB_OBJECT_LIMIT_BREAKAWAY_OK`/
+`CREATE_BREAKAWAY_FROM_JOB` request, and neither `UHP.Desktop` nor
+`UHP.Core` creates or assigns any Job Object of its own (confirmed via
+grep - the only Job Object code in the whole solution is
+`UHP.SelfTest/ProcessJobIsolation.cs`, explicitly scoped to
+`SelfTest.exe` only, by design - see its own header comment). So the
+app itself never kills a running VM when its window closes, on this
+branch or on `main` (confirmed via `git diff main...` - neither
+`VmProcessManager.cs` nor `RiscvEmuProcessManager.cs`'s process-start
+code changed in this phase, no `App.xaml.cs` close/exit handler exists
+either).
+
+The actual cause of that specific report was this session's own dev
+shell: a sandboxed tool-call PowerShell process is itself placed in a
+Job Object by the harness running it, confirmed directly
+(`IsProcessInJob` returned `true` for that shell's own PID). Windows
+puts every child of a process into its parent's job automatically
+unless the child explicitly breaks away - so `UHP.Desktop.exe` and, in
+turn, `riscv-emu.exe`, launched via `Start-Process` from that shell,
+silently inherited it, and both were gone (confirmed via
+`Get-CimInstance Win32_Process`) with no crash, no Force Stop, no exit
+event at all explaining it from the app's own side - consistent with
+the *shell's* job (not the app) tearing down its whole process tree
+independent of whether the app's window was ever closed.
+
+This is a real exposure, not just a dev-shell artifact: *any* launcher
+that happens to run `UHP.Desktop.exe` inside its own Job Object (a CI
+runner, a sandboxed shell, possibly some session-management tooling)
+would take the VM down with it the same way, silently, with nothing in
+`tasks.json` to explain it - exactly the failure mode a real user
+closing the app is never supposed to see (`VmProcessManager`'s own doc
+comments are explicit that a VM must survive the app closing).
+
+Proposed defense (not done in this PR, per explicit instruction): when
+starting a VM process (`VmProcessManager.Start`/
+`RiscvEmuProcessManager.Start`), request `CREATE_BREAKAWAY_FROM_JOB`
+explicitly (`Process.Start` has no direct support for extra creation
+flags - needs `CreateProcess` via P/Invoke, or `psi` plus a manual
+`SetInformationJobObject`/breakaway check, same low-level territory
+`ProcessJobIsolation.cs` already works in). If that fails with
+`ERROR_ACCESS_DENIED` (the ambient job forbids breakaway - some jobs
+are created with `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK` deliberately
+withheld), fall back to starting the process normally rather than
+failing the whole VM start, but log a visible warning that this VM may
+not survive the app's own process exiting - so the failure mode
+becomes an explained, visible warning instead of a silent, unexplained
+disappearance.
+
+## Known issue: riscv-emu's console cannot survive a reattach (unlike QEMU's)
+
+`RiscvEmuProcessManager` talks to the guest over the child process's own
+stdio pipes (`RedirectStandardInput/Output/Error` in `Start`) - those
+pipe handles belong to whichever app instance actually called
+`Process.Start`, and there is no OS mechanism for a later, unrelated
+process to obtain them by PID alone. `TryReattach` picks the process
+back up for state/stats purposes, but its console is permanently dark
+for that run - `ConsoleAvailability.NoLiveConsole` (new, this PR) makes
+the Console tab say so explicitly instead of showing an empty terminal
+that looks broken.
+
+`VmProcessManager`'s own QEMU console does not have this problem: PR
+#11 moved it onto a local TCP socket (`ConsolePort`), and `TryReattach`
+there just opens a fresh client connection to the same port - confirmed
+working end-to-end (uefi-shell, reconnect after an app restart).
+
+Fix direction for riscv-emu, not done in this PR: give it the same
+kind of socket-based console - e.g. launch it with
+`--serial tcp:127.0.0.1:<port>` (or equivalent) instead of
+stdio-redirected pipes, so `TryReattach` can reconnect a fresh client
+the same way QEMU's already does, and `NoLiveConsole` becomes
+unreachable for this engine too.
+
+## Known issue: `UHP_SELFTEST_PAUSE_AT` blocks forever with no loud warning or timeout
+
+`UHP.SelfTest/Program.cs` (~line 225, PR #23, already on `main`): when
+`UHP_SELFTEST_PAUSE_AT=both-engines-running` is set, SelfTest prints one
+`Console.WriteLine` and then blocks forever (`while (true) { await
+Task.Delay(1000); }`), by design - an external script is meant to
+force-kill the whole process while both engines are confirmed alive,
+to check `KILL_ON_JOB_CLOSE` took both children down with it. Left set
+by accident (a stray environment variable from a prior manual run,
+inherited by a later `finish.ps1`/CI invocation that was never meant
+to pause), this hangs that run forever with nothing louder than a
+single line of console text scrolled past - no distinct warning, no
+self-timeout. Not fixed here, tracked only. Fix direction: a loud,
+repeated warning (not a single `Console.WriteLine`) plus a bounded own
+wait (e.g. a `WaitUntilAsync`-style loop with a timeout that fails the
+check instead of hanging) so an accidentally-set variable produces a
+clear, fast failure instead of an indefinite hang.
+
+## Known issue: WebView2CompositionControl tried and reverted - no measurable benefit once Console moved out of the ScrollViewer
+
+UX-1 tried swapping `TerminalControl.xaml`'s `wv2:WebView2` for
+`wv2:WebView2CompositionControl` (needs `net8.0-windows10.0.17763.0`,
+not plain `net8.0-windows` - a WinRT-backed control), reasoning that
+its DirectComposition/Visual-layer rendering would avoid WebView2's
+whole class of HWND-airspace issue generally, not just the one bug
+actually seen (Console painting over Recent Tasks while the page
+scrolled - already fixed by moving Console into its own tab, outside
+any `ScrollViewer`, so it is never a sibling of a scrolling panel at
+all any more). Measured under an output flood (`dmesg; seq 1 200000`
+over a live riscv-emu Linux console, host-side `UHP.Desktop.exe` +
+`msedgewebview2.exe` combined CPU, 25 s sampling window):
+
+| Variant | UHP.Desktop.exe | WebView2 (all procs) | Combined | Input latency |
+|---|---|---|---|---|
+| WebView2CompositionControl | 22.9% | 34.2% | 57.1% | instant, snappy |
+| Plain WebView2 | 19.1% | 33.2% | 52.2% | instant, snappy |
+
+Plain `WebView2` used *less* combined CPU, not more, and input latency
+was indistinguishable between the two. Kept plain `WebView2`
+(`TerminalControl.xaml`, reverted) - no measured benefit remained once
+the real airspace bug already had its own, separate fix, and
+Composition costs a WinRT-versioned TFM (`net8.0-windows10.0.17763.0`
+instead of plain `net8.0-windows`: ~23 MB larger self-contained `.exe`,
+~6 MB larger portable zip) for no upside this app actually needs. Worth
+revisiting only if a *new*, still-unfixed airspace symptom turns up
+somewhere Console's own tab restructuring doesn't reach.
 
 ## Open item: UEFI terminal type TtyTerm (Option A)
 

@@ -18,6 +18,10 @@
                 Attach, not just once at load, since the detail page's own
                 preview reuses one control across VMs that can each have a
                 different setting
+              {type:"setReadOnly", value:true|false} - live equivalent of
+                the one-time ?readonly=1 query string above, for the
+                Console tab's own Running<->Stopped transitions (see
+                TerminalControl.SetReadOnly's own remarks)
     JS -> C#: {type:"ready"}                      - xterm is initialized, safe to seed/stream now
               {type:"input", data:"<string>"}     - what xterm's own onData produced
 
@@ -180,6 +184,8 @@
       document.getElementById("stopped-banner").style.display = "none";
     } else if (msg.type === "enterSends") {
       enterSends = msg.value;
+    } else if (msg.type === "setReadOnly") {
+      term.options.disableStdin = msg.value;
     }
   });
 

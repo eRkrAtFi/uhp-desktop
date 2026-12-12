@@ -53,6 +53,31 @@ bool Check(bool actual, bool expected, string label, string note = "")
     return ok;
 }
 
+// Same gate reasoning as Check() above, for the OTHER way a real problem
+// used to go unnoticed: a prerequisite-missing "skipping" message was
+// just a Console.WriteLine, counted nowhere - a genuinely missing
+// prerequisite (QEMU not installed, an example not built yet) and an
+// actual regression (a check that should have run just silently not
+// running, for any reason) printed the exact same kind of line and were
+// indistinguishable in the one place anyone actually reads: the final
+// summary. Every "skipping" site in this file must go through this
+// instead of a bare Console.WriteLine, same rule as Check() itself -
+// skipReasons prints as its own section right before the final summary
+// line, so a skip is never silently invisible from it either.
+var skipCount = 0;
+var skipReasons = new List<string>();
+void Skip(string label, string reason)
+{
+    skipCount++;
+    skipReasons.Add($"{label}: {reason}");
+    Console.WriteLine($"SKIP - {label}: {reason}");
+}
+
+// The compiler embeds the absolute source path at compile time via
+// CallerFilePath - used by the "every assertion goes through Check()"
+// meta-check below to read this file's own text at runtime.
+static string ThisFilePath([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
+
 // CheckKnownFail (the one-off quarantine for issue #13's own eth0/DHCP
 // failure) lived here - removed now that guest-images-v2 fixes the
 // underlying cause and Scenario 3 above uses a plain Check again.
@@ -80,6 +105,85 @@ var qemuDir = Path.GetFullPath(args.Length > 0 ? args[0] : @"C:\Program Files\qe
 var riscvEmuDir = Path.GetFullPath(args.Length > 1 ? args[1] : Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "riscv-emu"));
 Console.WriteLine($"QEMU dir: {qemuDir}");
 Console.WriteLine($"LooksLikeQemuDir: {QemuLocator.LooksLikeQemuDir(qemuDir)}");
+
+Console.WriteLine("\n--- Meta: every NEW assertion in this file's own source goes through Check(), never a bare print shaped like one (see Check()'s own remarks above) ---");
+// Prevents the exact anti-pattern found and partly fixed elsewhere in
+// this same change (the AtomicFile checks) from creeping back in: a
+// bare Console.WriteLine that looks like a Check() result but isn't one
+// counts toward nothing and fails silently. Scans this file's own
+// source text at runtime for the literal marker Check() always prints -
+// built up via concatenation below, deliberately never spelled out
+// contiguously here or in the code, so this very check does not flag
+// its own source as an offender.
+//
+// KnownPreExistingSites is a ratchet, not an amnesty: the 32 sites
+// tracked in vision/NEXT.md's own "32 assertions that never call
+// Check()" entry, not converted here because that is a separate,
+// larger change (fix/selftest-fake-checks, right after UX-1). Matched
+// by each line's own exact trimmed text, not line number, so an
+// unrelated edit elsewhere in the file can never accidentally exempt a
+// new, different bare assertion. Remove an entry here in the SAME
+// commit that actually converts it to a real Check() call - leaving it
+// here afterward would just silently stop checking that line at all,
+// not catch a regression on it.
+{
+    var marker = "(" + "expected:";
+    var knownPreExistingSites = new HashSet<string>
+    {
+        @"Console.WriteLine($""Holder TryAcquire for dirA succeeds: {holder.Acquired} (expected: True)"");",
+        @"Console.WriteLine($""TryAcquireWaitingForExit against a holder with no visible window that never releases: still fails after waiting out the full timeout: {!neverReleased.Acquired && waitedFullTimeout} (expected: True)"");",
+        @"Console.WriteLine($""TryAcquireWaitingForExit succeeds once the holder actually releases, well before a longer timeout runs out: {releasedInTime.Acquired && retryElapsed < TimeSpan.FromSeconds(2)} (expected: True, actual elapsed: {retryElapsed.TotalMilliseconds:0}ms)"");",
+        @"Console.WriteLine($""UEFI application (.efi) visible for Kind == UefiApplication: {IsVisible(efiAppField, uefiEnv)} (expected: True)"");",
+        @"Console.WriteLine($""UEFI application (.efi) hidden otherwise: {!IsVisible(efiAppField, plainEnv)} (expected: True)"");",
+        @"Console.WriteLine($""UEFI application (.efi) is NOT required even when visible - empty is valid (falls back to the UEFI Shell): {!IsRequiredNow(efiAppField, uefiEnv)} (expected: True)"");",
+        @"Console.WriteLine($""UEFI code/vars required once UefiProfile is set: {IsRequiredNow(codeField, uefiEnv) && IsRequiredNow(varsField, uefiEnv)} (expected: True)"");",
+        @"Console.WriteLine($""UEFI code/vars NOT required for a plain Environment: {!IsRequiredNow(codeField, plainEnv) && !IsRequiredNow(varsField, plainEnv)} (expected: True)"");",
+        @"Console.WriteLine($""Machine type required once UefiProfile is set (on top of DependsOn's own Architecture-based check): {IsRequiredNow(machineTypeField, uefiEnv)} (expected: True)"");",
+        @"Console.WriteLine($""Workload.SupportsGracefulShutdown for UefiApplication: {!new Workload { Kind = WorkloadKind.UefiApplication }.SupportsGracefulShutdown} (expected: True - i.e. SupportsGracefulShutdown itself is False)"");",
+        @"Console.WriteLine($""riscv-emu schema has no Firmware.UefiProfile field: {!riscvSchema.Any(f => f.Key == ""Firmware.UefiProfile"")} (expected: True)"");",
+        @"Console.WriteLine($""Architecture = x86_64: {templateVm.Platform.Architecture == ""x86_64""} (expected: True)"");",
+        @"Console.WriteLine($""Machine type = q35: {templateVm.Platform.MachineType == ""q35""} (expected: True)"");",
+        @"Console.WriteLine($""Workload.Kind = UefiApplication: {templateVm.Workload.Kind == WorkloadKind.UefiApplication} (expected: True)"");",
+        @"Console.WriteLine($""Firmware.UefiProfile = OVMF: {templateVm.Firmware.UefiProfile == ""OVMF""} (expected: True)"");",
+        @"Console.WriteLine($""Debug.Display = console (not the plain \""gtk\"" default): {templateVm.Debug.Display == ""console""} (expected: True)"");",
+        @"Console.WriteLine($""hello.efi's own output appears in the serial console: {firstOutput.Contains(""Hello from UEFI!"")} (expected: True)"");",
+        @"Console.WriteLine($""NVRAM file created on first start: {File.Exists(nvramPath)} (expected: True)"");",
+        @"Console.WriteLine($""NVRAM file NOT recreated on a second start (synthetic marker survives): {stillHasMarker} (expected: True)"");",
+        @"Console.WriteLine($""NVRAM file deleted by Reset: {!File.Exists(nvramPath)} (expected: True)"");",
+        @"Console.WriteLine($""Reset copied a fresh NVRAM file from the vars template again (synthetic marker gone): {markerGoneAfterReset} (expected: True)"");",
+        @"Console.WriteLine($""No .efi configured lands in an actual UEFI Shell: {shellOutput.Contains(""UEFI Interactive Shell"")} (expected: True)"");",
+        @"Console.WriteLine($""\""ver\"" + Enter (CR) actually submits and runs in the UEFI Shell: {uefiService.GetConsoleBuffer(shellVm.Id).Contains(""UEFI v2."")} (expected: True)"");",
+        @"Console.WriteLine($""Ctrl+C delivered with no ill effect: {uefiService.GetState(shellVm) == VmState.Running} (expected: True)"");",
+        @"Console.WriteLine($""TryReattach (second app instance) reconnects a console-mode Environment's own console socket: {reconnected} (expected: True)"");",
+        @"Console.WriteLine($""Live console output flows again through the reconnected (second instance's own) socket: {secondInstanceUefiService.GetConsoleBuffer(shellVm.Id).Contains(""UEFI v2."")} (expected: True)"");",
+        @"Console.WriteLine($""NVRAM persistence, full round trip via ForceStop (setvar -> stop -> restart -> survives -> Reset -> gone): {forceStopOk} (expected: True)"");",
+        @"Console.WriteLine($""NVRAM persistence, full round trip via a clean QMP quit (setvar -> stop -> restart -> survives -> Reset -> gone): {cleanQuitOk} (expected: True)"");",
+        @"Console.WriteLine($""RecycleBin.Delete returned success: {deleted} (expected: True)"");",
+        @"Console.WriteLine($""File gone from its original path: {!File.Exists(recycleTestFile)} (expected: True)"");",
+        @"Console.WriteLine($""The deleted file is actually present in the Recycle Bin (not just gone): {found} (expected: True)"");",
+        @"Console.WriteLine($""RecycleBin.Delete on an already-nonexistent path still reports success: {RecycleBin.Delete(recycleTestFile)} (expected: True)"");",
+    };
+
+    var selfLines = File.ReadAllLines(ThisFilePath());
+    var offenders = new List<string>();
+    var matchedKnown = new HashSet<string>();
+    for (var i = 0; i < selfLines.Length; i++)
+    {
+        var line = selfLines[i];
+        if (!line.Contains(marker)) continue;
+        if (line.Contains("label}: {actual} " + marker)) continue; // Check()'s own formatting line
+        if (line.Contains("Check(")) continue;
+        var trimmed = line.Trim();
+        if (trimmed.StartsWith("@\"")) continue; // a verbatim-string entry inside knownPreExistingSites itself, not a real line of code
+        if (knownPreExistingSites.Contains(trimmed)) { matchedKnown.Add(trimmed); continue; }
+        offenders.Add($"line {i + 1}: {trimmed}");
+    }
+    if (matchedKnown.Count < knownPreExistingSites.Count)
+        Console.WriteLine($"NOTE: {knownPreExistingSites.Count - matchedKnown.Count} previously-tracked pre-existing site(s) no longer found verbatim - if converted to Check(), remove them from knownPreExistingSites; if only reworded, update the entry here to match.");
+    if (offenders.Count > 0)
+        Console.WriteLine("New offending line(s), not already tracked in vision/NEXT.md:\n  " + string.Join("\n  ", offenders));
+    Check(offenders.Count == 0, true, $"No NEW bare marker-shaped assertion outside Check() ({offenders.Count} found, {matchedKnown.Count}/{knownPreExistingSites.Count} already-tracked pre-existing sites excluded - see vision/NEXT.md)");
+}
 
 // Decisive-crash-test checkpoint for verify-job-object-kill.ps1: starts a
 // throwaway QEMU VM and a throwaway RiscvEmu VM side by side, confirms
@@ -131,7 +235,7 @@ if (QemuLocator.LooksLikeQemuDir(qemuDir) && RiscvEmuLocator.LooksLikeRiscvEmuDi
 }
 else
 {
-    Console.WriteLine("\nSkipping the decisive-crash-test checkpoint (QEMU and/or riscv-emu not found) - verify-job-object-kill.ps1 cannot run against this environment.");
+    Skip("Decisive crash-test checkpoint", "QEMU and/or riscv-emu not found - verify-job-object-kill.ps1 cannot run against this environment.");
 }
 
 var archs = QemuLocator.ListArchitectures(qemuDir);
@@ -221,7 +325,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
     var initrdPath = Path.Combine(riscvEmuDir, "boot", "initramfs.cpio.gz");
     if (!File.Exists(kernelPath))
     {
-        Console.WriteLine($"No kernel Image found at '{kernelPath}' - skipping.");
+        Skip("riscv-emu pause/reattach check", $"No kernel Image found at '{kernelPath}'.");
     }
     else
     {
@@ -550,7 +654,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
 }
 else
 {
-    Console.WriteLine($"riscv-emu.exe or boot\\firmware.bin not found in '{riscvEmuDir}' - skipping. Pass it as a second argument to `dotnet run` if it lives elsewhere.");
+    Skip("riscv-emu-based checks", $"riscv-emu.exe or boot\\firmware.bin not found in '{riscvEmuDir}'. Pass it as a second argument to `dotnet run` if it lives elsewhere.");
 }
 
 Console.WriteLine("\n--- Machine type (ARCHITECTURE_AUDIT.md recommendation #3) ---");
@@ -578,7 +682,7 @@ if (QemuLocator.ListArchitectures(qemuDir).Contains("aarch64", StringComparer.Or
 }
 else
 {
-    Console.WriteLine("qemu-system-aarch64.exe not found in this QEMU install - skipping.");
+    Skip("aarch64 QEMU scenario", "qemu-system-aarch64.exe not found in this QEMU install.");
 }
 
 Console.WriteLine("\n--- QMP timeout (ARCHITECTURE_AUDIT.md recommendation #4) ---");
@@ -687,6 +791,7 @@ Console.WriteLine("\n--- VNC headless display mode ---");
 // connection, before the client sends anything, is "RFB <version>\n" -
 // reading that back is a much stronger check than "the port accepted a
 // connection" (lots of things would).
+if (QemuLocator.LooksLikeQemuDir(qemuDir))
 {
     var vncVm = new EnvironmentConfig { Name = "selftest-vnc", Platform = new Platform { Architecture = "x86_64", MemoryMB = 256, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "vnc" } };
     var vncManager = new VmProcessManager();
@@ -694,13 +799,16 @@ Console.WriteLine("\n--- VNC headless display mode ---");
 
     var endpoint = vncManager.GetVncEndpoint(vncVm.Id);
     Console.WriteLine($"GetVncEndpoint: {endpoint}");
-    if (endpoint == null)
+    // QEMU is already confirmed present (the outer guard above) - a null
+    // endpoint here is a real regression in VNC display mode itself, not
+    // a missing prerequisite, so this is a FAIL, not a skip. Previously
+    // this printed "skipping" for a null endpoint with no outer QEMU
+    // guard at all, making a genuinely broken VNC display indistinguishable
+    // from "QEMU is not installed" in the one place anyone actually reads
+    // (the final PASS/FAIL summary).
+    if (Check(endpoint != null, true, "VNC endpoint reported while QEMU is present"))
     {
-        Console.WriteLine("No VNC endpoint reported - skipping the protocol check.");
-    }
-    else
-    {
-        var parts = endpoint.Split(':');
+        var parts = endpoint!.Split(':');
         using var tcp = new TcpClient();
         await tcp.ConnectAsync(parts[0], int.Parse(parts[1]));
         var buffer = new byte[12];
@@ -712,6 +820,10 @@ Console.WriteLine("\n--- VNC headless display mode ---");
     Console.WriteLine(vncManager.ForceStop(vncVm));
     await Task.Delay(300);
     Console.WriteLine($"State after force stop: {vncManager.GetState(vncVm.Id)}");
+}
+else
+{
+    Skip("VNC headless display mode", $"{qemuDir} is not a QEMU install.");
 }
 
 Console.WriteLine("\n--- Disk image creation (qemu-img) ---");
@@ -854,14 +966,14 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
         }
         else
         {
-            Console.WriteLine($"No initramfs found at '{facadeInitrdPath}' - skipping the real graceful-shutdown test.");
+            Skip("Engine facade: riscv-emu graceful shutdown", $"No initramfs found at '{facadeInitrdPath}'.");
         }
     }
     else
     {
-        Console.WriteLine(RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir)
-            ? $"No kernel Image found at '{facadeKernelPath}' - skipping the riscv-emu half of the facade test."
-            : "riscv-emu not found - skipping the riscv-emu half of the facade test.");
+        Skip("Engine facade: riscv-emu half", RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir)
+            ? $"No kernel Image found at '{facadeKernelPath}'."
+            : "riscv-emu not found.");
     }
 
     if (QemuLocator.LooksLikeQemuDir(qemuDir))
@@ -910,7 +1022,7 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
     }
     else
     {
-        Console.WriteLine("QEMU not found - skipping the QEMU half of the facade test.");
+        Skip("Engine facade: QEMU half", "QEMU not found.");
     }
 }
 
@@ -979,7 +1091,7 @@ Console.WriteLine("\n--- Recent Tasks: a VM's process exiting on its own is reco
     var kernelPath = Path.Combine(riscvEmuDir, "boot", "KernelImage");
     if (!RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir) || !File.Exists(kernelPath))
     {
-        Console.WriteLine("riscv-emu not found - skipping.");
+        Skip("DetectUnexpectedStop (riscv-emu)", "riscv-emu not found.");
     }
     else
     {
@@ -1017,9 +1129,23 @@ Console.WriteLine("\n--- Recent Tasks: a VM's process exiting on its own is reco
             // immediately.
             for (var i = 0; i < 50 && svc.IsRunning(stopTestVm); i++) await Task.Delay(100);
             var tasks = svc.GetRecentTasks();
-            var stopped = tasks.FirstOrDefault(t => t.Name == "Environment stopped" && t.Target == stopTestVm.Name);
-            Check(stopped != null, true, "Recorded as \"Environment stopped\" even though nothing called ForceStop/ShutdownAsync - this process was killed directly");
-            Check(stopped?.Status == "Succeeded" && stopped.Result == "Process exited.", true, "  Status == Succeeded, Result == \"Process exited.\"");
+            // DetectUnexpectedStop names this row by the real exit code
+            // (see VmService's own DescribeStop) - a killed process does
+            // NOT exit with code 0 (Process.Kill terminates with a
+            // nonzero code on both Windows and Linux), so this is
+            // expected to land as "Exited"/Warning, not the old, always-
+            // "Environment stopped" wording that applied regardless of
+            // exit code before this phase's own three-way fix.
+            var killExitCode = svc.GetLastExitCode(stopTestVm);
+            var (expectedStatus, expectedName) = killExitCode switch
+            {
+                0 => ("Succeeded", "Ran to completion"),
+                int => ("Warning", "Exited"),
+                null => ("Succeeded", "Environment stopped"),
+            };
+            var stopped = tasks.FirstOrDefault(t => t.Name == expectedName && t.Target == stopTestVm.Name);
+            Check(stopped != null, true, $"Recorded as \"{expectedName}\" even though nothing called ForceStop/ShutdownAsync - this process was killed directly (real exit code: {killExitCode})");
+            Check(stopped?.Status == expectedStatus, true, $"  Status == {expectedStatus}", $" (actual: {stopped?.Status})");
         }
     }
 }
@@ -1072,17 +1198,60 @@ Console.WriteLine("\n--- Idempotency guards (bug report: double-clicking Console
         var firstResult = await firstStart;
         var secondResult = await secondStart;
         Console.WriteLine($"First StartAsync result: {firstResult}");
-        Check(secondResult == "Another action is already in progress for this VM.", true, "Second (overlapping) StartAsync result", $" (actual: {secondResult})");
+        Check(secondResult.Message == "Another action is already in progress for this VM.", true, "Second (overlapping) StartAsync result", $" (actual: {secondResult})");
         Check(guardService.IsActionInProgress(vmGuard.Id), false, "IsActionInProgress after both completed");
         Check(guardService.GetState(vmGuard) == VmState.Running, true, "GetState (exactly one qemu-system-x86_64.exe actually started, not two)", $" (actual: {guardService.GetState(vmGuard)})");
 
         Console.WriteLine(guardService.ForceStop(vmGuard));
         await Task.Delay(300);
         Check(guardService.GetState(vmGuard) == VmState.Stopped, true, "GetState after cleanup", $" (actual: {guardService.GetState(vmGuard)})");
+
+        // Explicit user requirement: DetectUnexpectedStop's own fix
+        // (reacting to a stop WHILE Power On is in progress) must not
+        // ALSO fire for Shut Down/Force Stop in progress - those already
+        // record their own single row via CompleteTask/RecordInstant.
+        // Two fresh VMs (not vmGuard above, already stopped/counted by
+        // the checks before this), one per action.
+        Console.WriteLine("\n--- DetectUnexpectedStop regression: a manual Shut Down/Force Stop still produces exactly one Recent Tasks row (no duplicate from the Power-On-in-progress fix) ---");
+
+        var forceStopVm = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-no-dup-forcestop", Platform = new Platform { Architecture = "x86_64", MemoryMB = 128, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "none" } };
+        Console.WriteLine(await guardService.StartAsync(forceStopVm, settings));
+        Console.WriteLine(guardService.ForceStop(forceStopVm));
+        // DetectUnexpectedStop's row (if it wrongly fired too) is recorded
+        // asynchronously from a separate StateChanged subscriber - give it
+        // a real window before counting, not just the instant ForceStop
+        // itself returns. Counts everything except the initial "Power On"
+        // row (always present, not part of what this is checking) rather
+        // than asserting a fixed total - a clearer match for the actual
+        // claim ("exactly one row for the STOP itself") than a count that
+        // would also have to track how many other rows this VM happens
+        // to have picked up along the way.
+        await Task.Delay(1000);
+        var forceStopRows = guardService.GetRecentTasks().Count(t => t.Target == forceStopVm.Name && t.Name != "Power On");
+        Check(forceStopRows == 1, true, "Force Stop still produces exactly one Recent Tasks row for this VM's stop, not a second row from DetectUnexpectedStop", $" (actual: {forceStopRows})");
+
+        var shutdownVmNoDup = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-no-dup-shutdown", Platform = new Platform { Architecture = "x86_64", MemoryMB = 128, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "none" } };
+        Console.WriteLine(await guardService.StartAsync(shutdownVmNoDup, settings));
+        // No OS/no power button driver - QEMU's own ShutdownAsync only
+        // ever reports "the ACPI request was sent" (TimedOut is always
+        // false for it - see VmService.ShutdownAsync's own remarks) and
+        // returns near-instantly without waiting for the guest to
+        // actually stop, so the VM is still Running right after this -
+        // which is fine, this only needs ShutdownAsync's own CompleteTask
+        // to have recorded its one row. Unlike Force Stop, nothing here
+        // is expected to ALSO appear from DetectUnexpectedStop - this
+        // guest never actually stops on its own (no power button driver),
+        // so there is no real transition for it to react to at all.
+        var shutdownResultNoDup = await guardService.ShutdownAsync(shutdownVmNoDup, settings);
+        Console.WriteLine($"ShutdownAsync (no disk/no OS - ACPI request only): \"{shutdownResultNoDup.Message}\"");
+        await Task.Delay(1000);
+        var shutdownRows = guardService.GetRecentTasks().Count(t => t.Target == shutdownVmNoDup.Name && t.Name != "Power On");
+        Check(shutdownRows == 1, true, "Shut Down still produces exactly one Recent Tasks row for this VM's stop, not a second row from DetectUnexpectedStop", $" (actual: {shutdownRows})");
+        Console.WriteLine(guardService.ForceStop(shutdownVmNoDup));
     }
     else
     {
-        Console.WriteLine("QEMU not found - skipping the action-in-progress half of this test.");
+        Skip("Force Stop / Shut Down no-duplicate-row check", "QEMU not found.");
     }
 }
 
@@ -1700,7 +1869,7 @@ Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md r
     {
         var neitherVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-neither-kernel-nor-elf", Workload = new Workload { Kind = WorkloadKind.LinuxKernel } };
         var neitherResult = new RiscvEmuProcessManager().Start(neitherVm, riscvEmuDir);
-        Check(neitherResult.Contains("Needs either a Bare-metal ELF or a Kernel Image"), true, "Start() with neither Kernel Image nor Bare-metal ELF set fails cleanly, rather than launching with an empty path", $" (actual: {neitherResult})");
+        Check(neitherResult.Message.Contains("Needs either a Bare-metal ELF or a Kernel Image"), true, "Start() with neither Kernel Image nor Bare-metal ELF set fails cleanly, rather than launching with an empty path", $" (actual: {neitherResult})");
     }
 
     var qemuSchema = schemaService.GetConfigSchema("Qemu");
@@ -1892,7 +2061,7 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Firmware.UefiProf
             Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = "nonexistent-code.fd", UefiVarsTemplatePath = "nonexistent-vars.fd" },
         };
         var uefiMismatchResult = await new VmService().StartAsync(wrongMachineType, new AppSettings { QemuDir = qemuDir });
-        Console.WriteLine($"StartAsync refuses UEFI profile + Machine type != q35: {uefiMismatchResult.Contains("q35")} (actual: {uefiMismatchResult})");
+        Console.WriteLine($"StartAsync refuses UEFI profile + Machine type != q35: {uefiMismatchResult.Message.Contains("q35")} (actual: {uefiMismatchResult})");
     }
 }
 
@@ -1934,7 +2103,7 @@ Console.WriteLine("\n--- \"Firmware / UEFI\" New Environment template: ApplyUefi
     }
     else
     {
-        Console.WriteLine($"{qemuDir} is not a QEMU install - skipping the OvmfLocator file-existence checks (Display/Architecture/MachineType/Kind above still ran).");
+        Skip("OvmfLocator file-existence checks", $"{qemuDir} is not a QEMU install (Display/Architecture/MachineType/Kind above still ran).");
     }
 }
 
@@ -1943,7 +2112,7 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
     var elfPath = Path.Combine(riscvEmuDir, "examples", "baremetal-hello", "hello.elf");
     if (!File.Exists(elfPath))
     {
-        Console.WriteLine($"{elfPath} not built - run `make baremetal-hello` in riscv-emu first. Skipping.");
+        Skip("Bare-metal ELF Environment (both engines)", $"{elfPath} not built - run `make baremetal-hello` in riscv-emu first.");
     }
     else
     {
@@ -1965,6 +2134,45 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
         var riscvVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-baremetal-riscv", Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath } };
         var riscvOutput = await RunToCompletion(riscvVm, "riscv-emu");
         Console.WriteLine($"riscv-emu UART output: {riscvOutput.Replace("\n", "\\n").Replace("\r", "")}");
+
+        // LastRunStore / GetLastRunInfo / ConsoleAvailability.
+        // StoppedWithLastRun (UX-1's own persisted-last-run-output
+        // feature, the Console tab's read-only view for a Stopped VM) -
+        // not exercised anywhere else in this file. riscvVm above
+        // already ran to completion via StartAsync (this instance's own
+        // run, so StartedAt is NOT null - see LastRunInfo's own remarks
+        // on when it legitimately is).
+        var riscvLastRun = bareMetalService.GetLastRunInfo(riscvVm);
+        Check(riscvLastRun != null, true, "GetLastRunInfo is non-null once a VM this instance started has actually run and stopped");
+        Check(riscvLastRun?.StartedAt != null, true, "StartedAt is non-null for a run this VmService instance itself started (not a reattach)");
+        Check(riscvLastRun?.ExitCode == 0, true, "ExitCode matches the bare-metal ELF's own clean halt", $" (actual: {riscvLastRun?.ExitCode})");
+        Check(riscvLastRun?.Output.Contains("hello from bare-metal RISC-V") == true, true, "LastRunInfo.Output contains the program's own banner, same as the live console buffer");
+        var riscvAvailabilityAfterStop = bareMetalService.GetConsoleAvailability(riscvVm);
+        Check(riscvAvailabilityAfterStop.kind == ConsoleAvailability.StoppedWithLastRun, true, "GetConsoleAvailability upgrades NotRunning to StoppedWithLastRun once a last-run file exists", $" (actual: {riscvAvailabilityAfterStop.kind})");
+
+        // Direct LastRunStore round trip - the actual risk surface for
+        // the nullable StartedAt (LastRunInfo's own remarks: "callers
+        // must handle that without erroring") and the MaxOutputChars
+        // truncation (keeps the newest/tail bytes, not the oldest - a
+        // guest's final, most relevant output, not its earliest).
+        var nullStartedAtInfo = new LastRunInfo { StartedAt = null, CompletedAt = DateTime.Now, ExitCode = 0, Output = "no start time, reattached run" };
+        LastRunStore.Save("selftest-lastrun-null-started", nullStartedAtInfo);
+        var reloadedNullStarted = LastRunStore.Load("selftest-lastrun-null-started");
+        Check(reloadedNullStarted != null, true, "LastRunStore round-trips a null StartedAt without throwing");
+        Check(reloadedNullStarted?.StartedAt == null, true, "...and StartedAt is still null after the round trip, not a bogus default date", $" (actual: {reloadedNullStarted?.StartedAt})");
+
+        var longOutput = new string('x', LastRunStore.MaxOutputChars + 1000) + "TAIL-MARKER";
+        LastRunStore.Save("selftest-lastrun-truncation", new LastRunInfo { StartedAt = DateTime.Now, CompletedAt = DateTime.Now, ExitCode = 0, Output = longOutput });
+        var reloadedTruncated = LastRunStore.Load("selftest-lastrun-truncation");
+        Check(reloadedTruncated?.Output.Length == LastRunStore.MaxOutputChars, true, "Output over MaxOutputChars is truncated to exactly the cap, not left oversized", $" (actual: {reloadedTruncated?.Output.Length})");
+        Check(reloadedTruncated?.Output.EndsWith("TAIL-MARKER") == true, true, "...keeping the TAIL of the output (the guest's most recent/final words), not the head");
+
+        // Delete integration - VmService.Delete must clear the
+        // persisted last-run file too, same Recycle-Bin-not-outright-
+        // delete policy as VmProcessManager.DeleteUefiState's own NVRAM
+        // file (CLAUDE.md's "Real user data" section).
+        bareMetalService.Delete(riscvVm);
+        Check(bareMetalService.GetLastRunInfo(riscvVm) == null, true, "GetLastRunInfo is null again once the Environment itself is deleted");
 
         if (QemuLocator.LooksLikeQemuDir(qemuDir))
         {
@@ -2004,7 +2212,7 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
         }
         else
         {
-            Console.WriteLine($"QEMU not found in '{qemuDir}' - skipping the QEMU leg of this comparison.");
+            Skip("Bare-metal ELF UART comparison (QEMU leg)", $"QEMU not found in '{qemuDir}'.");
         }
 
         // The specific regression this guards: QEMU's QMP channel racing
@@ -2033,6 +2241,39 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
                 if (output.Contains("hello from bare-metal RISC-V")) uartBannerHits++;
             }
             Check(uartBannerHits == repeatRuns, true, $"QEMU bare-metal ELF produced full UART output in all {repeatRuns} consecutive runs", $" (actual: {uartBannerHits}/{repeatRuns})");
+
+            // The previously-silently-dropped race DetectUnexpectedStop's
+            // own fix addresses: this bare-metal guest can finish
+            // (StateChanged -> DetectUnexpectedStop) WHILE Power On's own
+            // StartAsync call is still awaiting QMP - before this phase,
+            // that stop was simply dropped (!IsActionInProgress guarded
+            // it out). Confirms BOTH rows now exist: Power On's own task
+            // completes Succeeded (read from the engine's own StartResult,
+            // never a since-stale IsRunning check), and a separate "Ran to
+            // completion" row also appears, recorded asynchronously - poll
+            // with a deadline, never assert on it immediately.
+            var raceVm = new EnvironmentConfig
+            {
+                EngineId = "Qemu",
+                Name = "selftest-baremetal-race",
+                Platform = new Platform { Architecture = "riscv64", MachineType = "virt", MemoryMB = 128, CpuCores = 1 },
+                Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
+                Debug = new DebugConfiguration { Display = "console" },
+            };
+            var powerOnResult = await bareMetalService.StartAsync(raceVm, bareMetalSettings);
+            Check(powerOnResult.Outcome != StartOutcome.Failed, true, "Power On's own task completes Succeeded even for a guest that may finish before StartAsync itself returns", $" (actual: {powerOnResult})");
+            var powerOnRow = bareMetalService.GetRecentTasks().FirstOrDefault(t => t.Name == "Power On" && t.Target == raceVm.Name);
+            Check(powerOnRow?.Status == "Succeeded", true, "Power On's own Recent Tasks row is Succeeded, not re-derived from a since-stale IsRunning", $" (actual: {powerOnRow?.Status})");
+
+            TaskRecord? raceRanToCompletion = null;
+            var raceDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < raceDeadline && raceRanToCompletion == null)
+            {
+                raceRanToCompletion = bareMetalService.GetRecentTasks().FirstOrDefault(t => t.Name == "Ran to completion" && t.Target == raceVm.Name);
+                if (raceRanToCompletion == null) await Task.Delay(100);
+            }
+            Check(raceRanToCompletion != null, true, "A separate \"Ran to completion\" row also appears - the stop-during-Power-On case is no longer silently dropped");
+            if (bareMetalService.GetState(raceVm) != VmState.Stopped) Console.WriteLine(bareMetalService.ForceStop(raceVm));
         }
     }
 }
@@ -2055,15 +2296,15 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
 
     if (!File.Exists(uefiCodePath) || !File.Exists(uefiVarsTemplatePath))
     {
-        Console.WriteLine($"{ovmfDir} not fetched - run UHP/fetch-ovmf.ps1 first. Skipping (CI may not have this either - see vision/NEXT.md).");
+        Skip("UEFI Environment tests", $"{ovmfDir} not fetched - run UHP/fetch-ovmf.ps1 first (CI may not have this either - see vision/NEXT.md).");
     }
     else if (!File.Exists(uefiHelloEfi))
     {
-        Console.WriteLine($"{uefiHelloEfi} not built - run `make` in examples/uefi-hello first. Skipping.");
+        Skip("UEFI Environment tests", $"{uefiHelloEfi} not built - run `make` in examples/uefi-hello first.");
     }
     else if (!QemuLocator.LooksLikeQemuDir(qemuDir))
     {
-        Console.WriteLine($"{qemuDir} is not a QEMU install - skipping UEFI Environment tests.");
+        Skip("UEFI Environment tests", $"{qemuDir} is not a QEMU install.");
     }
     else
     {
@@ -2080,12 +2321,15 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         };
         var nvramPath = Path.Combine(AppPaths.NvramDir, uefiVm.Id + ".fd");
 
-        // hello.efi waits for a keypress forever by design (see its own
-        // remarks) - it never exits on its own. Polls for its own output
-        // to actually appear (OVMF+a short boot takes well under this in
-        // practice) rather than sleeping a fixed amount, then force-stops
-        // - there is no "ran to completion" for this one, unlike
-        // examples/baremetal-hello's own test-finisher-based exit.
+        // RunUefiBriefly always force-stops rather than sending a key and
+        // waiting for hello.efi's own ResetSystem(EfiResetShutdown) call
+        // to actually finish the boot - it is used here purely to get a
+        // VM up and its NVRAM touched as fast as possible, not to
+        // exercise the shutdown path itself. Polls for its own output to
+        // actually appear (OVMF+a short boot takes well under this in
+        // practice) rather than sleeping a fixed amount. See the
+        // dedicated "keypress -> ResetSystem" check further below for
+        // the actual "ran to completion" case.
         async Task WaitForStoppedAsync(TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow.Add(timeout);
@@ -2146,6 +2390,38 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         await RunUefiBriefly("uefi-app (after reset)");
         var markerGoneAfterReset = File.Exists(nvramPath) && !File.ReadAllBytes(nvramPath).Take(marker.Length).SequenceEqual(marker);
         Console.WriteLine($"Reset copied a fresh NVRAM file from the vars template again (synthetic marker gone): {markerGoneAfterReset} (expected: True)");
+
+        // hello.efi's own ResetSystem(EfiResetShutdown) call after the
+        // keypress (see examples/uefi-hello/hello.c) - the actual
+        // "RanToCompletion" case this phase adds, not covered by
+        // RunUefiBriefly's own ForceStop-based helper above. No echo to
+        // strip here (nothing in hello.efi itself echoes ConIn) - any key
+        // byte satisfies ReadKeyStroke's busy-poll.
+        Console.WriteLine($"uefi-app (keypress -> ResetSystem): {await uefiService.StartAsync(uefiVm, uefiSettings)}");
+        var keyDeadline = DateTime.UtcNow.AddSeconds(8);
+        while (DateTime.UtcNow < keyDeadline && !uefiService.GetConsoleBuffer(uefiVm.Id).Contains("Press any key"))
+            await Task.Delay(100);
+        uefiService.SendInput(uefiVm.Id, Encoding.ASCII.GetBytes("x"));
+        // OVMF's own ACPI poweroff path (what ResetSystem(EfiResetShutdown)
+        // triggers) is not instant - give it a real deadline rather than
+        // asserting right after SendInput returns.
+        await WaitForStoppedAsync(TimeSpan.FromSeconds(10));
+        Check(uefiService.GetState(uefiVm) == VmState.Stopped, true, "hello.efi's own ResetSystem(EfiResetShutdown) call after the keypress actually stops the VM, not just returns to the Boot Manager Front Page");
+        Check(uefiService.GetLastExitCode(uefiVm) == 0, true, "Exit code after a clean ResetSystem(EfiResetShutdown) shutdown", $" (actual: {uefiService.GetLastExitCode(uefiVm)})");
+
+        // DetectUnexpectedStop's own row is recorded from a separate
+        // StateChanged subscriber, not synchronously with GetState above
+        // reporting Stopped - poll with its own deadline rather than
+        // asserting immediately (same reasoning as WaitForStoppedAsync).
+        TaskRecord? ranToCompletionRow = null;
+        var ranToCompletionDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < ranToCompletionDeadline && ranToCompletionRow == null)
+        {
+            ranToCompletionRow = uefiService.GetRecentTasks().FirstOrDefault(t => t.Name == "Ran to completion" && t.Target == uefiVm.Name);
+            if (ranToCompletionRow == null) await Task.Delay(100);
+        }
+        Check(ranToCompletionRow != null, true, "Recent Tasks shows a \"Ran to completion\" row for hello.efi's own ResetSystem shutdown (DetectUnexpectedStop's three-way row naming)");
+        Check(ranToCompletionRow?.Status == "Succeeded", true, "  that row's Status is Succeeded (exit code 0), not Warning", $" (actual: {ranToCompletionRow?.Status})");
 
         // No workload configured at all (empty EfiAppPath) falls back to
         // an actual UEFI Shell (shell.efi next to UefiCodePath - see
@@ -2548,7 +2824,7 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         }
         else
         {
-            Console.WriteLine($"{ovmfDir} not fetched - skipping the NVRAM persistence round trip.");
+            Skip("NVRAM persistence round trip", $"{ovmfDir} not fetched.");
         }
     }
 }
@@ -2581,7 +2857,7 @@ Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bi
         var shell = shellType != null ? Activator.CreateInstance(shellType) : null;
         if (shell == null)
         {
-            Console.WriteLine("Shell.Application COM object not available here - skipping the direct Recycle Bin content check.");
+            Skip("Recycle Bin direct content check", "Shell.Application COM object not available here.");
         }
         else
         {
@@ -2602,7 +2878,13 @@ Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bi
     }
     catch (Exception ex)
     {
-        Console.WriteLine($"Could not check the Recycle Bin's own contents directly ({ex.Message}) - skipping.");
+        // Broad catch, kept broad deliberately for now - flagged for a
+        // closer look separately, since swallowing ANY exception here
+        // (not just "COM unavailable") could just as easily hide a real
+        // regression in the reflection calls above as a real environment
+        // gap. At minimum this is no longer silently invisible from the
+        // final summary.
+        Skip("Recycle Bin direct content check", $"Could not check the Recycle Bin's own contents directly ({ex.Message}).");
     }
 
     Console.WriteLine($"RecycleBin.Delete on an already-nonexistent path still reports success: {RecycleBin.Delete(recycleTestFile)} (expected: True)");
@@ -2617,21 +2899,21 @@ Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bi
     // saved back over it.
     var atomicPath = Path.Combine(scratchDir, "selftest-atomic.json");
     AtomicFile.WriteAllTextAtomic(atomicPath, "{\"a\":1}");
-    Console.WriteLine($"WriteAllTextAtomic produced the expected content: {File.ReadAllText(atomicPath) == "{\"a\":1}"} (expected: True)");
-    Console.WriteLine($"No leftover .tmp file after a normal write: {!File.Exists(atomicPath + ".tmp")} (expected: True)");
+    Check(File.ReadAllText(atomicPath) == "{\"a\":1}", true, "WriteAllTextAtomic produced the expected content");
+    Check(!File.Exists(atomicPath + ".tmp"), true, "No leftover .tmp file after a normal write");
 
     const string corruptContent = "{ this is not valid json";
     File.WriteAllText(atomicPath, corruptContent);
     AtomicFile.QuarantineCorruptFile(atomicPath);
     var bakPath = atomicPath + ".bak";
-    Console.WriteLine($"QuarantineCorruptFile copied the corrupt content to .bak: {File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent} (expected: True)");
+    Check(File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent, true, "QuarantineCorruptFile copied the corrupt content to .bak");
 
     // The actual end-to-end shape every store (TaskHistoryStore,
     // EnvironmentStore, DiskRegistryStore, AppSettings) now follows: a
     // fresh/default value gets saved right back over the corrupt file
     // the moment anything changes - .bak must survive exactly that.
     AtomicFile.WriteAllTextAtomic(atomicPath, "{\"a\":2}");
-    Console.WriteLine($"A later legitimate save does not touch the .bak made from the earlier corruption: {File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent} (expected: True)");
+    Check(File.Exists(bakPath) && File.ReadAllText(bakPath) == corruptContent, true, "A later legitimate save does not touch the .bak made from the earlier corruption");
 
     Directory.Delete(scratchDir, recursive: true); // this test's own temp scratch dir, not user data - a plain delete is correct here
 }
@@ -2667,7 +2949,7 @@ Console.WriteLine("\n--- No DataGrid in the app is editable unless explicitly in
     var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "UHP.Desktop"));
     if (!Directory.Exists(wpfProjectDir))
     {
-        Console.WriteLine($"WPF project directory not found at '{wpfProjectDir}' - pass it as a third argument. Skipping.");
+        Skip("DataGrid read-only default check", $"WPF project directory not found at '{wpfProjectDir}' - pass it as a third argument.");
     }
     else
     {
@@ -2686,7 +2968,7 @@ Console.WriteLine("\n--- No DataGrid in the app is editable unless explicitly in
         }
         else
         {
-            Console.WriteLine($"App.xaml not found under '{wpfProjectDir}' - skipping the default-style check.");
+            Skip("DataGrid read-only default check", $"App.xaml not found under '{wpfProjectDir}'.");
         }
 
         var offenders = new List<string>();
@@ -2731,7 +3013,7 @@ Console.WriteLine("\n--- VM tree nodes have a real accessible name, not ToString
     var mainWindowXamlPath = Path.Combine(wpfProjectDir, "MainWindow.xaml");
     if (!File.Exists(mainWindowXamlPath))
     {
-        Console.WriteLine($"MainWindow.xaml not found under '{wpfProjectDir}' - skipping.");
+        Skip("VM tree node accessible-name check", $"MainWindow.xaml not found under '{wpfProjectDir}'.");
     }
     else
     {
@@ -2766,7 +3048,7 @@ Console.WriteLine("\n--- NoResize dialogs must not have a fixed Height (content 
     var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "UHP.Desktop"));
     if (!Directory.Exists(wpfProjectDir))
     {
-        Console.WriteLine($"WPF project directory not found at '{wpfProjectDir}' - skipping.");
+        Skip("NoResize dialog Height check", $"WPF project directory not found at '{wpfProjectDir}'.");
     }
     else
     {
@@ -2775,7 +3057,7 @@ Console.WriteLine("\n--- NoResize dialogs must not have a fixed Height (content 
         foreach (var name in dialogFiles)
         {
             var path = Path.Combine(wpfProjectDir, name);
-            if (!File.Exists(path)) { Console.WriteLine($"{name}: not found - skipping"); continue; }
+            if (!File.Exists(path)) { Skip("NoResize dialog Height check", $"{name}: not found."); continue; }
             var doc = XDocument.Load(path);
             var window = doc.Root!;
             var isNoResize = (string?)window.Attribute("ResizeMode") == "NoResize";
@@ -3139,10 +3421,37 @@ Console.WriteLine("\n--- Version embedded in the built UHP.Desktop.exe (SetSourc
 // runs after the SDK's own (AfterTargets="InitializeSourceControlInformation").
 {
     var wpfProjectDir = args.Length > 2 ? args[2] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "UHP.Desktop"));
+    // Must track whatever UHP.Desktop.csproj's own TargetFramework
+    // actually is, or this check silently "not found... skipping"s
+    // instead of ever running.
     var exePath = Path.Combine(wpfProjectDir, "bin", "Release", "net8.0-windows", "win-x64", "UHP.Desktop.exe");
-    if (!File.Exists(exePath))
+    if (!Directory.Exists(wpfProjectDir))
     {
-        Console.WriteLine($"UHP.Desktop.exe not found at '{exePath}' (build it first with `dotnet build UHP.Desktop/UHP.Desktop.csproj -c Release`) - skipping.");
+        // A genuinely missing sibling checkout (e.g. SelfTest run from a
+        // layout with no UHP.Desktop next to it at all) - legitimate,
+        // same as every other WPF-project-dir-dependent check in this
+        // file.
+        Skip("UHP.Desktop.exe ProductVersion check", $"WPF project directory not found at '{wpfProjectDir}' - pass it as a third argument.");
+    }
+    else if (!File.Exists(exePath))
+    {
+        // Unlike the directory-missing case above, this is NOT a
+        // legitimate skip once wpfProjectDir itself exists: finish.ps1
+        // (the one pipeline this whole suite exists to gate) always runs
+        // `dotnet build UHP.Desktop -c Release` immediately before this
+        // check - a missing exe at that point means either the build step
+        // was silently skipped, or it built to a different path than this
+        // check expects (exactly the regression this file's own TFM
+        // rename almost caused - see this check's own remarks above). A
+        // silent "skipping" here was an empty check pretending to be a
+        // passed one, same gate problem Check()'s own class remarks warn
+        // about. A standalone `dotnet run` with no prior Release build
+        // (ad hoc, not through finish.ps1) legitimately hits this too -
+        // that is accepted collateral: a real FAIL that is simple to
+        // clear (run the Release build first) beats a check that cannot
+        // tell "ad hoc run" apart from "the build silently didn't happen".
+        Check(false, true, "UHP.Desktop.exe exists at the expected Release build path",
+            $" (not found at '{exePath}' - build it first with `dotnet build UHP.Desktop/UHP.Desktop.csproj -c Release`)");
     }
     else
     {
@@ -3177,7 +3486,7 @@ if (ProcessJobIsolation.Enabled)
     var remaining = ProcessJobIsolation.GetProcessIdsInJob();
     if (remaining == null)
     {
-        Console.WriteLine("ProcessJobIsolation: GetProcessIdsInJob query failed - skipping the \"nothing leaked\" assertion.");
+        Skip("No process leaked (Job Object)", "ProcessJobIsolation.GetProcessIdsInJob query failed.");
     }
     else
     {
@@ -3189,8 +3498,13 @@ if (ProcessJobIsolation.Enabled)
 }
 else
 {
-    Console.WriteLine("ProcessJobIsolation: not enabled on this host (see its own message above) - skipping the \"nothing leaked\" assertion.");
+    Skip("No process leaked (Job Object)", "ProcessJobIsolation not enabled on this host (see its own message above).");
 }
 
-Console.WriteLine($"\n{passCount} PASS / {failCount} FAIL / {knownFailCount} KNOWN-FAIL");
+if (skipReasons.Count > 0)
+{
+    Console.WriteLine("\n--- Skipped checks (environment-dependent prerequisite missing - not counted as PASS or FAIL) ---");
+    foreach (var reason in skipReasons) Console.WriteLine($"  - {reason}");
+}
+Console.WriteLine($"\n{passCount} PASS / {failCount} FAIL / {knownFailCount} KNOWN-FAIL / {skipCount} SKIP");
 Environment.Exit(failCount > 0 ? 1 : 0);

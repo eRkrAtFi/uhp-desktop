@@ -61,6 +61,15 @@ placeholder:
 - **Recent Tasks**, Storage, Networking, and Environments: every grid
   column is resizable (remembered between runs), has a tooltip with
   the full value, and a double-click opens a detail view with copy.
+- **Environment detail** is three tabs - Summary (config + live stats),
+  Monitor (GDB box, performance graph), Console (its own full-size,
+  not-a-preview terminal: toolbar with the last run's start time/
+  duration/exit code, Copy/Clear/Pop out; a Stopped VM shows its last
+  run's output read-only, persisted to disk so it survives an app
+  restart, not just held in memory). Power On's own Recent Tasks row
+  and a later unexpected stop are both named from the engine's real
+  exit code now, not a since-stale re-check of whether the VM still
+  happens to be running at that exact moment.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway

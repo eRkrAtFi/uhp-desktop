@@ -3,6 +3,17 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf">
     <Grid Background="#0C0C0C">
+        <!-- Plain WebView2, not WebView2CompositionControl - measured
+             both under an output flood (dmesg; seq 1 200000 over a live
+             riscv-emu console), see vision/NEXT.md's own "Known issue:
+             WebView2CompositionControl tried and reverted" for the
+             actual numbers: plain WebView2 used LESS combined host CPU,
+             not more, with indistinguishable input latency, so
+             Composition's WinRT-versioned TFM cost (net8.0-windows10.0.
+             17763.0 instead of plain net8.0-windows: ~23 MB larger
+             self-contained .exe) bought nothing here. Same public
+             surface either way (EnsureCoreWebView2Async, CoreWebView2.*)
+             - no code-behind changes needed for the swap itself. -->
         <wv2:WebView2 x:Name="Webview" DefaultBackgroundColor="#FF0C0C0C"/>
         <!-- Shown only if WebView2's own runtime is missing/fails to
              initialize (see InitializeAsync's own try/catch) - this app's

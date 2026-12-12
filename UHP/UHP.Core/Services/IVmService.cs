@@ -10,6 +10,20 @@ namespace UHP.Core.Services;
 /// remarks for why it is never acted on automatically.</summary>
 public readonly record struct ShutdownResult(string Message, bool TimedOut);
 
+/// <summary>StartAsync's own result - what Recent Tasks' "Power On" row
+/// bases its success/failure on, instead of a later, separately-checked
+/// IsRunning() that can already be stale for a guest that finishes very
+/// quickly (see vision/NEXT.md's "Known issue: short-lived VM UX").
+/// Started: the process launched and is (or, by the time this returned,
+/// was) actually running. RanToCompletion: it ran and already exited on
+/// its own before this call even returned (e.g. a bare-metal guest that
+/// halts itself in well under a second) - not a failure. Failed: it never
+/// got to run at all (bad config, the binary could not be found, the OS
+/// process itself failed to start, ...).</summary>
+public enum StartOutcome { Started, RanToCompletion, Failed }
+
+public readonly record struct StartResult(StartOutcome Outcome, string Message);
+
 /// <summary>
 /// The one thing a UI (or, eventually, a web API or CLI) needs to manage
 /// and drive VMs of either engine - QEMU or riscv-emu - without ever
@@ -96,7 +110,17 @@ public interface IVmService : IConsoleSource, IDisposable
     /// card; today's grid/toolbar do not need it.</summary>
     VmHardwareDescription GetHardwareDescription(EnvironmentConfig vm);
 
-    Task<string> StartAsync(EnvironmentConfig vm, AppSettings settings);
+    Task<StartResult> StartAsync(EnvironmentConfig vm, AppSettings settings);
+
+    /// <summary>This VM's last real OS exit code (see IEngine.GetLastExitCode's
+    /// own remarks) - null if it has never exited this way yet.</summary>
+    int? GetLastExitCode(EnvironmentConfig vm);
+
+    /// <summary>What the Console tab shows read-only for a Stopped VM -
+    /// null if this VM has never run at all. See LastRunInfo's own
+    /// remarks for why StartedAt specifically can be null even when this
+    /// itself is not.</summary>
+    Models.LastRunInfo? GetLastRunInfo(EnvironmentConfig vm);
 
     /// <summary>Graceful shutdown. For QEMU: ACPI power-down over QMP,
     /// fire-and-forget (QEMU itself reports no further progress on it

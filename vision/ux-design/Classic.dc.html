@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Operating system – simple editor</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0F1218}
+a{color:#3DA5F4}a:hover{color:#7CC2F8}
+input,select,button,textarea{font:inherit}
+</style>
+</helmet>
+<div style="width: 640px; height: 1360px; box-sizing: border-box; padding: 28px 32px; background: #161A22; font-family: 'Segoe UI', Inter, system-ui, sans-serif; color: #E6E9EF; display: flex; flex-direction: column; gap: 18px; font-size: 14px">
+  <div style="display: flex; flex-direction: column; gap: 4px">
+    <p style="margin: 0; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: #9AA3B2">New environment · Operating system</p>
+    <h1 style="margin: 0; font-size: 22px; font-weight: 600">Basic settings</h1>
+  </div>
+
+  <div style="display: flex; flex-direction: column; gap: 6px">
+    <label for="name" style="font-weight: 600">Name</label>
+    <input id="name" value="Windows 11 test" style="padding: 9px 12px; border-radius: 6px; border: 1px solid #2C3340; background: #12161D; color: #E6E9EF">
+    <span style="font-size: 12px; color: #9AA3B2">Must be unique. A new environment gets a numbered default such as “Operating system 3”.</span>
+  </div>
+
+  <div style="display: flex; flex-direction: column; gap: 6px">
+    <label for="iso" style="font-weight: 600">Installation media (ISO)</label>
+    <div style="display: flex; gap: 8px">
+      <input id="iso" value="C:\ISO\Win11_English_x64.iso" style="flex: 1; min-width: 0; padding: 9px 12px; border-radius: 6px; border: 1px solid #2C3340; background: #12161D; color: #E6E9EF">
+      <button style="padding: 9px 14px; border-radius: 6px; border: 1px solid #2C3340; background: #1D222C; color: #E6E9EF; cursor: pointer">Browse…</button>
+    </div>
+  </div>
+
+  <div style="display: flex; flex-direction: column; gap: 8px">
+    <span style="font-weight: 600">Disk</span>
+    <div style="display: flex; gap: 0">
+      <button onClick="{{ pickNew }}" style="padding: 8px 14px; border: 1px solid; border-radius: 6px 0 0 6px; cursor: pointer; {{ diskNewStyle }}">Create new disk</button>
+      <button onClick="{{ pickExisting }}" style="padding: 8px 14px; border: 1px solid; border-radius: 0 6px 6px 0; cursor: pointer; {{ diskExistingStyle }}">Use existing disk</button>
+    </div>
+    <sc-if value="{{ diskNew }}" hint-placeholder-val="{{ true }}">
+      <div style="display: flex; align-items: center; gap: 10px">
+        <label for="size" style="color: #C9D0DB">Size</label>
+        <input id="size" value="64" style="width: 80px; padding: 8px 10px; border-radius: 6px; border: 1px solid #2C3340; background: #12161D; color: #E6E9EF">
+        <span style="color: #C9D0DB">GB</span>
+        <span style="font-size: 12px; color: #9AA3B2">qcow2 – takes space only as it fills up</span>
+      </div>
+    </sc-if>
+    <sc-if value="{{ diskExisting }}" hint-placeholder-val="{{ false }}">
+      <div style="display: flex; gap: 8px">
+        <label for="dpath" style="position: absolute; left: -9999px">Existing disk</label>
+        <select id="dpath" style="flex: 1; padding: 8px 10px; border-radius: 6px; border: 1px solid #2C3340; background: #12161D; color: #E6E9EF"><option>win11-test.qcow2 (64 GB, not attached)</option></select>
+        <button style="padding: 8px 14px; border-radius: 6px; border: 1px solid #2C3340; background: #1D222C; color: #E6E9EF; cursor: pointer">Browse…</button>
+      </div>
+    </sc-if>
+  </div>
+
+  <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px">
+    <div style="display: flex; flex-direction: column; gap: 6px">
+      <label for="mem" style="font-weight: 600">Memory</label>
+      <div style="display: flex; align-items: center; gap: 8px"><input id="mem" value="4096" style="width: 100%; min-width: 0; padding: 9px 12px; border-radius: 6px; border: 1px solid #2C3340; background: #12161D; color: #E6E9EF"><span style="color: #C9D0DB">MB</span></div>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 6px">
+      <label for="cpu" style="font-weight: 600">CPU cores</label>
+      <input id="cpu" value="2" style="padding: 9px 12px; border-radius: 6px; border: 1px solid #2C3340; background: #12161D; color: #E6E9EF">
+    </div>
+  </div>
+
+  <div style="display: flex; flex-direction: column; gap: 8px">
+    <span style="font-weight: 600">Firmware</span>
+    <div style="display: flex">
+      <button onClick="{{ pickBios }}" style="padding: 8px 18px; border: 1px solid; border-radius: 6px 0 0 6px; cursor: pointer; {{ biosStyle }}">BIOS</button>
+      <button onClick="{{ pickUefi }}" style="padding: 8px 18px; border: 1px solid; border-radius: 0 6px 6px 0; cursor: pointer; {{ uefiStyle }}">UEFI</button>
+    </div>
+    <span style="font-size: 12px; color: #9AA3B2">{{ fwHint }}</span>
+  </div>
+
+  <label style="display: flex; align-items: center; gap: 10px; cursor: pointer">
+    <input type="checkbox" checked style="width: 18px; height: 18px; accent-color: #3DA5F4">
+    <span><span style="font-weight: 600">Connect to network</span> <span style="color: #9AA3B2">– internet through NAT, no setup needed</span></span>
+  </label>
+
+  <div style="padding: 10px 12px; border-radius: 8px; background: #1D222C; border: 1px solid #2C3340; font-size: 12px; color: #AEB6C4; line-height: 1.5">
+    Chosen automatically: <span style="color: #E6E9EF">QEMU</span> · <span style="color: #E6E9EF">x86_64</span> · acceleration <span style="color: #E6E9EF">WHPX</span> (available on this PC) · display in a <span style="color: #E6E9EF">window</span> · boot from ISO first while it is attached
+  </div>
+
+  <button onClick="{{ toggleAdv }}" style="display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 8px; border: 1px solid #2C3340; background: #1D222C; color: #E6E9EF; cursor: pointer; text-align: left">
+    <span style="font-weight: 600">{{ advLabel }}</span>
+    <span style="font-size: 12px; color: #9AA3B2">Engine, machine type, accelerator, display, boot order, extra arguments</span>
+  </button>
+
+  <sc-if value="{{ adv }}" hint-placeholder-val="{{ false }}">
+    <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 16px; border-radius: 8px; border: 1px dashed #2C3340">
+      <div style="display: flex; flex-direction: column; gap: 6px"><label for="eng" style="font-size: 13px; color: #C9D0DB">Engine</label><select id="eng" style="padding: 8px 10px; border-radius: 6px; border: 1px solid #2C3340; background: #12161D; color: #E6E9EF"><option>QEMU</option></select></div>
+      <div style="display: flex; flex-direction: column; gap: 6px"><label for="mach" style="font-size: 13px; color: #C9D0DB">Machine type</label><select id="mach" style="padding: 8px 10px; border-radius: 6px; border: 1px solid #2C3340; background: #12161D; color: #E6E9EF"><option>q35 (automatic)</option></select></div>
+      <div style="display: flex; flex-direction: column; gap: 6px"><label for="acc" style="font-size: 13px; color: #C9D0DB">Accelerator</label><select id="acc" style="padding: 8px 10px; border-radius: 6px; border: 1px solid #2C3340; background: #12161D; color: #E6E9EF"><option>Automatic (WHPX)</option></select></div>
+      <div style="display: flex; flex-direction: column; gap: 6px"><label for="disp" style="font-size: 13px; color: #C9D0DB">Display</label><select id="disp" style="padding: 8px 10px; border-radius: 6px; border: 1px solid #2C3340; background: #12161D; color: #E6E9EF"><option>Window</option></select></div>
+      <div style="display: flex; flex-direction: column; gap: 6px; grid-column: span 2"><label for="xargs" style="font-size: 13px; color: #C9D0DB">Extra arguments</label><textarea id="xargs" rows="2" style="padding: 8px 10px; border-radius: 6px; border: 1px solid #2C3340; background: #12161D; color: #E6E9EF; resize: vertical"></textarea></div>
+    </div>
+  </sc-if>
+
+  <div style="margin-top: 8px; display: flex; justify-content: flex-end; gap: 10px">
+    <button style="padding: 10px 18px; border-radius: 6px; border: 1px solid #2C3340; background: #1D222C; color: #E6E9EF; cursor: pointer">Cancel</button>
+    <button style="padding: 10px 18px; border-radius: 6px; border: 1px solid #2272B5; background: #2272B5; color: #FFFFFF; cursor: pointer">Create environment</button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":640,"height":1360}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { adv: false, fw: 'uefi', disk: 'new' };
+  }
+  renderVals() {
+    const s = this.state || {};
+    const on = 'background: #2272B5; color: #FFFFFF; border-color: #2272B5';
+    const off = 'background: #12161D; color: #C9D0DB; border-color: #2C3340';
+    const uefi = (s.fw || 'uefi') === 'uefi';
+    const diskNew = (s.disk || 'new') === 'new';
+    return {
+      adv: !!s.adv,
+      advLabel: s.adv ? 'Hide advanced' : 'Show advanced',
+      toggleAdv: () => this.setState({ adv: !s.adv }),
+      biosStyle: uefi ? off : on,
+      uefiStyle: uefi ? on : off,
+      pickBios: () => this.setState({ fw: 'bios' }),
+      pickUefi: () => this.setState({ fw: 'uefi' }),
+      fwHint: uefi
+        ? 'UEFI uses the OVMF firmware that comes with QEMU. Each environment keeps its own UEFI variables.'
+        : 'Legacy BIOS (SeaBIOS) for older operating systems.',
+      diskNew: diskNew,
+      diskExisting: !diskNew,
+      diskNewStyle: diskNew ? on : off,
+      diskExistingStyle: diskNew ? off : on,
+      pickNew: () => this.setState({ disk: 'new' }),
+      pickExisting: () => this.setState({ disk: 'existing' })
+    };
+  }
+}
+</script>
+</body>
+</html>

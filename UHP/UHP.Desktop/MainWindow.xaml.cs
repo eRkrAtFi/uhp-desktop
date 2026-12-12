@@ -96,6 +96,20 @@ public partial class MainWindow : Window
         // write below must happen on the UI thread for WPF's bindings to
         // see it safely.
         _vmService.StatsReceived += (vmId, stats) => Dispatcher.Invoke(() => ApplyStats(vmId, stats));
+        // LastRunStore.Save (VmService's own internal ProcessExited
+        // subscriber, wired in its constructor - which already ran, since
+        // _vmService's field initializer runs before this constructor
+        // body) always fires before this one: multicast delegates invoke
+        // in subscription order, and that subscription happened first.
+        // RefreshConsoleTab needs that ordering - it reads GetLastRunInfo,
+        // which would otherwise still be the PREVIOUS run's file for a
+        // moment. RefreshRunStates' own StateChanged-triggered call below
+        // still covers the Running-transition half (Clear/SetReadOnly) -
+        // this one only needs to cover Stopped, once the file is fresh.
+        _vmService.ProcessExited += vmId => Dispatcher.Invoke(() =>
+        {
+            if (vmId == _detailVmId) RefreshConsoleTab();
+        });
 
         LoadVms();
         RefreshToolbarState();
@@ -116,7 +130,12 @@ public partial class MainWindow : Window
         // promptly) - Attach itself is always safe to call even before
         // this finishes (see TerminalControl's own remarks), so nothing
         // downstream actually depends on this having completed yet.
-        _ = ConsolePreviewTerminal.InitializeAsync();
+        // ShowStoppedBanner off: the Console tab shows its own, more
+        // detailed WPF-level banner instead (see RefreshConsoleTab) -
+        // terminal.html's internal one would just be a second, redundant
+        // banner for the same stop.
+        DetailConsoleTerminal.ShowStoppedBanner = false;
+        _ = DetailConsoleTerminal.InitializeAsync();
     }
 
     private void LoadVms()
@@ -547,8 +566,15 @@ public partial class MainWindow : Window
 
         // Only auto-opens when the engine says this VM's console is a live
         // stream this app can render itself - never for QEMU's own gtk/sdl
-        // window or a VNC-only VM, same as before this refactor.
-        if (_vmService.IsRunning(item.Config) && _vmService.GetConsoleAvailability(item.Config).kind == ConsoleAvailability.Stream)
+        // window or a VNC-only VM, same as before this refactor. Also
+        // skipped entirely when the detail page is already open for this
+        // same VM: its own Console tab's DetailConsoleTerminal is already
+        // attached continuously (regardless of which tab is active) and
+        // already picks up the fresh run's output the moment it starts -
+        // popping a second, separate ConsoleWindow on top of that would
+        // just be a redundant window, not new information.
+        var detailPageOpenForThisVm = VmDetailPage.Visibility == Visibility.Visible && _detailVmId == item.Config.Id;
+        if (!detailPageOpenForThisVm && _vmService.IsRunning(item.Config) && _vmService.GetConsoleAvailability(item.Config).kind == ConsoleAvailability.Stream)
             OpenConsoleWindow(item.Config);
 
         RefreshRunStates();
@@ -617,6 +643,10 @@ public partial class MainWindow : Window
                 _vmService.RecordTask("Console", item.Config.Name, false,
                     "Display is gtk/sdl - it shows its own window, not a console here. Edit the Environment and set Display to 'console' to change that.");
                 break;
+            case ConsoleAvailability.NoLiveConsole:
+                _vmService.RecordTask("Console", item.Config.Name, false,
+                    detail ?? "Live console is not available after reconnecting to this Environment.");
+                break;
         }
     }
 
@@ -625,6 +655,40 @@ public partial class MainWindow : Window
         var item = SelectedItem;
         if (item?.GdbAttachCommand is not { } command) return;
         System.Windows.Clipboard.SetText(command);
+    }
+
+    /// <summary>Whole-buffer copy of whatever the Console tab currently
+    /// shows - live buffer while Running, last-run output while Stopped.
+    /// No selection tracking (consistent with the mockup's own Copy button,
+    /// which has no visible selection state either) - this is new, there
+    /// is no existing Copy mechanism anywhere else in the app to match.</summary>
+    private void ConsoleCopyButton_Click(object sender, RoutedEventArgs e)
+    {
+        var item = SelectedItem;
+        if (item == null) return;
+        var text = _vmService.IsRunning(item.Config)
+            ? _vmService.GetConsoleBuffer(item.Config.Id)
+            : _vmService.GetLastRunInfo(item.Config)?.Output ?? "";
+        if (text.Length > 0) System.Windows.Clipboard.SetText(text);
+    }
+
+    /// <summary>Clears only the on-screen xterm display - never touches
+    /// LastRunStore's own persisted file (TerminalControl.Clear only ever
+    /// talks to the WebView2/JS side). Reselecting this VM (or switching
+    /// away and back) still redraws the same last-run output from disk,
+    /// exactly as before Clear was clicked.</summary>
+    private void ConsoleClearButton_Click(object sender, RoutedEventArgs e) => DetailConsoleTerminal.Clear();
+
+    /// <summary>Same idempotent path the list page's own Console button
+    /// uses - a second, independent TerminalControl/ConsoleWindow instance
+    /// fed from the same IVmService, coexisting with DetailConsoleTerminal
+    /// exactly like today's list-view Console button already coexists
+    /// with the old preview.</summary>
+    private void ConsolePopOutButton_Click(object sender, RoutedEventArgs e)
+    {
+        var item = SelectedItem;
+        if (item == null) return;
+        OpenConsoleWindow(item.Config);
     }
 
     /// <summary>Idempotent: if a console for this VM is already open,
@@ -671,6 +735,7 @@ public partial class MainWindow : Window
         }
         RefreshSummary();
         RefreshToolbarState();
+        RefreshConsoleTab();
     }
 
     private void RefreshSummary()
@@ -710,7 +775,10 @@ public partial class MainWindow : Window
         StartButton.IsEnabled = CtxStartItem.IsEnabled = DetailStartButton.IsEnabled = selected && !running && !busy;
         StopButton.IsEnabled = CtxStopItem.IsEnabled = DetailStopButton.IsEnabled = selected && running && !busy && canShutDownGracefully;
         ForceStopButton.IsEnabled = CtxForceStopItem.IsEnabled = DetailForceStopButton.IsEnabled = selected && running && !busy;
-        ConsoleButton.IsEnabled = CtxConsoleItem.IsEnabled = DetailConsoleButton.IsEnabled = selected && running;
+        // DetailConsoleButton no longer exists - Console is its own tab,
+        // not a header button, on the detail page (see VmDetailPage in
+        // MainWindow.xaml). The list page's own ConsoleButton is unrelated.
+        ConsoleButton.IsEnabled = CtxConsoleItem.IsEnabled = selected && running;
         EditButton.IsEnabled = CtxEditItem.IsEnabled = DetailEditButton.IsEnabled = selected && !running && !busy;
         DeleteButton.IsEnabled = CtxDeleteItem.IsEnabled = DetailDeleteButton.IsEnabled = selected && !running && !busy;
     }
@@ -745,6 +813,71 @@ public partial class MainWindow : Window
     // decide whether a live update needs the Performance graph/Console
     // preview redrawn right now.
     private string? _detailVmId;
+
+    // Whether _detailVmId was running the last time RefreshConsoleTab
+    // looked - so it can tell a real Stopped->Running transition (which
+    // needs the terminal's own on-screen buffer cleared once) apart from
+    // being called again while nothing changed (StateChanged/ProcessExited
+    // fire once per real transition, but RefreshConsoleTab is also called
+    // from NavigatorTree_SelectedItemChanged, where DetailConsoleTerminal's
+    // own Attach already clears unconditionally - this flag must not also
+    // clear a second time there). Set directly (not via this same clearing
+    // logic) whenever the selected VM itself changes.
+    private bool _detailTerminalWasRunning;
+
+    /// <summary>Keeps the Console tab's own toolbar text/banner/ReadOnly
+    /// state in sync with whatever VM the detail page is currently
+    /// showing - called after every state-affecting event (selection
+    /// change, StateChanged, ProcessExited), not just once. See
+    /// _detailTerminalWasRunning's own remarks for why a real
+    /// Stopped->Running transition also clears the terminal's own
+    /// on-screen buffer here, once, rather than every call.</summary>
+    private void RefreshConsoleTab()
+    {
+        if (_detailVmId == null) return;
+        var item = _items.FirstOrDefault(i => i.Config.Id == _detailVmId);
+        if (item == null) return;
+
+        var running = _vmService.IsRunning(item.Config);
+        var (consoleKind, _) = _vmService.GetConsoleAvailability(item.Config);
+        var noLiveConsole = consoleKind == ConsoleAvailability.NoLiveConsole;
+        if (running && !_detailTerminalWasRunning) DetailConsoleTerminal.Clear();
+        _detailTerminalWasRunning = running;
+        DetailConsoleTerminal.SetReadOnly(!running || noLiveConsole);
+
+        var lastRun = _vmService.GetLastRunInfo(item.Config);
+        ConsoleLastRunText.Text = BuildLastRunText(lastRun);
+        ConsoleLastRunText.Visibility = !running && lastRun != null ? Visibility.Visible : Visibility.Collapsed;
+
+        ConsoleBannerBorder.Visibility = running && !noLiveConsole ? Visibility.Collapsed : Visibility.Visible;
+        ConsoleBannerText.Text = noLiveConsole
+            ? "Live console is not available after reconnecting to a riscv-emu environment. Output and input resume on the next Power On."
+            : running ? "" : lastRun != null
+                ? "Stopped - showing the output of the last run (read-only). Power On starts a new run and opens here automatically."
+                : "Stopped - never run yet.";
+    }
+
+    /// <summary>"Last run {time} - ran {duration} - exit code {code}", or
+    /// the StartedAt-less variant ("Last run: unknown start") for a VM this
+    /// VmService instance never saw start (reattached already-running, or
+    /// the app restarted mid-run) - see LastRunInfo's own remarks. Never
+    /// guesses or backfills a start time.</summary>
+    private static string BuildLastRunText(LastRunInfo? info)
+    {
+        if (info == null) return "";
+        var exitCodeText = info.ExitCode is { } code ? $"exit code {code}" : "exit code unknown";
+        if (info.StartedAt is not { } startedAt) return $"Last run: unknown start · {exitCodeText}";
+        var started = startedAt.ToLocalTime().ToString("HH:mm:ss");
+        var duration = info.CompletedAt - startedAt;
+        return $"Last run {started} · ran {FormatRunDuration(duration)} · {exitCodeText}";
+    }
+
+    private static string FormatRunDuration(TimeSpan duration)
+    {
+        if (duration.TotalMinutes < 1) return $"{Math.Max(duration.TotalSeconds, 0):0.#} s";
+        if (duration.TotalHours < 1) return $"{duration.Minutes}m {duration.Seconds}s";
+        return $"{(int)duration.TotalHours}h {duration.Minutes}m";
+    }
 
     private void RedrawCpuHistory(string vmId)
     {
@@ -796,16 +929,6 @@ public partial class MainWindow : Window
         if (_detailVmId != null) RedrawCpuHistory(_detailVmId);
     }
 
-    /// <summary>Opens the full console for whichever VM the detail page
-    /// is currently showing - same idempotent path OpenConsoleWindow
-    /// already gives the Console button.</summary>
-    private void ConsolePreview_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
-    {
-        var item = SelectedItem;
-        if (item == null) return;
-        OpenConsoleWindow(item.Config);
-    }
-
     /// <summary>Phase 4: Recent Tasks is now VmService's own persisted
     /// history (see ITaskHistory), not this window's free-text feed - this
     /// just re-reads it and rebinds, on TasksChanged firing (any task
@@ -853,7 +976,7 @@ public partial class MainWindow : Window
     /// the other half of that fix). _vmService.Dispose stops its own
     /// background VM-status polling (a System.Threading.Timer ticking
     /// every 2s forever, otherwise, still doing real QMP/process work
-    /// against whatever VMs are running); ConsolePreviewTerminal.Dispose
+    /// against whatever VMs are running); DetailConsoleTerminal.Dispose
     /// releases its own WebView2 control's native resources, which WPF
     /// does not cascade through its visual tree automatically the way
     /// WinForms would. Any VM still running keeps running regardless -
@@ -862,8 +985,8 @@ public partial class MainWindow : Window
     private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
     {
         SaveColumnWidths();
-        ConsolePreviewTerminal.Detach();
-        ConsolePreviewTerminal.Dispose();
+        DetailConsoleTerminal.Detach();
+        DetailConsoleTerminal.Dispose();
         _vmService.Dispose();
     }
 
@@ -932,9 +1055,9 @@ public partial class MainWindow : Window
         _detailVmId = selectedVm?.Config.Id;
         // Always detached first - leaving a VM's detail page (or
         // switching to a different VM) must stop that VM's own
-        // OutputReceived subscription, not leave ConsolePreviewTerminal
+        // OutputReceived subscription, not leave DetailConsoleTerminal
         // silently still wired to whatever it last showed.
-        ConsolePreviewTerminal.Detach();
+        DetailConsoleTerminal.Detach();
         if (selectedVm != null)
         {
             VmDetailPage.DataContext = selectedVm;
@@ -945,13 +1068,33 @@ public partial class MainWindow : Window
             // (CpuHistoryCanvas.ActualWidth can still be 0 here if this is
             // the very first time VmDetailPage has ever been laid out;
             // CpuHistoryCanvas_SizeChanged below covers that case, and the
-            // next stats tick covers everything else). The console
-            // preview needs no equivalent "redraw now" call - Attach
-            // itself seeds it from GetConsoleBuffer immediately, then
-            // OutputReceived keeps it live on its own, not tied to the
-            // ~2s stats cadence at all.
+            // next stats tick covers everything else). The Console tab
+            // needs no equivalent "redraw now" call - Attach itself seeds
+            // it immediately below, then OutputReceived keeps it live on
+            // its own, not tied to the ~2s stats cadence at all.
             RedrawCpuHistory(selectedVm.Config.Id);
-            ConsolePreviewTerminal.Attach(_vmService, selectedVm.Config.Id, _vmService.GetConsoleBuffer(selectedVm.Config.Id), selectedVm.Config.Debug.EnterSends);
+
+            var running = _vmService.IsRunning(selectedVm.Config);
+            var noLiveConsole = _vmService.GetConsoleAvailability(selectedVm.Config).kind == ConsoleAvailability.NoLiveConsole;
+            // Running with a live console: the live, in-memory buffer
+            // (freshest). Stopped, or running-but-reattached-with-no-live-
+            // I/O (riscv-emu only - see ConsoleAvailability.NoLiveConsole's
+            // own remarks): the persisted last-run file when one exists -
+            // the live buffer alone would be empty for a VM that was
+            // already stopped (or already running, unattached) before this
+            // app instance even started, even though its last run's output
+            // is still sitting on disk. Falls back to the live buffer if
+            // there is no last-run file at all (never run, or deleted) -
+            // never a hard error either way.
+            var seedBuffer = running && !noLiveConsole
+                ? _vmService.GetConsoleBuffer(selectedVm.Config.Id)
+                : _vmService.GetLastRunInfo(selectedVm.Config)?.Output ?? _vmService.GetConsoleBuffer(selectedVm.Config.Id);
+            DetailConsoleTerminal.Attach(_vmService, selectedVm.Config.Id, seedBuffer, selectedVm.Config.Debug.EnterSends);
+            // Attach() always clears first on its own - this flag only
+            // needs to reflect "what RefreshConsoleTab should compare
+            // against next", not trigger a second clear here too.
+            _detailTerminalWasRunning = running;
+            RefreshConsoleTab();
         }
         HostPage.Visibility = tag == "Host" ? Visibility.Visible : Visibility.Collapsed;
         EnginesPage.Visibility = tag == "Engines" ? Visibility.Visible : Visibility.Collapsed;

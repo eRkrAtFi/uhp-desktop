@@ -63,7 +63,16 @@ public class TaskHistoryService : ITaskHistory
         Changed?.Invoke();
     }
 
-    public void RecordInstant(string name, string target, bool success, string result)
+    public void RecordInstant(string name, string target, bool success, string result) =>
+        RecordInstant(name, target, success ? "Succeeded" : "Failed", result);
+
+    /// <summary>Same as the bool overload, but for a status this app has
+    /// a word for beyond plain success/failure - currently just "Warning"
+    /// (DetectUnexpectedStop's nonzero-exit-code row, see MainWindow.xaml's
+    /// own "Warning" DataTrigger). Status is a plain string (see
+    /// TaskRecord's own remarks) so this never needs its own enum kept in
+    /// sync with the UI's trigger values by hand.</summary>
+    public void RecordInstant(string name, string target, string status, string result)
     {
         var now = DateTime.Now;
         var record = new TaskRecord
@@ -72,7 +81,7 @@ public class TaskHistoryService : ITaskHistory
             Target = target,
             Started = now,
             Completed = now,
-            Status = success ? "Succeeded" : "Failed",
+            Status = status,
             Result = result,
         };
         lock (_lock)

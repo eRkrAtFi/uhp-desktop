@@ -43,6 +43,15 @@ public partial class TerminalControl : UserControl, IDisposable
 
     public bool ReadOnly { get; set; }
 
+    /// <summary>Whether OnProcessExited's own "stopped" message (terminal.html's
+    /// internal, hardcoded banner) should show at all. True by default -
+    /// ConsoleWindow and the old detail-page preview both rely on it. The
+    /// Console tab's own instance sets this false: it shows a separate,
+    /// more detailed WPF-level banner instead (see MainWindow's own
+    /// RefreshConsoleTab) - showing both would be two overlapping banners
+    /// for the same stop.</summary>
+    public bool ShowStoppedBanner { get; set; } = true;
+
     public TerminalControl()
     {
         InitializeComponent();
@@ -143,6 +152,23 @@ public partial class TerminalControl : UserControl, IDisposable
         if (_jsReady) PostMessage(new { type = "clear" });
     }
 
+    /// <summary>Toggles xterm.js's own disableStdin live. ReadOnly's plain
+    /// setter only ever affects InitializeAsync's one-time navigation query
+    /// string (see its own remarks) - already-navigated pages need this
+    /// instead, for the Console tab's own Running&lt;-&gt;Stopped transitions.
+    /// Safe to call before the JS side is ready (SendReadOnly is re-sent
+    /// once "ready" arrives, same pattern as SendEnterSends).</summary>
+    public void SetReadOnly(bool readOnly)
+    {
+        ReadOnly = readOnly;
+        SendReadOnly();
+    }
+
+    private void SendReadOnly()
+    {
+        if (_jsReady) PostMessage(new { type = "setReadOnly", value = ReadOnly });
+    }
+
     public void Detach()
     {
         if (_source != null)
@@ -179,6 +205,7 @@ public partial class TerminalControl : UserControl, IDisposable
     private void OnProcessExited(string vmId)
     {
         if (vmId != _vmId) return;
+        if (!ShowStoppedBanner) return;
         // Does NOT close/clear anything - see this control's own class
         // remarks and the user-facing "VM stopped" banner terminal.html
         // shows on this message. The guest's last output (a shutdown
@@ -224,6 +251,7 @@ public partial class TerminalControl : UserControl, IDisposable
             case "ready":
                 _jsReady = true;
                 SendEnterSends();
+                SendReadOnly();
                 while (_pendingOutput.Count > 0) PostOutput(_pendingOutput.Dequeue());
                 break;
             case "input":

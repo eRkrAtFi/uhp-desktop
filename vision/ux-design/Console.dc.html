@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Environment detail – Console tab</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0F1218}
+a{color:#3DA5F4}a:hover{color:#7CC2F8}
+button{font:inherit}
+</style>
+</helmet>
+<div style="width: 1120px; height: 720px; box-sizing: border-box; background: #161A22; font-family: 'Segoe UI', Inter, system-ui, sans-serif; color: #E6E9EF; font-size: 14px; display: flex; flex-direction: column">
+  <div style="padding: 20px 28px 0; display: flex; flex-direction: column; gap: 14px">
+    <div style="display: flex; align-items: center; gap: 14px">
+      <button style="padding: 8px 14px; border-radius: 6px; border: 1px solid #2C3340; background: #1D222C; color: #E6E9EF; cursor: pointer">← Environments</button>
+      <span style="width: 10px; height: 10px; border-radius: 50%; background: #8C93A3" aria-hidden="true"></span>
+      <h1 style="margin: 0; font-size: 20px; font-weight: 600">baremetal-hello</h1>
+      <span style="color: #9AA3B2">Stopped</span>
+      <span style="font-size: 11px; padding: 2px 8px; border-radius: 99px; background: #262C38; color: #C9D0DB">Bare-metal · riscv64 · QEMU</span>
+    </div>
+    <div style="display: flex; gap: 8px">
+      <button style="padding: 8px 16px; border-radius: 6px; border: 1px solid #2E7D4F; background: #2E7D4F; color: #FFFFFF; cursor: pointer">▶ Power On</button>
+      <button disabled style="padding: 8px 16px; border-radius: 6px; border: 1px solid #262C38; background: #1A1F28; color: #6B7383">Shut Down</button>
+      <button disabled style="padding: 8px 16px; border-radius: 6px; border: 1px solid #262C38; background: #1A1F28; color: #6B7383">Force Stop</button>
+      <span style="width: 1px; background: #2C3340; margin: 0 6px"></span>
+      <button style="padding: 8px 16px; border-radius: 6px; border: 1px solid #2C3340; background: #1D222C; color: #E6E9EF; cursor: pointer">Edit</button>
+      <button style="padding: 8px 16px; border-radius: 6px; border: 1px solid #2C3340; background: #1D222C; color: #E6E9EF; cursor: pointer">Delete</button>
+    </div>
+    <div style="display: flex; gap: 4px; border-bottom: 1px solid #2C3340" role="tablist" aria-label="Environment">
+      <button role="tab" aria-selected="false" style="padding: 10px 16px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #AEB6C4; cursor: pointer">Summary</button>
+      <button role="tab" aria-selected="true" style="padding: 10px 16px; border: 0; border-bottom: 2px solid #3DA5F4; background: transparent; color: #E6E9EF; font-weight: 600; cursor: pointer">Console</button>
+      <button role="tab" aria-selected="false" style="padding: 10px 16px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #AEB6C4; cursor: pointer">Monitor</button>
+      <button role="tab" aria-selected="false" style="padding: 10px 16px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #AEB6C4; cursor: pointer">Settings</button>
+    </div>
+  </div>
+
+  <div style="flex: 1; min-height: 0; padding: 14px 28px 16px; display: flex; flex-direction: column; gap: 10px">
+    <div style="display: flex; align-items: center; gap: 12px">
+      <span style="font-size: 13px; color: #AEB6C4">Last run 22:32:23 · ran 0.5 s · exit code 0</span>
+      <span style="flex: 1"></span>
+      <button style="padding: 6px 12px; border-radius: 6px; border: 1px solid #2C3340; background: #1D222C; color: #E6E9EF; cursor: pointer">Copy</button>
+      <button style="padding: 6px 12px; border-radius: 6px; border: 1px solid #2C3340; background: #1D222C; color: #E6E9EF; cursor: pointer">Clear</button>
+      <button style="padding: 6px 12px; border-radius: 6px; border: 1px solid #2C3340; background: #1D222C; color: #E6E9EF; cursor: pointer">Pop out ↗</button>
+    </div>
+    <div style="padding: 9px 12px; border-radius: 6px; background: #1E2A38; border: 1px solid #2B4A6A; font-size: 13px; color: #CFE6FA">Stopped – showing the output of the last run (read-only). Power On starts a new run and opens here automatically.</div>
+    <pre style="flex: 1; min-height: 0; margin: 0; padding: 14px 16px; border-radius: 8px; background: #0B0E13; border: 1px solid #2C3340; font-family: 'JetBrains Mono', Consolas, monospace; font-size: 13px; line-height: 1.6; color: #D5DBE5; overflow: auto">hello from bare-metal RISC-V
+count=0
+count=1
+count=2
+count=3
+count=4
+<span style="color: #8A93A3">── environment ran to completion · exit code 0 · 22:32:23 ──</span></pre>
+  </div>
+
+  <div style="border-top: 3px solid #2C3340; background: #12161D; padding: 10px 28px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px">
+    <div style="display: flex; justify-content: space-between"><span style="font-weight: 600; color: #C9D0DB">Recent Tasks</span><button style="padding: 2px 10px; border-radius: 6px; border: 1px solid #2C3340; background: #1D222C; color: #E6E9EF; font-size: 12px; cursor: pointer">Hide</button></div>
+    <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; color: #AEB6C4"><span>Ran to completion</span><span>baremetal-hello</span><span>22:32:23</span><span style="color: #7FD3A0">Exit code 0</span></div>
+    <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; color: #AEB6C4"><span>Power On</span><span>baremetal-hello</span><span>22:32:23</span><span style="color: #7FD3A0">Started</span></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1120,"height":720}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

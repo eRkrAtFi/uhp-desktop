@@ -65,7 +65,27 @@ public class VmService : IVmService, IDisposable
     private readonly HashSet<string> _activeConsoleSessions = new();
     private readonly object _consoleSessionLock = new();
     private readonly HashSet<string> _busyVmIds = new();
+    private readonly Dictionary<string, string> _inProgressAction = new();
     private readonly object _busyLock = new();
+
+    // Force Stop (Process.Kill) is near-instant - EndAction already runs,
+    // clearing _inProgressAction, a short moment before the OS's own
+    // Process.Exited notification actually arrives (an async callback on
+    // a different thread). Without this, that late-arriving StateChanged
+    // reaches DetectUnexpectedStop with GetInProgressAction already back
+    // to null, so its own in-progress guard no longer applies, and it
+    // records a second, duplicate row for the exact same stop Force
+    // Stop's own RecordInstant already recorded - confirmed directly as
+    // a real race, not a hypothetical, by UHP.SelfTest's own dedicated
+    // regression check. Shut Down is deliberately NOT included here: its
+    // own ACPI request does not reliably cause an immediate transition
+    // (the guest decides if/when), so a later, separate stop is still
+    // supposed to get DetectUnexpectedStop's own row - see ShutdownAsync's
+    // own remarks. Cleared at the start of the VM's next StartAsync too,
+    // so a flag that is somehow never consumed (the process was already
+    // gone, no Exited event ever fires) cannot leak into suppressing an
+    // unrelated, later stop after a restart.
+    private readonly HashSet<string> _suppressNextDetectedStop = new();
 
     // Recent Tasks (Phase 4) - see ITaskHistory's own remarks. _lastKnownState
     // is this service's own copy of "what did GetState(vm) last report",
@@ -113,6 +133,15 @@ public class VmService : IVmService, IDisposable
     private readonly Dictionary<string, StringBuilder> _consoleBuffers = new();
     private readonly object _consoleBuffersLock = new();
 
+    // This run's own start time, recorded only for a run this VmService
+    // instance itself started (StartAsync) - a VM reattached already-
+    // running (TryReattach) never gets an entry, since there is no real
+    // start time to report for it; see LastRunStore/GetLastRunInfo and
+    // ProcessExited below for why a missing entry still produces a
+    // record, just with a null StartedAt instead of a guessed one.
+    private readonly Dictionary<string, DateTime> _runStartedAt = new();
+    private readonly object _runStartedAtLock = new();
+
     public VmService()
     {
         _engines = new EngineRegistry(_qemu, _riscv);
@@ -128,6 +157,29 @@ public class VmService : IVmService, IDisposable
             // The console *buffer* is left alone for the same reason -
             // the last thing the guest said (e.g. "Power down") needs to
             // stay readable after the process is already gone.
+
+            // Last-run persistence (Console tab, Stopped state) - written
+            // here, once, right as the run actually ends, rather than on
+            // every console byte. Only one of _qemu/_riscv will ever have
+            // an exit code for this vmId (each VM belongs to exactly one
+            // engine) - null from both is the "not seen exit yet" case,
+            // which cannot happen here (ProcessExited only fires once the
+            // engine has already recorded it), but is still a safe null
+            // rather than a throw if it ever somehow did.
+            DateTime? startedAt;
+            lock (_runStartedAtLock)
+            {
+                startedAt = _runStartedAt.TryGetValue(vmId, out var s) ? s : null;
+                _runStartedAt.Remove(vmId);
+            }
+            var exitCode = _qemu.GetLastExitCode(vmId) ?? _riscv.GetLastExitCode(vmId);
+            LastRunStore.Save(vmId, new LastRunInfo
+            {
+                StartedAt = startedAt,
+                CompletedAt = DateTime.Now,
+                ExitCode = exitCode,
+                Output = GetConsoleBuffer(vmId),
+            });
         };
         // Wired through _engines.All, not two separate per-engine
         // subscriptions - a third engine registered here later (see
@@ -170,9 +222,47 @@ public class VmService : IVmService, IDisposable
                 _lastKnownState.TryGetValue(vm.Id, out oldState); // default VmState.Stopped if never seen - a VM reattached already-Running at startup just records that as its first-known state, no false "it just stopped"
                 _lastKnownState[vm.Id] = newState;
             }
-            if (oldState != VmState.Stopped && newState == VmState.Stopped && !IsActionInProgress(vm.Id))
-                _history.RecordInstant("Environment stopped", vm.Name, success: true, "Process exited.");
+            if (oldState == VmState.Stopped || newState != VmState.Stopped) continue;
+
+            // Only act here when nothing is in progress, or when the one
+            // thing in progress is Power On itself (a guest that ran to
+            // completion inside StartAsync's own await, before it got a
+            // chance to record anything at all - see vision/NEXT.md's
+            // "Known issue: short-lived VM UX"). Shut Down/Force Stop in
+            // progress already record their own single row through their
+            // own CompleteTask/RecordInstant once they return - reacting
+            // here too would double it, which is exactly why this used to
+            // drop the Power On case outright instead of only the other
+            // two.
+            var inProgress = GetInProgressAction(vm.Id);
+            if (inProgress != null && inProgress != "Power On") continue;
+
+            // See _suppressNextDetectedStop's own remarks - Force Stop's
+            // own row for THIS exact transition may already have been
+            // recorded a moment ago, even though the in-progress check
+            // above no longer sees anything in progress (EndAction
+            // already ran). Removed, not just read, so it is consumed at
+            // most once per Force Stop.
+            lock (_busyLock) { if (_suppressNextDetectedStop.Remove(vm.Id)) continue; }
+
+            var (status, name, result) = DescribeStop(vm);
+            _history.RecordInstant(name, vm.Name, status, result);
         }
+    }
+
+    /// <summary>Names a Running->Stopped transition by what actually
+    /// happened, not a single generic "Environment stopped" regardless of
+    /// exit code - fed by GetLastExitCode, which the owning engine already
+    /// captured by the time StateChanged (and so this) fires.</summary>
+    private (string status, string name, string result) DescribeStop(EnvironmentConfig vm)
+    {
+        var exitCode = GetLastExitCode(vm);
+        return exitCode switch
+        {
+            0 => ("Succeeded", "Ran to completion", $"Exit code {exitCode}"),
+            int code => ("Warning", "Exited", $"Exit code {code}"),
+            null => ("Succeeded", "Environment stopped", "Process exited."),
+        };
     }
 
     /// <summary>Translates VmProcessManager.QueryGuestStatusAsync's own
@@ -291,19 +381,38 @@ public class VmService : IVmService, IDisposable
     /// is true (see RefreshToolbarState), but this is the actual guard - a
     /// disabled button is a UI nicety on top of it, not a substitute for
     /// it.</summary>
-    public bool TryBeginAction(string vmId)
+    public bool TryBeginAction(string vmId, string actionName)
     {
-        lock (_busyLock) return _busyVmIds.Add(vmId);
+        lock (_busyLock)
+        {
+            if (!_busyVmIds.Add(vmId)) return false;
+            _inProgressAction[vmId] = actionName;
+            return true;
+        }
     }
 
     public void EndAction(string vmId)
     {
-        lock (_busyLock) _busyVmIds.Remove(vmId);
+        lock (_busyLock)
+        {
+            _busyVmIds.Remove(vmId);
+            _inProgressAction.Remove(vmId);
+        }
     }
 
     public bool IsActionInProgress(string vmId)
     {
         lock (_busyLock) return _busyVmIds.Contains(vmId);
+    }
+
+    /// <summary>Which action (if any) TryBeginAction's own actionName was
+    /// called with for vmId, right now - null while none is in progress.
+    /// See DetectUnexpectedStop's own remarks for why this matters: only
+    /// Power On being in progress should ever produce an extra Recent
+    /// Tasks row here, not Shut Down/Force Stop.</summary>
+    private string? GetInProgressAction(string vmId)
+    {
+        lock (_busyLock) return _inProgressAction.TryGetValue(vmId, out var name) ? name : null;
     }
 
     public event Action? StateChanged
@@ -353,6 +462,7 @@ public class VmService : IVmService, IDisposable
         _store.Delete(vm);
         lock (_configsLock) { _configs.RemoveAll(c => c.Id == vm.Id); }
         VmProcessManager.DeleteUefiState(vm.Id);
+        LastRunStore.Delete(vm.Id);
     }
 
     public string ResetUefiVariables(EnvironmentConfig vm) => _qemu.ResetUefiVariables(vm);
@@ -387,7 +497,7 @@ public class VmService : IVmService, IDisposable
 
     public VmHardwareDescription GetHardwareDescription(EnvironmentConfig vm) => _engines.GetFor(vm).GetHardwareDescription(vm);
 
-    public async Task<string> StartAsync(EnvironmentConfig vm, AppSettings settings)
+    public async Task<StartResult> StartAsync(EnvironmentConfig vm, AppSettings settings)
     {
         // One action at a time per VM, not just "don't let Power On race
         // itself": Power On/Shut Down/Force Stop/Delete all end up calling
@@ -397,7 +507,7 @@ public class VmService : IVmService, IDisposable
         // race a double-click (on the same button or a different one)
         // could trigger - see IVmService's own remarks and
         // UHP.SelfTest's dedicated test for this.
-        if (!TryBeginAction(vm.Id)) return "Another action is already in progress for this VM.";
+        if (!TryBeginAction(vm.Id, "Power On")) return new StartResult(StartOutcome.Failed, "Another action is already in progress for this VM.");
         var taskId = _history.BeginTask("Power On", vm.Name);
         try
         {
@@ -408,6 +518,20 @@ public class VmService : IVmService, IDisposable
             // actual start.
             lock (_consoleBuffersLock) _consoleBuffers.Remove(vm.Id);
 
+            // See _suppressNextDetectedStop's own remarks - a flag left
+            // over from a previous run's own Force Stop (one that, for
+            // whatever reason, never got consumed by a matching
+            // StateChanged) must never suppress THIS run's own eventual
+            // stop.
+            lock (_busyLock) _suppressNextDetectedStop.Remove(vm.Id);
+
+            // This run's own start time - only ever set for a run this
+            // VmService instance itself started, which is exactly what
+            // makes a missing entry (a VM reattached already-running)
+            // meaningful instead of an oversight. See LastRunInfo's own
+            // remarks.
+            lock (_runStartedAtLock) _runStartedAt[vm.Id] = DateTime.Now;
+
             // PollStatsAsync only iterates _configs, not "whatever is
             // running right now" - normally every VM reaches here via
             // LoadAll or Save first (that's how the real app's "New VM"/
@@ -416,20 +540,22 @@ public class VmService : IVmService, IDisposable
             // never explicitly saved. The same dedup Save already does, so
             // starting an already-known VM twice is still a no-op here.
             lock (_configsLock) { if (!_configs.Any(c => c.Id == vm.Id)) _configs.Add(vm); }
-            var message = await _engines.GetFor(vm).StartAsync(vm, settings);
-            // Success is read from the VM's own resulting state, not from
-            // parsing the message string - the actual source of truth for
-            // whether this worked, and the same check regardless of which
-            // engine's own wording produced the message.
-            _history.CompleteTask(taskId, IsRunning(vm), message);
-            return message;
+            var result = await _engines.GetFor(vm).StartAsync(vm, settings);
+            // Success is read from the engine's own structured outcome,
+            // not from a second, later IsRunning() check - that used to
+            // be stale for a guest that finishes very quickly (see
+            // vision/NEXT.md's "Known issue: short-lived VM UX") and
+            // could report a "Power On" row as Failed even though the
+            // guest ran fine and simply finished before this returned.
+            _history.CompleteTask(taskId, result.Outcome != StartOutcome.Failed, result.Message);
+            return result;
         }
         finally { EndAction(vm.Id); }
     }
 
     public async Task<ShutdownResult> ShutdownAsync(EnvironmentConfig vm, AppSettings settings)
     {
-        if (!TryBeginAction(vm.Id)) return new ShutdownResult("Another action is already in progress for this VM.", false);
+        if (!TryBeginAction(vm.Id, "Shut Down")) return new ShutdownResult("Another action is already in progress for this VM.", false);
         var taskId = _history.BeginTask("Shut Down", vm.Name);
         try
         {
@@ -448,7 +574,7 @@ public class VmService : IVmService, IDisposable
 
     public string ForceStop(EnvironmentConfig vm)
     {
-        if (!TryBeginAction(vm.Id)) return "Another action is already in progress for this VM.";
+        if (!TryBeginAction(vm.Id, "Force Stop")) return "Another action is already in progress for this VM.";
         try
         {
             var message = _engines.GetFor(vm).ForceStop(vm);
@@ -457,10 +583,27 @@ public class VmService : IVmService, IDisposable
             // RecordInstant's "started and completed at once" fits better
             // than a Running row that would never actually be visible.
             _history.RecordInstant("Force Stop", vm.Name, !IsRunning(vm), message);
+            // See _suppressNextDetectedStop's own remarks - set
+            // unconditionally (even if the kill itself somehow failed, or
+            // the process was already not running) rather than only on a
+            // confirmed success: the worst case of setting it needlessly
+            // is a real, later, unrelated stop for this same vmId getting
+            // its own row silently dropped, but that can only happen if
+            // this same VM is restarted AND stops again before this flag
+            // is ever consumed - and StartAsync clears it on every new
+            // run anyway, closing that window.
+            lock (_busyLock) _suppressNextDetectedStop.Add(vm.Id);
             return message;
         }
         finally { EndAction(vm.Id); }
     }
+
+    /// <summary>See IEngine.GetLastExitCode's own remarks.</summary>
+    public int? GetLastExitCode(EnvironmentConfig vm) => _engines.GetFor(vm).GetLastExitCode(vm.Id);
+
+    /// <summary>See LastRunInfo's own remarks. Null if vm has never run at
+    /// all (while this app's own last-run folder has existed).</summary>
+    public Models.LastRunInfo? GetLastRunInfo(EnvironmentConfig vm) => LastRunStore.Load(vm.Id);
 
     public IReadOnlyList<Models.TaskRecord> GetRecentTasks(int count = 200) => _history.GetRecent(count);
 
@@ -485,8 +628,17 @@ public class VmService : IVmService, IDisposable
         foreach (var engine in _engines.All) engine.SendInput(vmId, data);
     }
 
-    public (ConsoleAvailability kind, string? detail) GetConsoleAvailability(EnvironmentConfig vm) =>
-        _engines.GetFor(vm).GetConsoleAvailability(vm);
+    public (ConsoleAvailability kind, string? detail) GetConsoleAvailability(EnvironmentConfig vm)
+    {
+        var result = _engines.GetFor(vm).GetConsoleAvailability(vm);
+        // Upgraded here, not in either engine - IEngine stays decoupled
+        // from LastRunStore/VmService. A Stopped VM with a saved last run
+        // is not "nothing to show" (NotRunning) any more; the Console tab
+        // can show that run's output read-only instead of a dead end.
+        if (result.kind == ConsoleAvailability.NotRunning && GetLastRunInfo(vm) != null)
+            return (ConsoleAvailability.StoppedWithLastRun, result.detail);
+        return result;
+    }
 
     public string? GetGdbEndpoint(EnvironmentConfig vm) => _engines.GetFor(vm).GetGdbEndpoint(vm.Id);
 

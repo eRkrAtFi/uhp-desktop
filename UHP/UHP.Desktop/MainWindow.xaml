@@ -311,11 +311,14 @@
                                     <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,0"/>
                                     <TextBlock Text="{Binding StatusText}" Foreground="{StaticResource TextDim}" VerticalAlignment="Center"/>
                                 </StackPanel>
+                                <!-- No DetailConsoleButton here any more - Console is its own
+                                     tab below (see Console.dc.html's own header: Power On/Shut
+                                     Down/Force Stop/Edit/Delete only). The list page's own
+                                     ConsoleButton is unrelated and unchanged. -->
                                 <StackPanel Orientation="Horizontal">
                                     <Button x:Name="DetailStartButton" Content="▶  Power On" Click="StartButton_Click" Background="{StaticResource SuccessBg}"/>
                                     <Button x:Name="DetailStopButton" Content="Shut Down" Click="StopButton_Click"/>
                                     <Button x:Name="DetailForceStopButton" Content="Force Stop" Click="ForceStopButton_Click" Background="{StaticResource DangerBg}"/>
-                                    <Button x:Name="DetailConsoleButton" Content="Console" Click="ConsoleButton_Click"/>
                                     <Rectangle Width="1" Fill="{StaticResource CardBorder}" Margin="4,2,12,2"/>
                                     <Button x:Name="DetailEditButton" Content="Edit" Click="EditButton_Click"/>
                                     <Button x:Name="DetailDeleteButton" Content="Delete" Click="DeleteButton_Click"/>
@@ -323,233 +326,335 @@
                             </StackPanel>
                         </Border>
 
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <StackPanel Margin="32">
-                                <!-- Running: the same live numbers the grid's own columns show, just
-                                     larger - plus Speed (MIPS, riscv-emu only) and Guest Detail
-                                     (QMP, QEMU only), both gated on their own capability flag
-                                     (Hardware.SupportsSpeedMetric/SupportsGuestDetail) rather than
-                                     Kind, so a future third engine only has to set those flags
-                                     correctly, not get found and fixed here too. Previously Speed
-                                     just showed a bare "-" for every QEMU VM instead of being hidden. -->
-                                <StackPanel Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}">
-                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,20">
-                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110">
-                                            <StackPanel>
-                                                <TextBlock Text="Host CPU" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                <TextBlock Text="{Binding CpuPercentText}" FontSize="18" FontWeight="Bold"/>
-                                            </StackPanel>
-                                        </Border>
-                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110">
-                                            <StackPanel>
-                                                <TextBlock Text="Host Memory" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                <TextBlock Text="{Binding MemoryUsageText}" FontSize="18" FontWeight="Bold"/>
-                                            </StackPanel>
-                                        </Border>
-                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110">
-                                            <StackPanel>
-                                                <TextBlock Text="Uptime" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                <TextBlock Text="{Binding UptimeText}" FontSize="18" FontWeight="Bold"/>
-                                            </StackPanel>
-                                        </Border>
-                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110"
-                                                Visibility="{Binding Hardware.SupportsSpeedMetric, Converter={StaticResource BoolToVis}}">
-                                            <StackPanel>
-                                                <TextBlock Text="Speed" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                <TextBlock Text="{Binding MipsText}" FontSize="18" FontWeight="Bold"/>
-                                            </StackPanel>
-                                        </Border>
-                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" MinWidth="140"
-                                                Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}">
-                                            <StackPanel>
-                                                <TextBlock Text="Guest Detail (QMP)" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                <TextBlock Text="{Binding GuestDetail}" FontSize="18" FontWeight="Bold"/>
-                                            </StackPanel>
-                                        </Border>
-                                    </StackPanel>
+                        <!-- First TabControl in the app - styled against App.xaml's existing
+                             Accent/TextDim/CardBorder brushes to match Console.dc.html's own
+                             underline-on-selected tab look, not a new palette. -->
+                        <TabControl Background="Transparent" BorderThickness="0" Padding="0">
+                            <TabControl.Resources>
+                                <Style TargetType="TabItem">
+                                    <Setter Property="Foreground" Value="{StaticResource TextDim}"/>
+                                    <Setter Property="FontSize" Value="13"/>
+                                    <Setter Property="Padding" Value="4,10"/>
+                                    <Setter Property="Margin" Value="20,0,0,0"/>
+                                    <Setter Property="FocusVisualStyle" Value="{StaticResource SubtleFocusVisual}"/>
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="TabItem">
+                                                <Border x:Name="Bd" BorderThickness="0,0,0,2" BorderBrush="Transparent" Padding="{TemplateBinding Padding}">
+                                                    <ContentPresenter ContentSource="Header" VerticalAlignment="Center"
+                                                                      TextElement.Foreground="{TemplateBinding Foreground}"/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                                        <Setter Property="Foreground" Value="#F1F1F1"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                                <!-- Not a Style TargetType="TabPanel" any more - the built-in
+                                     TabPanel's own internal arrange-clip (LayoutInformation.
+                                     GetLayoutClip, confirmed directly, reproduced in total
+                                     isolation outside this app too) comes out exactly
+                                     ActualWidth-Margin.Left wide per TabItem instead of the
+                                     full ActualWidth - it appears to double-count each child's
+                                     own left Margin (the one right above, 20,0,0,0) when
+                                     computing that clip, cutting the tail off every header's
+                                     own text ("Summary" -> "Summ") even though every other
+                                     layout property (ActualWidth, DesiredSize, TextTrimming,
+                                     Clip, TextWrapping) reports completely correct, unclipped
+                                     values throughout. A plain horizontal StackPanel as the
+                                     header host does not have this bug - standard, simple
+                                     Margin handling, confirmed by swapping it in. -->
+                                <Style TargetType="TabControl">
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="TabControl">
+                                                <Grid Background="{TemplateBinding Background}">
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto"/>
+                                                        <RowDefinition Height="*"/>
+                                                    </Grid.RowDefinitions>
+                                                    <StackPanel x:Name="HeaderPanel" Grid.Row="0" Orientation="Horizontal"
+                                                                IsItemsHost="True" Background="{StaticResource PanelBg}"/>
+                                                    <Border Grid.Row="1" BorderThickness="{TemplateBinding BorderThickness}"
+                                                            BorderBrush="{TemplateBinding BorderBrush}" Padding="{TemplateBinding Padding}">
+                                                        <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"/>
+                                                    </Border>
+                                                </Grid>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </TabControl.Resources>
 
-                                    <!-- GDB stub (roadmap item 3): shown only while running with
-                                         Debug.GdbEnabled - the ready-made lldb command is what a
-                                         person actually pastes into a terminal, not something to
-                                         retype from the bare host:port. -->
-                                    <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,0,20"
-                                            Visibility="{Binding HasGdbEndpoint, Converter={StaticResource BoolToVis}}">
-                                        <StackPanel Orientation="Horizontal">
-                                            <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                                <TextBlock Text="GDB" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                <TextBlock Text="{Binding GdbEndpoint, StringFormat='GDB: {0}'}" FontSize="16" FontWeight="Bold"/>
+                            <TabItem Header="Summary">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <StackPanel Margin="32">
+                                        <!-- Running: the same live numbers the grid's own columns show, just
+                                             larger - plus Speed (MIPS, riscv-emu only) and Guest Detail
+                                             (QMP, QEMU only), both gated on their own capability flag
+                                             (Hardware.SupportsSpeedMetric/SupportsGuestDetail) rather than
+                                             Kind, so a future third engine only has to set those flags
+                                             correctly, not get found and fixed here too. Previously Speed
+                                             just showed a bare "-" for every QEMU VM instead of being hidden. -->
+                                        <StackPanel Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}">
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,20">
+                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Host CPU" FontSize="11" Foreground="{StaticResource TextDim}"/>
+                                                        <TextBlock Text="{Binding CpuPercentText}" FontSize="18" FontWeight="Bold"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Host Memory" FontSize="11" Foreground="{StaticResource TextDim}"/>
+                                                        <TextBlock Text="{Binding MemoryUsageText}" FontSize="18" FontWeight="Bold"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Uptime" FontSize="11" Foreground="{StaticResource TextDim}"/>
+                                                        <TextBlock Text="{Binding UptimeText}" FontSize="18" FontWeight="Bold"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110"
+                                                        Visibility="{Binding Hardware.SupportsSpeedMetric, Converter={StaticResource BoolToVis}}">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Speed" FontSize="11" Foreground="{StaticResource TextDim}"/>
+                                                        <TextBlock Text="{Binding MipsText}" FontSize="18" FontWeight="Bold"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" MinWidth="140"
+                                                        Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Guest Detail (QMP)" FontSize="11" Foreground="{StaticResource TextDim}"/>
+                                                        <TextBlock Text="{Binding GuestDetail}" FontSize="18" FontWeight="Bold"/>
+                                                    </StackPanel>
+                                                </Border>
                                             </StackPanel>
-                                            <TextBlock Text="{Binding GdbAttachCommand}" FontFamily="Consolas" FontSize="12" Foreground="{StaticResource TextDim}" VerticalAlignment="Center" Margin="0,0,16,0"/>
-                                            <Button x:Name="DetailGdbCopyButton" Content="Copy lldb command" Click="GdbCopyButton_Click" VerticalAlignment="Center"/>
                                         </StackPanel>
-                                    </Border>
 
-                                    <TextBlock Text="Performance" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
-                                    <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16" Margin="0,0,0,20">
-                                        <StackPanel>
-                                            <TextBlock Text="Host CPU, last hour" FontSize="11" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
-                                            <!-- Points set in code-behind (RedrawCpuHistory) from
-                                                 IVmService.GetCpuHistory - a plain WPF app has no
-                                                 charting control built in, and this is one line, not
-                                                 worth a library dependency for. Fixed height; width
-                                                 follows the card via Stretch, scaled to
-                                                 CpuHistoryCanvas.ActualWidth at draw time.
-                                                 Y-axis top is the actual max of the current sample
-                                                 set, not a fixed 100% ceiling - a VM idling at 1-2%
-                                                 CPU used to draw as a flat line hugging the bottom
-                                                 with no visible scale at all. -->
+                                        <!-- Stopped: no live stats exist, so show what IS still true (the
+                                             VM's own configuration) instead of a wall of "-" tiles that used
+                                             to be here. -->
+                                        <StackPanel Visibility="{Binding IsRunning, Converter={StaticResource InverseBoolToVis}}">
+                                            <TextBlock Text="This Environment is stopped - showing its configuration, not live stats." Foreground="{StaticResource TextDim}" Margin="0,0,0,12" TextWrapping="Wrap"/>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,20">
+                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110">
+                                                    <StackPanel>
+                                                        <TextBlock Text="CPU" FontSize="11" Foreground="{StaticResource TextDim}"/>
+                                                        <TextBlock Text="{Binding Hardware.CpuDescription}" FontSize="16" FontWeight="Bold"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Memory" FontSize="11" Foreground="{StaticResource TextDim}"/>
+                                                        <TextBlock Text="{Binding Hardware.MemoryDescription}" FontSize="16" FontWeight="Bold"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="140">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Disk" FontSize="11" Foreground="{StaticResource TextDim}"/>
+                                                        <TextBlock Text="{Binding Hardware.DiskDescription}" FontSize="16" FontWeight="Bold" TextWrapping="Wrap"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" MinWidth="140">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Network" FontSize="11" Foreground="{StaticResource TextDim}"/>
+                                                        <TextBlock Text="{Binding Hardware.NetworkDescription}" FontSize="16" FontWeight="Bold"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                        </StackPanel>
+
+                                        <TextBlock Text="General" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
+                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16" Margin="0,0,0,20">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="40"/>
+                                                    <ColumnDefinition Width="140"/>
                                                     <ColumnDefinition Width="*"/>
                                                 </Grid.ColumnDefinitions>
-                                                <Grid Grid.Column="0" Margin="0,0,6,0">
-                                                    <TextBlock x:Name="CpuHistoryMaxLabel" Text="-" FontSize="10" Foreground="{StaticResource TextDim}" VerticalAlignment="Top" HorizontalAlignment="Right"/>
-                                                    <TextBlock Text="0%" FontSize="10" Foreground="{StaticResource TextDim}" VerticalAlignment="Bottom" HorizontalAlignment="Right"/>
-                                                </Grid>
-                                                <Canvas Grid.Column="1" x:Name="CpuHistoryCanvas" Height="100" ClipToBounds="True" SizeChanged="CpuHistoryCanvas_SizeChanged">
-                                                    <Polyline x:Name="CpuHistoryLine" Stroke="{StaticResource Accent}" StrokeThickness="2"/>
-                                                </Canvas>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Engine" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
+                                                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Hardware.EngineDisplayName}" Margin="0,0,0,8"/>
+                                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Architecture" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
+                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Architecture}" Margin="0,0,0,8"/>
+                                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Created" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
+                                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,8"/>
+                                                <TextBlock Grid.Row="3" Grid.Column="0" Text="Config file" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
+                                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding ConfigFilePath}" Margin="0,0,0,8" TextWrapping="Wrap"/>
+                                                <TextBlock Grid.Row="4" Grid.Column="0" Text="Guest state (QMP)" Foreground="{StaticResource TextDim}"
+                                                           Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}"/>
+                                                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding GuestDetail}"
+                                                           Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}"/>
+                                                <!-- "Firmware / UEFI" template, roadmap item 4 - only ever
+                                                     visible for an Environment with Firmware.UefiProfile set
+                                                     (see VmListItem.HasUefiProfile). -->
+                                                <TextBlock Grid.Row="5" Grid.Column="0" Text="UEFI profile" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"
+                                                           Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
+                                                <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding Config.Firmware.UefiProfile}" Margin="0,0,0,8"
+                                                           Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
+                                                <TextBlock Grid.Row="6" Grid.Column="0" Text="UEFI NVRAM file" Foreground="{StaticResource TextDim}"
+                                                           Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
+                                                <StackPanel Grid.Row="6" Grid.Column="1" Orientation="Horizontal"
+                                                            Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Text="{Binding NvramFilePath}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                                    <Button x:Name="ResetUefiVariablesButton" Content="Reset UEFI variables" Click="ResetUefiVariablesButton_Click"
+                                                            AutomationProperties.Name="Reset UEFI variables" Padding="8,2" FontSize="11"/>
+                                                </StackPanel>
                                             </Grid>
-                                            <Grid Margin="46,4,0,0">
-                                                <TextBlock x:Name="CpuHistoryStartLabel" Text="" FontSize="10" Foreground="{StaticResource TextDim}" HorizontalAlignment="Left"/>
-                                                <TextBlock x:Name="CpuHistoryEndLabel" Text="" FontSize="10" Foreground="{StaticResource TextDim}" HorizontalAlignment="Right"/>
-                                            </Grid>
-                                        </StackPanel>
-                                    </Border>
-                                </StackPanel>
+                                        </Border>
 
-                                <!-- Stopped: no live stats exist, so show what IS still true (the
-                                     VM's own configuration) instead of a wall of "-" tiles that used
-                                     to be here, plus an explicit "no data" graph rather than an empty
-                                     one that could be mistaken for "really was 0% the whole time". -->
-                                <StackPanel Visibility="{Binding IsRunning, Converter={StaticResource InverseBoolToVis}}">
-                                    <TextBlock Text="This Environment is stopped - showing its configuration, not live stats." Foreground="{StaticResource TextDim}" Margin="0,0,0,12" TextWrapping="Wrap"/>
-                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,20">
-                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110">
-                                            <StackPanel>
-                                                <TextBlock Text="CPU" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                <TextBlock Text="{Binding Hardware.CpuDescription}" FontSize="16" FontWeight="Bold"/>
-                                            </StackPanel>
-                                        </Border>
-                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110">
-                                            <StackPanel>
-                                                <TextBlock Text="Memory" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                <TextBlock Text="{Binding Hardware.MemoryDescription}" FontSize="16" FontWeight="Bold"/>
-                                            </StackPanel>
-                                        </Border>
-                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="140">
-                                            <StackPanel>
-                                                <TextBlock Text="Disk" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                <TextBlock Text="{Binding Hardware.DiskDescription}" FontSize="16" FontWeight="Bold" TextWrapping="Wrap"/>
-                                            </StackPanel>
-                                        </Border>
-                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" MinWidth="140">
-                                            <StackPanel>
-                                                <TextBlock Text="Network" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                <TextBlock Text="{Binding Hardware.NetworkDescription}" FontSize="16" FontWeight="Bold"/>
-                                            </StackPanel>
+                                        <TextBlock Text="Hardware" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
+                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16" Margin="0,0,0,20">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="140"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Engine" Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
+                                                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Hardware.EngineDisplayName}" Margin="0,0,0,6"/>
+                                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Architecture" Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
+                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Hardware.Architecture}" Margin="0,0,0,6"/>
+                                                <TextBlock Grid.Row="2" Grid.Column="0" Text="CPU" Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
+                                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Hardware.CpuDescription}" Margin="0,0,0,6"/>
+                                                <TextBlock Grid.Row="3" Grid.Column="0" Text="Memory" Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
+                                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Hardware.MemoryDescription}" Margin="0,0,0,6"/>
+                                                <TextBlock Grid.Row="4" Grid.Column="0" Text="Disk" Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
+                                                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding Hardware.DiskDescription}" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                                                <TextBlock Grid.Row="5" Grid.Column="0" Text="Network" Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
+                                                <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding Hardware.NetworkDescription}" Margin="0,0,0,6"/>
+                                                <TextBlock Grid.Row="6" Grid.Column="0" Text="Console" Foreground="{StaticResource TextDim}"/>
+                                                <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding Hardware.ConsoleDescription}"/>
+                                            </Grid>
                                         </Border>
                                     </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
 
-                                    <TextBlock Text="Performance" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
-                                    <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16" Height="100" Margin="0,0,0,20">
-                                        <TextBlock Text="No data while stopped" Foreground="{StaticResource TextDim}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                    </Border>
-                                </StackPanel>
-
-                                <TextBlock Text="General" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
-                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16" Margin="0,0,0,20">
-                                    <Grid>
+                            <!-- Console tab, per vision/ux-design/Console.dc.html - the terminal
+                                 fills the whole tab area, deliberately NOT inside any ScrollViewer
+                                 (that was the WebView2-over-Recent-Tasks airspace bug: WebView2 is
+                                 a plain HWND child, airspace-unaware of WPF siblings, and used to
+                                 paint over Recent Tasks while this page's one shared ScrollViewer
+                                 scrolled). DetailConsoleTerminal is attached once per selected VM in
+                                 code-behind (NavigatorTree_SelectedItemChanged), regardless of which
+                                 tab is active, same lifecycle the old ConsolePreviewTerminal had. -->
+                            <TabItem Header="Console">
+                                <Grid Margin="28,14,28,16">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                    </Grid.RowDefinitions>
+                                    <Grid Grid.Row="0" Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="140"/>
                                             <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
-                                            <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
-                                            <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
-                                            <RowDefinition Height="Auto"/>
-                                        </Grid.RowDefinitions>
-                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Engine" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
-                                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Hardware.EngineDisplayName}" Margin="0,0,0,8"/>
-                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Architecture" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
-                                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Architecture}" Margin="0,0,0,8"/>
-                                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Created" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
-                                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,8"/>
-                                        <TextBlock Grid.Row="3" Grid.Column="0" Text="Config file" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
-                                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding ConfigFilePath}" Margin="0,0,0,8" TextWrapping="Wrap"/>
-                                        <TextBlock Grid.Row="4" Grid.Column="0" Text="Guest state (QMP)" Foreground="{StaticResource TextDim}"
-                                                   Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}"/>
-                                        <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding GuestDetail}"
-                                                   Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}"/>
-                                        <!-- "Firmware / UEFI" template, roadmap item 4 - only ever
-                                             visible for an Environment with Firmware.UefiProfile set
-                                             (see VmListItem.HasUefiProfile). -->
-                                        <TextBlock Grid.Row="5" Grid.Column="0" Text="UEFI profile" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"
-                                                   Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
-                                        <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding Config.Firmware.UefiProfile}" Margin="0,0,0,8"
-                                                   Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
-                                        <TextBlock Grid.Row="6" Grid.Column="0" Text="UEFI NVRAM file" Foreground="{StaticResource TextDim}"
-                                                   Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
-                                        <StackPanel Grid.Row="6" Grid.Column="1" Orientation="Horizontal"
-                                                    Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}">
-                                            <TextBlock Text="{Binding NvramFilePath}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                            <Button x:Name="ResetUefiVariablesButton" Content="Reset UEFI variables" Click="ResetUefiVariablesButton_Click"
-                                                    AutomationProperties.Name="Reset UEFI variables" Padding="8,2" FontSize="11"/>
+                                        <TextBlock Grid.Column="0" x:Name="ConsoleLastRunText" VerticalAlignment="Center"
+                                                   Foreground="{StaticResource TextDim}" FontSize="12.5"/>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                            <Button x:Name="ConsoleCopyButton" Content="Copy" Click="ConsoleCopyButton_Click" Padding="8,4" FontSize="11.5"/>
+                                            <Button x:Name="ConsoleClearButton" Content="Clear" Click="ConsoleClearButton_Click" Padding="8,4" FontSize="11.5"/>
+                                            <Button x:Name="ConsolePopOutButton" Content="Pop out &#x2197;" Click="ConsolePopOutButton_Click" Padding="8,4" FontSize="11.5" Margin="0"/>
                                         </StackPanel>
                                     </Grid>
-                                </Border>
+                                    <!-- Visible only while Stopped - set from code-behind
+                                         (RefreshConsoleTab), since its text depends on
+                                         IVmService.GetLastRunInfo, not a plain binding. -->
+                                    <Border Grid.Row="1" x:Name="ConsoleBannerBorder" Background="#1E2A38" BorderBrush="#2B4A6A"
+                                            BorderThickness="1" CornerRadius="4" Padding="10,7" Margin="0,0,0,10" Visibility="Collapsed">
+                                        <TextBlock x:Name="ConsoleBannerText" FontSize="12.5" Foreground="#CFE6FA" TextWrapping="Wrap"/>
+                                    </Border>
+                                    <Border Grid.Row="2" Background="#0C0C0C" BorderBrush="{StaticResource CardBorder}" BorderThickness="1">
+                                        <local:TerminalControl x:Name="DetailConsoleTerminal"/>
+                                    </Border>
+                                </Grid>
+                            </TabItem>
 
-                                <TextBlock Text="Hardware" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
-                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16" Margin="0,0,0,20">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="140"/>
-                                            <ColumnDefinition Width="*"/>
-                                        </Grid.ColumnDefinitions>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
-                                            <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
-                                            <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
-                                            <RowDefinition Height="Auto"/>
-                                        </Grid.RowDefinitions>
-                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Engine" Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
-                                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Hardware.EngineDisplayName}" Margin="0,0,0,6"/>
-                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Architecture" Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
-                                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Hardware.Architecture}" Margin="0,0,0,6"/>
-                                        <TextBlock Grid.Row="2" Grid.Column="0" Text="CPU" Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
-                                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Hardware.CpuDescription}" Margin="0,0,0,6"/>
-                                        <TextBlock Grid.Row="3" Grid.Column="0" Text="Memory" Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
-                                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Hardware.MemoryDescription}" Margin="0,0,0,6"/>
-                                        <TextBlock Grid.Row="4" Grid.Column="0" Text="Disk" Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
-                                        <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding Hardware.DiskDescription}" Margin="0,0,0,6" TextWrapping="Wrap"/>
-                                        <TextBlock Grid.Row="5" Grid.Column="0" Text="Network" Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
-                                        <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding Hardware.NetworkDescription}" Margin="0,0,0,6"/>
-                                        <TextBlock Grid.Row="6" Grid.Column="0" Text="Console" Foreground="{StaticResource TextDim}"/>
-                                        <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding Hardware.ConsoleDescription}"/>
-                                    </Grid>
-                                </Border>
+                            <TabItem Header="Monitor">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <StackPanel Margin="32">
+                                        <!-- GDB stub (roadmap item 3): shown only while running with
+                                             Debug.GdbEnabled - the ready-made lldb command is what a
+                                             person actually pastes into a terminal, not something to
+                                             retype from the bare host:port. -->
+                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,0,20"
+                                                Visibility="{Binding HasGdbEndpoint, Converter={StaticResource BoolToVis}}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="GDB" FontSize="11" Foreground="{StaticResource TextDim}"/>
+                                                    <TextBlock Text="{Binding GdbEndpoint, StringFormat='GDB: {0}'}" FontSize="16" FontWeight="Bold"/>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding GdbAttachCommand}" FontFamily="Consolas" FontSize="12" Foreground="{StaticResource TextDim}" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                                                <Button x:Name="DetailGdbCopyButton" Content="Copy lldb command" Click="GdbCopyButton_Click" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Border>
 
-                                <!-- Phase 5: the same TerminalControl (xterm.js) ConsoleWindow
-                                     uses, read-only here (see TerminalControl.ReadOnly) - a live
-                                     stream still, continuously fed in Core regardless of whether a
-                                     ConsoleWindow is also open (see IVmService.GetConsoleBuffer's
-                                     own remarks), so a VM's boot log is still here to read even if
-                                     nobody opened the console while it happened. Not clickable
-                                     itself to open the full console any more - WebView2 is a real
-                                     native child window (not a plain WPF visual), which always
-                                     renders on top of and can intercept input ahead of any WPF
-                                     sibling meant to catch a click "through" it; the text link below
-                                     is a reliable, airspace-free way to do the same thing instead. -->
-                                <TextBlock Text="Console" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
-                                <Border Background="#0C0C0C" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Height="220">
-                                    <local:TerminalControl x:Name="ConsolePreviewTerminal" ReadOnly="True"/>
-                                </Border>
-                                <TextBlock Text="Open the full console" Foreground="{StaticResource Accent}" Cursor="Hand"
-                                           MouseLeftButtonUp="ConsolePreview_Click" Margin="0,6,0,0" FontSize="11.5"/>
-                            </StackPanel>
-                        </ScrollViewer>
+                                        <StackPanel Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="Performance" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
+                                            <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16" Margin="0,0,0,20">
+                                                <StackPanel>
+                                                    <TextBlock Text="Host CPU, last hour" FontSize="11" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
+                                                    <!-- Points set in code-behind (RedrawCpuHistory) from
+                                                         IVmService.GetCpuHistory - a plain WPF app has no
+                                                         charting control built in, and this is one line, not
+                                                         worth a library dependency for. Fixed height; width
+                                                         follows the card via Stretch, scaled to
+                                                         CpuHistoryCanvas.ActualWidth at draw time.
+                                                         Y-axis top is the actual max of the current sample
+                                                         set, not a fixed 100% ceiling - a VM idling at 1-2%
+                                                         CPU used to draw as a flat line hugging the bottom
+                                                         with no visible scale at all. -->
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="40"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <Grid Grid.Column="0" Margin="0,0,6,0">
+                                                            <TextBlock x:Name="CpuHistoryMaxLabel" Text="-" FontSize="10" Foreground="{StaticResource TextDim}" VerticalAlignment="Top" HorizontalAlignment="Right"/>
+                                                            <TextBlock Text="0%" FontSize="10" Foreground="{StaticResource TextDim}" VerticalAlignment="Bottom" HorizontalAlignment="Right"/>
+                                                        </Grid>
+                                                        <Canvas Grid.Column="1" x:Name="CpuHistoryCanvas" Height="100" ClipToBounds="True" SizeChanged="CpuHistoryCanvas_SizeChanged">
+                                                            <Polyline x:Name="CpuHistoryLine" Stroke="{StaticResource Accent}" StrokeThickness="2"/>
+                                                        </Canvas>
+                                                    </Grid>
+                                                    <Grid Margin="46,4,0,0">
+                                                        <TextBlock x:Name="CpuHistoryStartLabel" Text="" FontSize="10" Foreground="{StaticResource TextDim}" HorizontalAlignment="Left"/>
+                                                        <TextBlock x:Name="CpuHistoryEndLabel" Text="" FontSize="10" Foreground="{StaticResource TextDim}" HorizontalAlignment="Right"/>
+                                                    </Grid>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+
+                                        <!-- Stopped: an explicit "no data" graph rather than an empty
+                                             one that could be mistaken for "really was 0% the whole
+                                             time". -->
+                                        <StackPanel Visibility="{Binding IsRunning, Converter={StaticResource InverseBoolToVis}}">
+                                            <TextBlock Text="Performance" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
+                                            <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16" Height="100" Margin="0,0,0,20">
+                                                <TextBlock Text="No data while stopped" Foreground="{StaticResource TextDim}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                        </TabControl>
                     </DockPanel>
 
                     <!-- Phase 6: host machine facts, independent of any one
@@ -842,6 +947,13 @@
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding Status}" Value="Failed">
                                                 <Setter Property="Foreground" Value="{StaticResource ErrorText}"/>
+                                            </DataTrigger>
+                                            <!-- DetectUnexpectedStop's own nonzero-exit-code row
+                                                 ("Exited") - reuses the same amber
+                                                 VmListItem.StatusBrush already uses for a
+                                                 Starting/Stopping status dot, not a new color. -->
+                                            <DataTrigger Binding="{Binding Status}" Value="Warning">
+                                                <Setter Property="Foreground" Value="{StaticResource StatusTransition}"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>

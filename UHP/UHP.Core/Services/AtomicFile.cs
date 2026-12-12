@@ -25,7 +25,18 @@ public static class AtomicFile
     /// re-saves it).</summary>
     public static void WriteAllTextAtomic(string path, string content)
     {
-        var tmp = path + ".tmp";
+        // The temp name includes a GUID, not just ".tmp" - two concurrent
+        // callers writing the SAME path (e.g. LastRunStore.Save from two
+        // overlapping OnProcessExited calls for a VM that was quickly
+        // restarted) used to race on one shared temp file, one of them
+        // getting "being used by another process" instead of either
+        // write actually failing silently - confirmed directly as a real,
+        // reproducible crash from UHP.SelfTest's own rapid start/stop
+        // NVRAM round-trip scenarios. File.Move's own overwrite still
+        // makes the final rename step a plain last-writer-wins, which is
+        // fine here - this only fixes the two writers stepping on each
+        // other's temp file, not which one's content should "win".
+        var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         File.WriteAllText(tmp, content);
         File.Move(tmp, path, overwrite: true);
     }
