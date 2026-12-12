@@ -554,3 +554,24 @@ What still needs verifying before this could replace the allowlist:
   re-runs the same first-boot default-creation logic the pristine-
   `vars.fd` case above goes through) rather than only ever appending to
   whatever is already there.
+
+## Open item (UX-2): "Treat LF as CRLF" toggle for bare-metal consoles
+
+Found and fixed directly in `examples/baremetal-hello/hello.c` (its own
+`putc_` now translates `\n` to `\r\n` before writing to the UART,
+2026-12-12) - a bare-metal guest with no tty layer at all has nothing
+underneath it doing the `onlcr`-style translation a real OS's own tty
+subsystem normally does on the way out, so a lone `\n` moves the
+terminal down a line without returning to column 0 ("staircasing").
+`examples/uefi-hello`'s own `hello.c` was checked too and already sends
+`\r\n` explicitly - not affected.
+
+Fixing it in the example program's own source works for a program this
+project ships, but not for an arbitrary bare-metal/embedded guest
+someone else points a UEFI/bare-metal-ELF Environment at - for that
+case, UX-2's own planned Settings tab (see `vision/UX-PLAN.md`) should
+offer a per-Environment Debug-section toggle, "Treat LF as CRLF",
+defaulting off, that drives xterm.js's own `convertEol` option on
+`TerminalControl`'s instance for that VM - the same kind of per-guest
+accommodation `DebugConfiguration.EnterSends` already is for the input
+direction. Not implemented yet - UX-2 has not started.
