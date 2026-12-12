@@ -96,6 +96,18 @@
   let enterSends = "CR";
   const EOL = { CR: "\r", LF: "\n", CRLF: "\r\n" };
 
+  // The actual enforcement for read-only mode - xterm's own disableStdin
+  // (set from the constructor option above, and live-toggled below) is
+  // believed to already gate term.onData/paste correctly, but
+  // attachCustomKeyEventHandler intercepts every keydown BEFORE any of
+  // xterm's own handling runs at all, so gating here too is a second,
+  // independent line of defense against this exact bug report ("hhh"
+  // typed into the Stopped Console tab's read-only terminal got sent
+  // and displayed) rather than trusting one single internal mechanism
+  // to be the only thing standing between read-only and a guest that
+  // has already exited receiving keystrokes meant for nothing.
+  let readOnly = new URLSearchParams(location.search).get("readonly") === "1";
+
   // Keystrokes -> C# -> guest. xterm's own onData already encodes
   // everything a real terminal would (Ctrl+C -> \x03, Tab -> \t, arrows
   // -> ESC [ A/B/C/D, pasted text -> itself, verbatim) with no Enter
@@ -136,6 +148,12 @@
       }
       return true; // no selection - let xterm send \x03 as normal
     }
+    // Read-only (Stopped, showing the last run's own output): copying
+    // from it above is still allowed (it is not input), everything else
+    // - a plain character, Enter, arrows, Ctrl+V - is not, suppressed
+    // outright here rather than relying on disableStdin alone to have
+    // caught it further down this same keystroke's own handling.
+    if (readOnly) return false;
     // Ctrl+V (and Ctrl+Shift+V, the convention some terminals reserve for
     // paste specifically because plain Ctrl+V is a real control character
     // elsewhere in a shell) - xterm has no built-in binding for either at
@@ -163,7 +181,7 @@
     e.preventDefault();
     const selection = term.getSelection();
     if (selection) navigator.clipboard.writeText(selection);
-    else navigator.clipboard.readText().then((text) => term.paste(text));
+    else if (!readOnly) navigator.clipboard.readText().then((text) => term.paste(text));
   });
 
   function base64ToBytes(b64) {
@@ -185,6 +203,7 @@
     } else if (msg.type === "enterSends") {
       enterSends = msg.value;
     } else if (msg.type === "setReadOnly") {
+      readOnly = msg.value;
       term.options.disableStdin = msg.value;
     }
   });
