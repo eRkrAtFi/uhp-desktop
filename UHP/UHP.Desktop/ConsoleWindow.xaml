@@ -20,6 +20,14 @@
             </StackPanel>
         </Border>
 
+        <!-- Visible only while Stopped - set from code-behind (RefreshState),
+             mirrors MainWindow's own Console tab ConsoleBannerBorder/Text,
+             same wording. -->
+        <Border DockPanel.Dock="Top" x:Name="StoppedBannerBorder" Background="#1E2A38" BorderBrush="#2B4A6A"
+                BorderThickness="0,0,0,1" Padding="10,7" Visibility="Collapsed">
+            <TextBlock x:Name="StoppedBannerText" FontSize="12.5" Foreground="#CFE6FA" TextWrapping="Wrap"/>
+        </Border>
+
         <local:TerminalControl x:Name="Terminal"/>
     </DockPanel>
 </Window>

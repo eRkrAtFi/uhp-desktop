@@ -1248,6 +1248,33 @@ Console.WriteLine("\n--- Idempotency guards (bug report: double-clicking Console
         var shutdownRows = guardService.GetRecentTasks().Count(t => t.Target == shutdownVmNoDup.Name && t.Name != "Power On");
         Check(shutdownRows == 1, true, "Shut Down still produces exactly one Recent Tasks row for this VM's stop, not a second row from DetectUnexpectedStop", $" (actual: {shutdownRows})");
         Console.WriteLine(guardService.ForceStop(shutdownVmNoDup));
+
+        // fix/console-window-stopped: ConsoleWindow's own Force Stop/Shut
+        // Down buttons do not share MainWindow's RefreshToolbarState-driven
+        // disabled state once the VM it is showing stops out from under
+        // it - without VmService's own IsRunning guard (added for this
+        // fix), calling either on an already-stopped VM still recorded a
+        // stray Recent Tasks row for an action that did nothing at all.
+        // Reuses shutdownVmNoDup, now actually stopped by the ForceStop
+        // just above - awaited the same way the Force Stop cleanup earlier
+        // in this check did, since _running.Remove only happens once
+        // OnProcessExited's own pump-drain wait completes (PR #28), not
+        // synchronously when ForceStop/Kill returns.
+        await Task.Delay(300);
+        Check(guardService.GetState(shutdownVmNoDup) == VmState.Stopped, true,
+            "GetState after the cleanup Force Stop above", $" (actual: {guardService.GetState(shutdownVmNoDup)})");
+
+        var rowsBeforeNoOps = guardService.GetRecentTasks().Count(t => t.Target == shutdownVmNoDup.Name);
+        var shutdownOnStopped = await guardService.ShutdownAsync(shutdownVmNoDup, settings);
+        Check(shutdownOnStopped.Message == "VM is not running.", true,
+            "ShutdownAsync on an already-stopped VM", $" (actual: \"{shutdownOnStopped.Message}\")");
+        var forceStopOnStopped = guardService.ForceStop(shutdownVmNoDup);
+        Check(forceStopOnStopped == "VM is not running.", true,
+            "ForceStop on an already-stopped VM", $" (actual: \"{forceStopOnStopped}\")");
+        var rowsAfterNoOps = guardService.GetRecentTasks().Count(t => t.Target == shutdownVmNoDup.Name);
+        Check(rowsAfterNoOps == rowsBeforeNoOps, true,
+            "Neither Shut Down nor Force Stop on an already-stopped VM adds a Recent Tasks row",
+            $" (actual: {rowsBeforeNoOps} before, {rowsAfterNoOps} after)");
     }
     else
     {

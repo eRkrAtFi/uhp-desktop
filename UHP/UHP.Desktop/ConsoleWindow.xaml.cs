@@ -59,8 +59,83 @@ public partial class ConsoleWindow : Window
         // instance), so this is the one point its WebView2 control can
         // actually be released - see TerminalControl.Dispose's own
         // remarks for why that matters beyond just tidiness.
-        Closed += (_, _) => { Terminal.Detach(); Terminal.Dispose(); };
+        Closed += (_, _) =>
+        {
+            _source.StateChanged -= OnStateChanged;
+            _source.ProcessExited -= OnProcessExited;
+            Terminal.Detach();
+            Terminal.Dispose();
+        };
+
+        // Bug: before this, ForceStopButton/SendCtrlCButton stayed
+        // enabled and the terminal stayed writable forever after the VM
+        // stopped - a VM that finishes on its own (e.g. baremetal-hello)
+        // left this window looking exactly like a still-running one,
+        // and clicking the still-enabled Force Stop produced a stray
+        // Recent Tasks row ("VM is not running.", see VmService's own
+        // guard against that now). RefreshState mirrors MainWindow's own
+        // RefreshConsoleTab for the Console tab - same banner wording,
+        // same ReadOnly logic - so this window and the tab never
+        // disagree about the same VM's state. _source.StateChanged is
+        // IVmService's own all-VMs-at-once event (see its own remarks on
+        // IVmService), hence the vmId check only on ProcessExited, which
+        // does carry one.
+        _source.StateChanged += OnStateChanged;
+        _source.ProcessExited += OnProcessExited;
+        RefreshState();
     }
+
+    private void OnStateChanged() => Dispatcher.Invoke(RefreshState);
+
+    private void OnProcessExited(string vmId)
+    {
+        if (vmId != _vm.Id) return;
+        // LastRunStore.Save (VmService's own ProcessExited subscriber,
+        // wired before this window could ever have been constructed)
+        // always runs first - see MainWindow's own identical remarks on
+        // its ProcessExited subscriber for why that ordering matters
+        // here too (GetLastRunInfo must see the fresh file, not the
+        // previous run's).
+        Dispatcher.Invoke(RefreshState);
+    }
+
+    // Mirrors MainWindow.RefreshConsoleTab's own _detailTerminalWasRunning -
+    // same reasoning: a real Stopped->Running transition clears the
+    // terminal's on-screen buffer once, not every RefreshState call.
+    private bool _wasRunning;
+
+    private void RefreshState()
+    {
+        var running = _source.IsRunning(_vm);
+        var (consoleKind, _) = _source.GetConsoleAvailability(_vm);
+        var noLiveConsole = consoleKind == ConsoleAvailability.NoLiveConsole;
+
+        if (running && !_wasRunning) Terminal.Clear();
+        _wasRunning = running;
+        Terminal.SetReadOnly(!running || noLiveConsole);
+
+        ForceStopButton.IsEnabled = running;
+        SendCtrlCButton.IsEnabled = running;
+
+        if (running && !noLiveConsole)
+        {
+            StoppedBannerBorder.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        StoppedBannerBorder.Visibility = Visibility.Visible;
+        StoppedBannerText.Text = noLiveConsole
+            ? "Live console is not available after reconnecting to a riscv-emu environment. Output and input resume on the next Power On."
+            : BuildStoppedText(_source.GetLastRunInfo(_vm));
+    }
+
+    // Same wording as MainWindow.RefreshConsoleTab's own ConsoleBannerText
+    // for the Stopped, live-console-capable case - the two windows showing
+    // the same VM's stop should read the same, not two different texts
+    // that happen to mean the same thing.
+    private static string BuildStoppedText(LastRunInfo? lastRun) => lastRun != null
+        ? "Stopped - showing the output of the last run (read-only). Power On starts a new run and opens here automatically."
+        : "Stopped - never run yet.";
 
     private void SendRaw(params byte[] bytes) => _source.SendInput(_vm.Id, bytes);
 
