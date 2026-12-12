@@ -155,6 +155,30 @@ public class QmpClient : IAsyncDisposable
     /// before this app's own QMP retry loop ever connected at all.</summary>
     public Task ContAsync() => ExecuteAsync("cont");
 
+    /// <summary>Whether a given chardev (by its own "id", e.g.
+    /// "consolesock" - query-chardev calls this "label") currently has a
+    /// client actually attached. For a "server=on,wait=off" socket
+    /// chardev, "filename" is prefixed "disconnected:" until QEMU's own
+    /// event loop has called accept() on a pending connection and wired
+    /// it into the chardev backend - a client-side TcpClient.ConnectAsync
+    /// returning successfully only proves the OS completed the TCP
+    /// handshake and queued the connection in QEMU's listen backlog, not
+    /// that QEMU itself has gotten to it yet. Used by
+    /// VmProcessManager.StartAsync to confirm the console is actually
+    /// attached before "cont" resumes the guest - see its own remarks for
+    /// the real, otherwise-unexplained data loss this closes.</summary>
+    public async Task<bool> IsChardevConnectedAsync(string label)
+    {
+        var result = await ExecuteAsync("query-chardev");
+        foreach (var entry in result.EnumerateArray())
+        {
+            if (!entry.TryGetProperty("label", out var l) || l.GetString() != label) continue;
+            var filename = entry.TryGetProperty("filename", out var f) ? f.GetString() ?? "" : "";
+            return !filename.StartsWith("disconnected:", StringComparison.Ordinal);
+        }
+        return false;
+    }
+
     public async ValueTask DisposeAsync()
     {
         _writer?.Dispose();
