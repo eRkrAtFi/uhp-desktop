@@ -445,26 +445,30 @@ public class VmProcessManager : IEngine
             ConsolePort = consolePort,
         });
 
-        // Diagnostic only, for now - see the "console connected"/"cont
-        // sent" log lines below. Investigating a suspected race: the
-        // console chardev is "server=on,wait=off" (BuildArguments's own
-        // remarks), which - per its own semantics - discards anything
+        // The console chardev is "server=on,wait=off" (BuildArguments's
+        // own remarks), which - per its own semantics - discards anything
         // the guest writes before a client is actually attached, rather
-        // than buffering it. Our own ConnectAsync returning successfully
-        // only proves the OS completed the TCP handshake and queued the
-        // connection in QEMU's listen backlog - it does NOT prove QEMU's
-        // own event loop has gotten around to calling accept() and
-        // wiring the new fd into its chardev backend yet. If "cont"
-        // (resuming the guest) reaches QEMU's own QMP handler before
-        // that accept() happens, a guest fast enough to write all its
-        // output and exit before QEMU's event loop catches up would have
-        // that output silently dropped - matching a real, otherwise
-        // unexplained failure (UHP.SelfTest's own 5-consecutive-runs
-        // bare-metal-ELF check lost 1/5 runs' worth of live console
-        // output entirely, with every C#-side pump/connect step
-        // reporting fast and clean - nothing on this side was slow).
-        // Logged every run, not just suspected failures, until this is
-        // confirmed or ruled out with real timing data.
+        // than buffering it. This client's own ConnectAsync returning
+        // successfully (below) only proves the OS completed the TCP
+        // handshake and queued the connection in QEMU's own listen
+        // backlog - it does NOT prove QEMU's own event loop has gotten
+        // around to calling accept() and wiring the new fd into its
+        // chardev backend yet. Confirmed directly, on real CI, not just
+        // guessed: logging timestamps here showed "cont" (below) being
+        // sent only ~1-2ms after this client's own connect, every single
+        // run - a margin a loaded CI runner's own scheduling could
+        // plausibly not clear before "cont" resumed a guest fast enough
+        // to write all its output and exit, with that output then
+        // silently dropped (matched a real, otherwise-unexplained
+        // failure: UHP.SelfTest's own 5-consecutive-runs bare-metal-ELF
+        // check lost 1/5 runs' worth of live console output entirely,
+        // with every C#-side pump/connect step reporting fast and clean -
+        // nothing on this side was slow). The actual fix - confirming
+        // via QMP's own query-chardev that QEMU's side has accepted the
+        // connection before "cont" is ever sent - is below, right after
+        // the QMP connection comes up. Timestamps kept (not just removed
+        // once the fix landed) so a regression here would show up as
+        // hard numbers again, not silence.
         var startupSw = Stopwatch.StartNew();
 
         if (consolePort.HasValue)
@@ -499,6 +503,34 @@ public class VmProcessManager : IEngine
         {
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
             return new StartResult(StartOutcome.Failed, "Could not start: QEMU's QMP control channel never came up, so the guest was never resumed - the process has been terminated." + vncSuffix);
+        }
+
+        // Confirm QEMU's own side has actually accepted the console
+        // connection - not just this client's own ConnectAsync succeeding
+        // above, which (see the remarks on startupSw) does not prove
+        // QEMU's event loop has called accept() on it yet - before
+        // resuming the guest. Same 30x200ms retry budget as the connects
+        // above (a QEMU that is actually fine just needs a moment; one
+        // that never gets there within six seconds is broken the same
+        // way a QMP channel that never comes up is). If it never
+        // confirms, this VM must not be left paused forever on a
+        // console that cannot actually deliver the guest's output -
+        // same failure handling as the QMP-never-came-up case above.
+        if (running.ConsoleClient != null)
+        {
+            var consoleAccepted = false;
+            for (var attempt = 0; attempt < 30; attempt++)
+            {
+                if (await qmp.IsChardevConnectedAsync("consolesock")) { consoleAccepted = true; break; }
+                await Task.Delay(200);
+            }
+            Console.Error.WriteLine($"VmProcessManager.StartAsync({vm.Id}): QEMU {(consoleAccepted ? "accepted" : "never accepted")} console {startupSw.ElapsedMilliseconds} ms after Process.Start.");
+            if (!consoleAccepted)
+            {
+                await qmp.DisposeAsync();
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+                return new StartResult(StartOutcome.Failed, "Could not start: QEMU never accepted the console connection, so the guest was never resumed - the process has been terminated." + vncSuffix);
+            }
         }
 
         try
