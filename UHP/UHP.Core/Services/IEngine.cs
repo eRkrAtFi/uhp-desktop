@@ -44,6 +44,26 @@ public interface IEngine : IConsoleSource
     /// whatever Environment it cares about.</summary>
     event Action? StateChanged;
 
+    /// <summary>Raised for vmId once its process has actually exited and
+    /// this engine has finished draining its own console/stdio pump -
+    /// strictly BEFORE GetState(vmId)/IsRunning(vmId) can ever report
+    /// Stopped for this run, and before StateChanged/ProcessExited fire.
+    /// Exists for exactly one reason: VmService's own last-run
+    /// persistence (LastRunStore.Save) used to run inside its
+    /// ProcessExited subscriber, which fires strictly AFTER
+    /// OnProcessExited's own _running.Remove/State flip - so a caller
+    /// that polls GetState()/IsRunning() directly (not through any event
+    /// at all - UHP.SelfTest's own RunToCompletion helper does exactly
+    /// this) could observe Stopped a few instructions before that save
+    /// had actually run, and read a stale/missing LastRunInfo (confirmed
+    /// directly: fix/last-run-before-stopped's own regression test, and
+    /// a real CI failure this exact gap caused - see that PR's own
+    /// description). Anything that MUST be true of this run's own
+    /// persisted state before ANYONE - a poller or an event subscriber -
+    /// can ever see it as Stopped belongs in a BeforeStopped subscriber,
+    /// not a StateChanged/ProcessExited one.</summary>
+    event Action<string>? BeforeStopped;
+
     /// <summary>True if this engine is the one that owns env (today: an
     /// exact EnvironmentConfig.EngineId match) - what EngineRegistry.GetFor
     /// asks each registered engine, instead of VmService hardcoding

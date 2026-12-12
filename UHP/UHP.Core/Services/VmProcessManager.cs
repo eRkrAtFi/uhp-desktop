@@ -5,8 +5,15 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using UHP.Core.Models;
+
+// fix/last-run-before-stopped's own regression test needs direct access to
+// VmProcessManager/RiscvEmuProcessManager's internal TestDelayAfterFlip seam
+// (see OnProcessExited's own remarks on it) - internal, not public, so
+// nothing outside a deliberate test can ever set it.
+[assembly: InternalsVisibleTo("UHP.SelfTest")]
 
 namespace UHP.Core.Services;
 
@@ -369,6 +376,7 @@ public class VmProcessManager : IEngine
     /// window and nothing to pipe here.</summary>
     public event Action<string, byte[]>? OutputReceived;
     public event Action<string>? ProcessExited;
+    public event Action<string>? BeforeStopped;
 
     public VmRunState GetState(string vmId) =>
         _running.TryGetValue(vmId, out var r) ? r.State : VmRunState.Stopped;
@@ -863,12 +871,39 @@ public class VmProcessManager : IEngine
             // VmService's own ProcessExited subscriber had not saved yet -
             // confirmed directly: PR #28's CI run that failed 4/5 logged
             // every pump wait at 0ms, proving the pump itself was never
-            // the bottleneck; a bigger timeout here only widens this
-            // exact window, it does not close it. The real fix is this
-            // ordering - _running.Remove (and the State flip) now happens
-            // after the pump is drained, with no other await between it
-            // and ProcessExited?.Invoke below, so nothing can observe
-            // Stopped before this run's LastRunInfo is already persisted.
+            // the bottleneck.
+            //
+            // PR #28 moved _running.Remove/the State flip to after this
+            // await, which closed the pump-vs-flip race - but NOT the
+            // whole gap: VmService's actual last-run persistence
+            // (LastRunStore.Save) lived inside its ProcessExited
+            // subscriber, which still only fires AFTER the flip below,
+            // a few lines further down. A poller does not go through
+            // ProcessExited at all - it can observe Stopped the instant
+            // the flip happens, before ProcessExited?.Invoke even starts,
+            // let alone before VmService's own subscriber inside it has
+            // finished writing the file. No await separates the flip from
+            // ProcessExited?.Invoke, so this window is normally a handful
+            // of instructions wide - rare, but real: this is what
+            // actually caused fix/selftest-fake-checks's own CI failure
+            // (4/5), confirmed by pulling that exact run's own diagnostic
+            // log and finding every pump wait at 0ms there too, same as
+            // PR #28's.
+            //
+            // fix/last-run-before-stopped's actual fix: BeforeStopped
+            // (fired below, right after this pump await - NOT before it,
+            // last-run persistence still needs the pump fully drained
+            // first, same as ever) now fires BEFORE the flip a few lines
+            // further down, and VmService's LastRunStore.Save subscribes
+            // to THAT instead of ProcessExited - nothing awaited between
+            // BeforeStopped and the flip either, so by the time anything
+            // can observe Stopped, that save has already finished.
+            // StateChanged/ProcessExited keep firing exactly where they
+            // did before (after the flip) - MainWindow.RefreshConsoleTab
+            // and ConsoleWindow.RefreshState both call IsRunning/GetState
+            // from inside their own ProcessExited handlers and need it to
+            // already say Stopped there, so that relative ordering could
+            // not change.
             //
             // The bound itself is 10s, matching this codebase's own
             // existing precedent for "how long is acceptable to wait on
@@ -889,6 +924,7 @@ public class VmProcessManager : IEngine
                     Console.Error.WriteLine($"VmProcessManager.OnProcessExited({vmId}): console pump finished {sw.ElapsedMilliseconds} ms after the process exited.");
             }
 
+            BeforeStopped?.Invoke(vmId);
             running.State = VmRunState.Stopped;
             _running.Remove(vmId);
             try { running.ConsoleClient?.Dispose(); } catch (Exception) { }
