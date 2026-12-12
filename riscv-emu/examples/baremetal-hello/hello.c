@@ -22,7 +22,16 @@
 static volatile uint8_t *const uart = (volatile uint8_t *)UART_BASE;
 static volatile uint32_t *const testdev = (volatile uint32_t *)TESTDEV_BASE;
 
-static void putc_(char c) { *uart = (uint8_t)c; }
+// A real guest OS's tty layer translates its own internal '\n' to
+// "\r\n" on the way out (onlcr) before anything reaches the physical
+// UART - this program writes straight to the UART register with no
+// such layer underneath it at all, so a lone '\n' moves the terminal
+// down a line without returning to column 0 ("staircasing" on a real
+// UART/xterm.js terminal alike). Doing the translation once, here,
+// keeps every puts_ call site above as plain '\n' - the usual,
+// readable convention - rather than requiring "\r\n" to be spelled out
+// by hand at every call site, which is exactly how this bug happened.
+static void putc_(char c) { if (c == '\n') *uart = '\r'; *uart = (uint8_t)c; }
 static void puts_(const char *s) { while (*s) putc_(*s++); }
 
 static void put_u32(uint32_t v)
