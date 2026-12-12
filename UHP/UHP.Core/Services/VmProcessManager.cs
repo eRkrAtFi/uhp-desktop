@@ -924,7 +924,18 @@ public class VmProcessManager : IEngine
                     Console.Error.WriteLine($"VmProcessManager.OnProcessExited({vmId}): console pump finished {sw.ElapsedMilliseconds} ms after the process exited.");
             }
 
-            BeforeStopped?.Invoke(vmId);
+            // SafeEventInvoke, not a plain ?.Invoke - this is the exact
+            // invoke fix/atomic-file-write-race's own SafeEventInvoke was
+            // built around (VmService's own LastRunStore.Save subscriber
+            // lives here), and like StateChanged/ProcessExited below,
+            // this whole method runs from Process.Exited (async void,
+            // nothing awaiting it) - an uncaught exception here would
+            // crash the entire app. Still fully blocking/synchronous
+            // (SafeEventInvoke only adds a try/catch per subscriber, it
+            // does not change that), so the ordering guarantee this
+            // fix's entire point depends on - every subscriber here
+            // finishes before the flip below ever runs - is unaffected.
+            SafeEventInvoke.Invoke(BeforeStopped, vmId, nameof(BeforeStopped));
             running.State = VmRunState.Stopped;
             _running.Remove(vmId);
             try { running.ConsoleClient?.Dispose(); } catch (Exception) { }

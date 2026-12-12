@@ -535,7 +535,9 @@ public class RiscvEmuProcessManager : IEngine
                     Console.Error.WriteLine($"RiscvEmuProcessManager.OnProcessExited({vmId}): stdout/stderr pumps did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
             }
 
-            BeforeStopped?.Invoke(vmId);
+            // See VmProcessManager.OnProcessExited's own identical remarks
+            // on using SafeEventInvoke here too, not a plain ?.Invoke.
+            SafeEventInvoke.Invoke(BeforeStopped, vmId, nameof(BeforeStopped));
             running.State = RiscvEmuRunState.Stopped;
             _running.Remove(vmId);
         }
