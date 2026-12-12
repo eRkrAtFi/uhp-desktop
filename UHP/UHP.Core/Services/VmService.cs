@@ -555,6 +555,18 @@ public class VmService : IVmService, IDisposable
 
     public async Task<ShutdownResult> ShutdownAsync(EnvironmentConfig vm, AppSettings settings)
     {
+        // No Recent Tasks row for a VM that is already stopped - the
+        // corresponding button is normally disabled in that state (see
+        // RefreshToolbarState), but ConsoleWindow's own Shut Down/Force
+        // Stop buttons do not share that disabled state once a VM it is
+        // showing stops out from under it (see ConsoleWindow's own
+        // remarks) - without this, the engine's existing "VM is not
+        // running." no-op (VmProcessManager.StopGracefullyAsync) still
+        // recorded a Recent Tasks row for an action that did nothing.
+        // Checked before TryBeginAction/BeginTask, not after, so neither
+        // ever happens for this case.
+        if (!IsRunning(vm)) return new ShutdownResult("VM is not running.", false);
+
         if (!TryBeginAction(vm.Id, "Shut Down")) return new ShutdownResult("Another action is already in progress for this VM.", false);
         var taskId = _history.BeginTask("Shut Down", vm.Name);
         try
@@ -574,6 +586,11 @@ public class VmService : IVmService, IDisposable
 
     public string ForceStop(EnvironmentConfig vm)
     {
+        // See ShutdownAsync's own remarks - same guard, same reason
+        // (a stale ConsoleWindow's Force Stop button is the concrete
+        // case this closes, not just a theoretical double-click).
+        if (!IsRunning(vm)) return "VM is not running.";
+
         if (!TryBeginAction(vm.Id, "Force Stop")) return "Another action is already in progress for this VM.";
         try
         {
