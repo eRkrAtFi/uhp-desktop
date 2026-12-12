@@ -259,7 +259,15 @@ public partial class TerminalControl : UserControl, IDisposable
                 // itself produced (Ctrl+C -> \x03, arrows -> ESC[A/B/C/D,
                 // pasted text verbatim, ...), always plain ASCII/UTF-8 by
                 // construction, unlike the guest's own arbitrary output
-                // bytes replayed/streamed above.
+                // bytes replayed/streamed above. ReadOnly is checked again
+                // here, not just trusted to have already kept this message
+                // from ever being sent - terminal.html's own disableStdin/
+                // attachCustomKeyEventHandler guards are believed correct,
+                // but this is the one place a stale "input" message (one
+                // posted a moment before a SetReadOnly(true) actually took
+                // effect on the JS side, still in WebView2's own delivery
+                // queue) would otherwise still reach the guest.
+                if (ReadOnly) break;
                 var text = doc.RootElement.GetProperty("data").GetString() ?? "";
                 _source?.SendInput(_vmId!, Encoding.UTF8.GetBytes(text));
                 break;

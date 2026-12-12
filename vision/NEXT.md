@@ -204,6 +204,12 @@ right. Relevant once a fixed 80x25 terminal size for UEFI Environments
 specifically is implemented (planned) - that would also fix this
 artifact as a side effect, not just a cosmetic one.
 
+**Since 2026-12-12**: confirmed the same artifact also shows in the
+Console tab's own read-only view of a Stopped UEFI VM's last run
+(`hello.efi`, QEMU x86_64) - the large gray area is simply whatever
+`LastRunInfo.Output` replays into the same auto-fit xterm.js instance,
+same cause, same planned fix.
+
 ## Known issue: orphaned QEMU processes from a crashed/killed SelfTest run
 
 Found while investigating orphaned processes still running after earlier

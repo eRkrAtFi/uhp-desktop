@@ -41,6 +41,16 @@ public class RunningRiscvEmu
     /// WriteChainLock, not accessed directly.</summary>
     public Task WriteChain = Task.CompletedTask;
     public readonly object WriteChainLock = new();
+
+    /// <summary>The fire-and-forget PumpAsync/ReadStderrAsync loops reading
+    /// this process's own stdout/stderr, if started - OnProcessExited
+    /// awaits both (bounded) before firing StateChanged/ProcessExited, so
+    /// a guest's own final console bytes (already sitting in the OS pipe
+    /// buffer the instant the process exits) get read and dispatched
+    /// through OutputReceived first - same reasoning as
+    /// VmProcessManager.RunningVm.ConsolePumpTask's own remarks.</summary>
+    public Task? StdoutPumpTask { get; set; }
+    public Task? StderrPumpTask { get; set; }
 }
 
 /// <summary>
@@ -304,8 +314,8 @@ public class RiscvEmuProcessManager : IEngine
         // whatever non-UTF8 bytes a guest program happens to write. stderr
         // carries riscv-emu's own diagnostics and periodic stats, not any
         // guest output, and is read as text instead - see ReadStderrAsync.
-        _ = PumpAsync(vm.Id, process.StandardOutput.BaseStream);
-        _ = ReadStderrAsync(vm.Id, process.StandardError);
+        running.StdoutPumpTask = PumpAsync(vm.Id, process.StandardOutput.BaseStream);
+        running.StderrPumpTask = ReadStderrAsync(vm.Id, process.StandardError);
 
         StateChanged?.Invoke();
         return new StartResult(StartOutcome.Started, gdbPort.HasValue
@@ -485,7 +495,7 @@ public class RiscvEmuProcessManager : IEngine
         }
     }
 
-    private void OnProcessExited(string vmId)
+    private async void OnProcessExited(string vmId)
     {
         if (_running.TryGetValue(vmId, out var running))
         {
@@ -494,6 +504,24 @@ public class RiscvEmuProcessManager : IEngine
             // Read before StateChanged/ProcessExited fire - see
             // VmProcessManager.OnProcessExited's own identical remarks.
             _lastExitCode[vmId] = running.Process.ExitCode;
+
+            // Let PumpAsync/ReadStderrAsync observe the natural EOF the
+            // process exiting already causes and finish dispatching
+            // whatever they already had buffered, BEFORE firing
+            // StateChanged/ProcessExited - a VmService subscriber on the
+            // latter (last-run persistence) reads GetConsoleBuffer
+            // synchronously right there. Same reasoning, same bounded
+            // timeout, as VmProcessManager.OnProcessExited's own
+            // identical await - see its remarks for the confirmed bug
+            // this guards against (there, a self-inflicted premature
+            // Dispose; here, purely the natural process-exit-vs-pipe-
+            // read scheduling race, since nothing here closes either
+            // stream by hand).
+            var pumpTasks = new List<Task>();
+            if (running.StdoutPumpTask != null) pumpTasks.Add(running.StdoutPumpTask);
+            if (running.StderrPumpTask != null) pumpTasks.Add(running.StderrPumpTask);
+            if (pumpTasks.Count > 0)
+                await Task.WhenAny(Task.WhenAll(pumpTasks), Task.Delay(TimeSpan.FromSeconds(2)));
         }
         RuntimeStateStore.Delete(vmId);
         StateChanged?.Invoke();

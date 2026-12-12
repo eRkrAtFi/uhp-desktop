@@ -2150,6 +2150,21 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
         var riscvAvailabilityAfterStop = bareMetalService.GetConsoleAvailability(riscvVm);
         Check(riscvAvailabilityAfterStop.kind == ConsoleAvailability.StoppedWithLastRun, true, "GetConsoleAvailability upgrades NotRunning to StoppedWithLastRun once a last-run file exists", $" (actual: {riscvAvailabilityAfterStop.kind})");
 
+        // The read-only Console tab's own "send" half (TerminalControl's
+        // own ReadOnly check in OnWebMessageReceived is the UI-level
+        // guard - not exercisable from here at all, this project has no
+        // WebView2/UI test harness; see this PR's own description) is
+        // backed by this: every engine's SendInput already no-ops for a
+        // vmId with no _running entry, which a genuinely Stopped VM
+        // never has. Confirms that backstop directly rather than just
+        // asserting it by reading the engine's own source - a stray
+        // "input" message somehow still reaching here can neither
+        // throw nor touch the guest (there is none) nor this VM's own
+        // already-persisted last-run record.
+        bareMetalService.SendInput(riscvVm.Id, Encoding.ASCII.GetBytes("hhh"));
+        var lastRunAfterStoppedSendInput = bareMetalService.GetLastRunInfo(riscvVm);
+        Check(lastRunAfterStoppedSendInput?.Output == riscvLastRun?.Output, true, "SendInput on an already-Stopped VM is a safe no-op - the persisted last-run Output is unchanged, not appended to");
+
         // Direct LastRunStore round trip - the actual risk surface for
         // the nullable StartedAt (LastRunInfo's own remarks: "callers
         // must handle that without erroring") and the MaxOutputChars
@@ -2227,6 +2242,26 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
         {
             const int repeatRuns = 5;
             var uartBannerHits = 0;
+            // The actual regression this guards (confirmed directly
+            // against the user's own real data: StartedAt/CompletedAt
+            // ~0.5s apart, ExitCode 0, Output "" - the guest's real UART
+            // output never made it into LastRunInfo.Output despite
+            // GetConsoleBuffer/the live buffer above having it). QEMU's
+            // console is a TCP chardev socket read by an async pump
+            // loop (VmProcessManager.PumpAsync) completely separate from
+            // riscv-emu's own stdio-pipe pump - this is exactly why the
+            // pre-existing LastRunStore checks above (riscvVm only)
+            // never caught it. OnProcessExited now awaits that pump
+            // (bounded) before building LastRunInfo - see its own
+            // remarks for why a guest fast enough to finish in well
+            // under a second could otherwise race ahead of PumpAsync's
+            // last ReadAsync. Checked every one of the repeatRuns
+            // iterations already run for the UART-matching check above,
+            // not a separate run - the race is timing-sensitive, so
+            // reusing the same 5 runs that already rule out the earlier
+            // QMP-cont race covers both regressions from one loop.
+            var lastRunBannerHits = 0;
+            var lastRunCountHits = 0;
             for (var i = 1; i <= repeatRuns; i++)
             {
                 var qemuVmRepeat = new EnvironmentConfig
@@ -2239,8 +2274,13 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
                 };
                 var output = await RunToCompletion(qemuVmRepeat, $"QEMU run {i}/{repeatRuns}");
                 if (output.Contains("hello from bare-metal RISC-V")) uartBannerHits++;
+                var lastRun = bareMetalService.GetLastRunInfo(qemuVmRepeat);
+                if (lastRun != null && lastRun.Output.Contains("hello from bare-metal RISC-V")) lastRunBannerHits++;
+                if (lastRun != null && lastRun.Output.Contains("count=4")) lastRunCountHits++;
             }
             Check(uartBannerHits == repeatRuns, true, $"QEMU bare-metal ELF produced full UART output in all {repeatRuns} consecutive runs", $" (actual: {uartBannerHits}/{repeatRuns})");
+            Check(lastRunBannerHits == repeatRuns, true, $"QEMU bare-metal ELF's persisted last-run Output (not just the live buffer) contains the program's own banner in all {repeatRuns} consecutive runs", $" (actual: {lastRunBannerHits}/{repeatRuns})");
+            Check(lastRunCountHits == repeatRuns, true, $"QEMU bare-metal ELF's persisted last-run Output contains the loop's final 'count=4' line in all {repeatRuns} consecutive runs", $" (actual: {lastRunCountHits}/{repeatRuns})");
 
             // The previously-silently-dropped race DetectUnexpectedStop's
             // own fix addresses: this bare-metal guest can finish
