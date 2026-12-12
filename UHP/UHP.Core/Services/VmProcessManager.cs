@@ -445,6 +445,28 @@ public class VmProcessManager : IEngine
             ConsolePort = consolePort,
         });
 
+        // Diagnostic only, for now - see the "console connected"/"cont
+        // sent" log lines below. Investigating a suspected race: the
+        // console chardev is "server=on,wait=off" (BuildArguments's own
+        // remarks), which - per its own semantics - discards anything
+        // the guest writes before a client is actually attached, rather
+        // than buffering it. Our own ConnectAsync returning successfully
+        // only proves the OS completed the TCP handshake and queued the
+        // connection in QEMU's listen backlog - it does NOT prove QEMU's
+        // own event loop has gotten around to calling accept() and
+        // wiring the new fd into its chardev backend yet. If "cont"
+        // (resuming the guest) reaches QEMU's own QMP handler before
+        // that accept() happens, a guest fast enough to write all its
+        // output and exit before QEMU's event loop catches up would have
+        // that output silently dropped - matching a real, otherwise
+        // unexplained failure (UHP.SelfTest's own 5-consecutive-runs
+        // bare-metal-ELF check lost 1/5 runs' worth of live console
+        // output entirely, with every C#-side pump/connect step
+        // reporting fast and clean - nothing on this side was slow).
+        // Logged every run, not just suspected failures, until this is
+        // confirmed or ruled out with real timing data.
+        var startupSw = Stopwatch.StartNew();
+
         if (consolePort.HasValue)
         {
             // QEMU needs a brief moment to open this listener too - same
@@ -452,6 +474,7 @@ public class VmProcessManager : IEngine
             // Start; TryReattach does the same thing again later for a VM
             // this app instance did not itself start.
             running.ConsoleClient = await ConnectConsoleSocketWithRetryAsync(consolePort.Value, process);
+            Console.Error.WriteLine($"VmProcessManager.StartAsync({vm.Id}): console {(running.ConsoleClient != null ? "connected" : "failed to connect")} {startupSw.ElapsedMilliseconds} ms after Process.Start.");
             if (running.ConsoleClient != null)
                 // Guest serial bytes - not necessarily valid UTF-8 - read
                 // as a byte stream rather than through a text StreamReader,
@@ -480,6 +503,7 @@ public class VmProcessManager : IEngine
 
         try
         {
+            Console.Error.WriteLine($"VmProcessManager.StartAsync({vm.Id}): sending cont {startupSw.ElapsedMilliseconds} ms after Process.Start.");
             await qmp.ContAsync();
         }
         catch (Exception ex)
