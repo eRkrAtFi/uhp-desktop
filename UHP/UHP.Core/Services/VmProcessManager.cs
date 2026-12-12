@@ -46,6 +46,16 @@ public class RunningVm
     /// rather than ever reusing one from a previous app instance.</summary>
     public TcpClient? ConsoleClient { get; set; }
 
+    /// <summary>The fire-and-forget PumpAsync loop reading ConsoleClient's
+    /// own stream, if one was started - OnProcessExited awaits this
+    /// (bounded) before disposing ConsoleClient, so a guest's own final
+    /// console bytes (already sitting in the OS receive buffer the
+    /// instant the process exits) get read and dispatched through
+    /// OutputReceived first, instead of being silently discarded by an
+    /// immediate Dispose racing against PumpAsync's own pending
+    /// ReadAsync.</summary>
+    public Task? ConsolePumpTask { get; set; }
+
     /// <summary>Set when this VM was started with Display == "vnc" - QEMU
     /// was given "-display none -vnc 127.0.0.1:&lt;port - 5900&gt;" instead of
     /// opening its own gtk/sdl window, so closing a window can never stop
@@ -445,8 +455,10 @@ public class VmProcessManager : IEngine
             if (running.ConsoleClient != null)
                 // Guest serial bytes - not necessarily valid UTF-8 - read
                 // as a byte stream rather than through a text StreamReader,
-                // same as RiscvEmuProcessManager's own pump.
-                _ = PumpAsync(vm.Id, running.ConsoleClient.GetStream());
+                // same as RiscvEmuProcessManager's own pump. Task kept
+                // (not fire-and-forget) - OnProcessExited awaits it, see
+                // RunningVm.ConsolePumpTask's own remarks.
+                running.ConsolePumpTask = PumpAsync(vm.Id, running.ConsoleClient.GetStream());
         }
 
         var vncSuffix = vncPort.HasValue ? $" VNC: 127.0.0.1:{vncPort} - connect with any VNC client; closing that client (or never opening one) does not stop the VM." : "";
@@ -749,7 +761,7 @@ public class VmProcessManager : IEngine
         }
     }
 
-    private void OnProcessExited(string vmId)
+    private async void OnProcessExited(string vmId)
     {
         if (_running.TryGetValue(vmId, out var running))
         {
@@ -759,9 +771,33 @@ public class VmProcessManager : IEngine
             // (VmService.DetectUnexpectedStop) reacting to either of those
             // needs GetLastExitCode to already reflect this run's result.
             _lastExitCode[vmId] = running.Process.ExitCode;
-            // The console chardev socket dies with the process anyway
-            // (QEMU is gone) - disposing it here just closes our own end
-            // promptly instead of waiting on the OS to notice.
+
+            // Let PumpAsync's own loop observe the natural EOF the
+            // process exiting already causes (the OS closes every
+            // handle a dying process held, including this socket) and
+            // finish dispatching whatever it already had buffered,
+            // BEFORE disposing ConsoleClient or firing StateChanged/
+            // ProcessExited - a VmService subscriber on the latter
+            // (last-run persistence) reads GetConsoleBuffer synchronously
+            // right there. A guest that runs to completion in well
+            // under a second (the bare-metal-ELF case StartAsync's own
+            // "cont" race fix already exists for) can write its very
+            // last console bytes a moment before the process itself
+            // actually exits - those bytes sit in the OS receive buffer
+            // until PumpAsync's own pending ReadAsync picks them up.
+            // Disposing ConsoleClient immediately here (what this used
+            // to do, unconditionally) raced that read and discarded them
+            // outright - confirmed directly: a QEMU bare-metal-ELF run's
+            // own persisted last-run Output came back empty even though
+            // the guest's real UART output was visible moments earlier,
+            // while still Running. Bounded, not indefinite: the socket's
+            // only peer (QEMU) is already gone by this point, so the
+            // pump should already be at or near EOF - this timeout only
+            // guards against ever hanging a VM's own stop if it somehow
+            // is not.
+            if (running.ConsolePumpTask != null)
+                await Task.WhenAny(running.ConsolePumpTask, Task.Delay(TimeSpan.FromSeconds(2)));
+
             try { running.ConsoleClient?.Dispose(); } catch (Exception) { }
         }
         RuntimeStateStore.Delete(vmId);
@@ -880,7 +916,7 @@ public class VmProcessManager : IEngine
         process.Exited += (_, _) => OnProcessExited(vm.Id);
 
         if (consoleClient != null)
-            _ = PumpAsync(vm.Id, consoleClient.GetStream());
+            running.ConsolePumpTask = PumpAsync(vm.Id, consoleClient.GetStream());
 
         // Closes the narrow race where the process exited between
         // GetProcessById and EnableRaisingEvents - Exited would never fire
