@@ -543,8 +543,10 @@ public class RiscvEmuProcessManager : IEngine
             _running.Remove(vmId);
         }
         RuntimeStateStore.Delete(vmId);
-        StateChanged?.Invoke();
-        ProcessExited?.Invoke(vmId);
+        // See VmProcessManager.OnProcessExited's own identical remarks on
+        // SafeEventInvoke - same async-void-with-nothing-awaiting risk.
+        SafeEventInvoke.Invoke(StateChanged, nameof(StateChanged));
+        SafeEventInvoke.Invoke(ProcessExited, vmId, nameof(ProcessExited));
     }
 
     /// <summary>See IEngine.GetLastExitCode's own remarks.</summary>

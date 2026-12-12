@@ -894,8 +894,13 @@ public class VmProcessManager : IEngine
             try { running.ConsoleClient?.Dispose(); } catch (Exception) { }
         }
         RuntimeStateStore.Delete(vmId);
-        StateChanged?.Invoke();
-        ProcessExited?.Invoke(vmId);
+        // This whole method runs from Process.Exited (async void, nothing
+        // awaiting it) - an exception escaping either invoke below would
+        // crash the entire app, not just this VM's own stop. See
+        // SafeEventInvoke's own remarks for the real failure this guards
+        // against.
+        SafeEventInvoke.Invoke(StateChanged, nameof(StateChanged));
+        SafeEventInvoke.Invoke(ProcessExited, vmId, nameof(ProcessExited));
     }
 
     /// <summary>The real OS exit code of this VM's last run, or null if it
