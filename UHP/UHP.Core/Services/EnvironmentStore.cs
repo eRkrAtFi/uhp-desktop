@@ -106,7 +106,7 @@ public class EnvironmentStore
     /// remarks for why: deleting an Environment is exactly the kind of
     /// action that should stay recoverable through the Recycle Bin, the
     /// same as a disk image or NVRAM state.</summary>
-    public void Delete(EnvironmentConfig env) => RecycleBin.Delete(PathFor(env.Id));
+    public void Delete(EnvironmentConfig env) => RecycleBin.Delete(PathFor(env.Id), RecycleBinFallbackLocation.CentralizedAppData);
 
     private static string PathFor(string id) => Path.Combine(AppPaths.VmsDir, id + ".json");
 }

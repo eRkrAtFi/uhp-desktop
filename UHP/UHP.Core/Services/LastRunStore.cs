@@ -49,7 +49,7 @@ public static class LastRunStore
     /// same Recycle-Bin-not-outright-delete policy as
     /// VmProcessManager.DeleteUefiState's own NVRAM file, see CLAUDE.md's
     /// "Real user data" section.</summary>
-    public static void Delete(string vmId) => RecycleBin.Delete(PathFor(vmId));
+    public static void Delete(string vmId) => RecycleBin.Delete(PathFor(vmId), RecycleBinFallbackLocation.CentralizedAppData);
 
     private static string PathFor(string vmId) => Path.Combine(AppPaths.LastRunDir, vmId + ".json");
 }

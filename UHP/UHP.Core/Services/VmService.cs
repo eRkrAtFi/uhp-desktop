@@ -181,8 +181,20 @@ public class VmService : IVmService, IDisposable
             // observe Stopped before this save has actually happened.
             engine.BeforeStopped += SaveLastRunInfo;
         }
+        // fix/recycle-bin-verify's own shared notification point - see
+        // RecycleFallbackNotice's own remarks. Subscribed exactly once per
+        // instance and unsubscribed in Dispose (not a one-time, process-
+        // wide subscription) because RecycleBin.OnFallback is a static
+        // event: UHP.SelfTest creates many VmService instances in the same
+        // process over one run, and each would otherwise add yet another
+        // handler on top of every previous instance's own, still-live one.
+        RecycleBin.OnFallback += OnRecycleBinFallback;
         _statsTimer = new Timer(async _ => await PollStatsAsync(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
     }
+
+    private void OnRecycleBinFallback(RecycleFallbackNotice notice) =>
+        _history.RecordInstant("Recycle Bin", Path.GetFileName(notice.OriginalPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
+            notice.Outcome == RecycleOutcome.MovedToAppTrash, notice.Message);
 
     /// <summary>Last-run persistence (Console tab, Stopped state) - written
     /// here, once, right as the run actually ends, rather than on every
@@ -994,5 +1006,9 @@ public class VmService : IVmService, IDisposable
         return Task.FromResult(message);
     }
 
-    public void Dispose() => _statsTimer.Dispose();
+    public void Dispose()
+    {
+        _statsTimer.Dispose();
+        RecycleBin.OnFallback -= OnRecycleBinFallback;
+    }
 }

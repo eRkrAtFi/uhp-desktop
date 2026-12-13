@@ -575,3 +575,27 @@ defaulting off, that drives xterm.js's own `convertEol` option on
 `TerminalControl`'s instance for that VM - the same kind of per-guest
 accommodation `DebugConfiguration.EnterSends` already is for the input
 direction. Not implemented yet - UX-2 has not started.
+
+## Open item (UX-2): show the app-trash's own size on the Storage page
+
+`fix/recycle-bin-verify` added `AppPaths.TrashDir`
+(`AppDataDir\.uhp-trash\<date>\...`) and a disk image's own local
+`<folder>\.uhp-trash\<date>\...`, as `RecycleBin.Delete`'s fallback
+whenever the real Windows Recycle Bin is not usable or cannot be
+confirmed to have worked (see `RecycleBin.cs`'s own remarks) - fully
+recoverable, but invisible anywhere in the UI today: nothing shows its
+size, and there is no in-app way to open or empty it (only Explorer,
+by hand, navigating to a hidden-by-convention `.uhp-trash` folder
+nobody is told exists).
+
+UX-2's own planned Storage page (see `vision/UX-PLAN.md`) should add a
+small "App trash" row/card there: total size across every
+`AppPaths.TrashDir\<date>\` folder plus every disk's own local
+`<folder>\.uhp-trash\<date>\` this app knows about (the Disk Registry's
+own `DiskRegistryStore.LoadAll`, same set the rest of the Storage page
+already works from), with two buttons - "Open" (reveals
+`AppPaths.TrashDir` in Explorer, same mechanism any other "reveal in
+Explorer" action in this app already uses) and "Empty" (permanently
+deletes every dated subfolder under it, after a confirmation - this
+really is gone outright afterward, no Recycle Bin for the Recycle Bin's
+own fallback). Not implemented yet - UX-2 has not started.

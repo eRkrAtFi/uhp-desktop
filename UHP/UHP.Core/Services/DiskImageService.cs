@@ -125,9 +125,17 @@ public static class DiskImageService
             if (!File.Exists(path)) return $"{path} no longer exists.";
             // Recycled, not deleted outright - see CLAUDE.md's own "Real
             // user data" section: a disk image is exactly the kind of
-            // file a future caller of this must be able to get back.
-            if (!RecycleBin.Delete(path)) return $"Could not delete {path}: the Recycle Bin operation failed.";
-            return $"Deleted {path}.";
+            // file a future caller of this must be able to get back. A
+            // disk image can live anywhere the user chose (Browse, or
+            // DisksDir's own suggested default) - LocalToFile, not
+            // centralized, see RecycleBinFallbackLocation's own remarks.
+            var outcome = RecycleBin.Delete(path, RecycleBinFallbackLocation.LocalToFile);
+            return outcome switch
+            {
+                RecycleOutcome.Failed => $"Could not delete {path}: the Recycle Bin operation failed.",
+                RecycleOutcome.MovedToAppTrash => $"Deleted {path} (the Recycle Bin was not usable - moved to the app's own trash instead).",
+                _ => $"Deleted {path}.",
+            };
         }
         catch (Exception ex)
         {

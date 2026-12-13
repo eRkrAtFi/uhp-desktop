@@ -112,6 +112,25 @@ public static class AppPaths
     /// derived, disposable state, not a user asset of its own.</summary>
     public static string LastRunDir { get; } = Path.Combine(AppDataDir, "last-run");
 
+    /// <summary>App-trash root for anything RecycleBin.Delete falls back
+    /// to for a file/folder this app itself manages inside AppDataDir
+    /// (vms/*.json, nvram/*.fd, uefi-boot/&lt;id&gt;, last-run/*.json) - see
+    /// RecycleBin.RecycleBinFallbackLocation.CentralizedAppData. One
+    /// single root here, never a ".uhp-trash" dropped inside VmsDir/
+    /// NvramDir/UefiBootDir/LastRunDir themselves: EnvironmentStore.
+    /// LoadAll, DiskRegistryStore.MigrateIfNeeded, and friends only ever
+    /// enumerate their own directory's top level (confirmed directly,
+    /// none use SearchOption.AllDirectories) and LastRunStore/
+    /// VmProcessManager's own NVRAM reads are always by an exact,
+    /// constructed-from-id path rather than a scan - so nothing here
+    /// could actually read a fallback copy back in today - but a single,
+    /// clearly-separate root is the one that stays true even if a future
+    /// loader ever does start scanning recursively, rather than relying
+    /// on every future loader remembering not to. A disk image's own
+    /// local, next-to-the-file ".uhp-trash" (outside AppDataDir) is
+    /// unrelated - see RecycleBinFallbackLocation.LocalToFile.</summary>
+    public static string TrashDir { get; } = Path.Combine(AppDataDir, ".uhp-trash");
+
     public static void EnsureDirectories()
     {
         Directory.CreateDirectory(VmsDir);
