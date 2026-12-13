@@ -43,4 +43,23 @@ internal static class SafeEventInvoke
             }
         }
     }
+
+    /// <summary>Same guarantee, for an event whose payload is not a plain
+    /// string - e.g. RecycleBin.OnFallback's own RecycleFallbackNotice.
+    /// The two overloads above are kept as the exact matches C# already
+    /// picks for an existing Action/Action&lt;string&gt; call site; this one
+    /// only gets selected for a different payload type, so no existing
+    /// caller needed to change when it was added.</summary>
+    public static void Invoke<T>(Action<T>? handlers, T arg, string eventName)
+    {
+        if (handlers == null) return;
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try { ((Action<T>)handler)(arg); }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"{eventName} subscriber threw an unhandled exception for '{arg}' - continuing anyway (this must never crash the whole app): {ex}");
+            }
+        }
+    }
 }

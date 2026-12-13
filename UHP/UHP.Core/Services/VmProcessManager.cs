@@ -1285,9 +1285,9 @@ public class VmProcessManager : IEngine
         // staging folder is only ever a disposable copy of the user's
         // own EfiAppPath, but there is no reason to treat it
         // differently here.
-        try { RecycleBin.Delete(Path.Combine(AppPaths.NvramDir, vmId + ".fd")); }
+        try { RecycleBin.Delete(Path.Combine(AppPaths.NvramDir, vmId + ".fd"), RecycleBinFallbackLocation.CentralizedAppData); }
         catch (Exception) { }
-        try { RecycleBin.Delete(Path.Combine(AppPaths.UefiBootDir, vmId)); }
+        try { RecycleBin.Delete(Path.Combine(AppPaths.UefiBootDir, vmId), RecycleBinFallbackLocation.CentralizedAppData); }
         catch (Exception) { }
     }
 
@@ -1349,9 +1349,13 @@ public class VmProcessManager : IEngine
         {
             // Recycled, not deleted outright - see CLAUDE.md's own
             // "Real user data" section.
-            if (!RecycleBin.Delete(nvramPath))
+            var outcome = RecycleBin.Delete(nvramPath, RecycleBinFallbackLocation.CentralizedAppData);
+            if (outcome == RecycleOutcome.Failed)
                 return "Could not reset UEFI variables: the Recycle Bin operation failed.";
-            return "UEFI variables reset - a fresh copy will be made from the vars template the next time this Environment starts.";
+            var suffix = outcome == RecycleOutcome.MovedToAppTrash
+                ? " (the Recycle Bin was not usable - the old variables were moved to the app's own trash instead)"
+                : "";
+            return $"UEFI variables reset{suffix} - a fresh copy will be made from the vars template the next time this Environment starts.";
         }
         catch (Exception ex)
         {

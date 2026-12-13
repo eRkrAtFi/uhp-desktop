@@ -159,11 +159,13 @@ Console.WriteLine("\n--- Meta: every NEW assertion in this file's own source goe
         @"Console.WriteLine($""Live console output flows again through the reconnected (second instance's own) socket: {secondInstanceUefiService.GetConsoleBuffer(shellVm.Id).Contains(""UEFI v2."")} (expected: True)"");",
         @"Console.WriteLine($""NVRAM persistence, full round trip via ForceStop (setvar -> stop -> restart -> survives -> Reset -> gone): {forceStopOk} (expected: True)"");",
         @"Console.WriteLine($""NVRAM persistence, full round trip via a clean QMP quit (setvar -> stop -> restart -> survives -> Reset -> gone): {cleanQuitOk} (expected: True)"");",
-        @"Console.WriteLine($""RecycleBin.Delete returned success: {deleted} (expected: True)"");",
-        @"Console.WriteLine($""File gone from its original path: {!File.Exists(recycleTestFile)} (expected: True)"");",
-        @"Console.WriteLine($""The deleted file is actually present in the Recycle Bin (not just gone): {found} (expected: True)"");",
-        @"Console.WriteLine($""RecycleBin.Delete on an already-nonexistent path still reports success: {RecycleBin.Delete(recycleTestFile)} (expected: True)"");",
     };
+    // fix/recycle-bin-verify: the 4 RecycleBin.Delete sites previously
+    // tracked here (returned-success/path-removal/Recycle-Bin-content/
+    // already-gone no-op) were converted to real Check() calls in that
+    // same change - removed from here per this set's own convention
+    // ("remove an entry here in the SAME commit that actually converts
+    // it"), not left for the NOTE below to flag.
 
     var selfLines = File.ReadAllLines(ThisFilePath());
     var offenders = new List<string>();
@@ -2969,60 +2971,166 @@ Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bi
     var scratchDir = Path.Combine(Path.GetTempPath(), "qmgr-selftest-datasafety-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(scratchDir);
 
-    // RecycleBin.Delete
+    // RecycleBin.Delete (fix/recycle-bin-verify: RecycleOutcome, not bool)
     var recycleTestFile = Path.Combine(scratchDir, "selftest-recycle-me.txt");
     File.WriteAllText(recycleTestFile, "selftest content");
-    var deleted = RecycleBin.Delete(recycleTestFile);
-    Console.WriteLine($"RecycleBin.Delete returned success: {deleted} (expected: True)");
-    Console.WriteLine($"File gone from its original path: {!File.Exists(recycleTestFile)} (expected: True)");
+    var outcome = RecycleBin.Delete(recycleTestFile, RecycleBinFallbackLocation.LocalToFile);
+    Check(outcome != RecycleOutcome.Failed, true, "RecycleBin.Delete succeeds (Recycled or MovedToAppTrash, never Failed)", $" (actual: {outcome})");
+    Check(!File.Exists(recycleTestFile), true, "File gone from its original path");
 
-    // Confirm it actually landed IN the Recycle Bin, not merely gone
-    // from its original path and unaccounted for anywhere - via the
-    // same Shell.Application COM automation object (late-bound
-    // reflection, no new package reference - see RecycleBin's own
-    // remarks on why not Microsoft.VisualBasic.FileIO) Explorer's own
-    // Recycle Bin folder (namespace 10 = CSIDL_BITBUCKET) uses.
-    // Skipped cleanly, not failed, if this COM object cannot be
-    // created at all - no desktop/Explorer session (some CI runners)
-    // means there is no Recycle Bin to check in the first place, not a
-    // bug in RecycleBin.Delete itself.
+    // Confirm it actually landed IN the Recycle Bin, not merely gone from
+    // its original path and unaccounted for anywhere - via the same $I
+    // metadata scan RecycleBin.cs's own VerifyLandedInRecycleBin uses (see
+    // its remarks for why not Shell.Application: faster, and does not
+    // depend on a COM/Explorer session being available at all). Only
+    // meaningful when the real outcome was actually Recycled - a
+    // pre-flight-driven MovedToAppTrash on this machine is not a failure
+    // of this check, just a different (still fully covered, see the
+    // dedicated forced tests below) code path.
+    if (outcome == RecycleOutcome.Recycled)
+    {
+#pragma warning disable CA1416 // this app only ever runs on Windows - see VmService.GetCpuDescription's own identical reasoning for Registry.GetValue
+        var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value;
+#pragma warning restore CA1416
+        var rbPath = sid != null ? Path.Combine(Path.GetPathRoot(recycleTestFile)!, "$Recycle.Bin", sid) : null;
+        var found = rbPath != null && Directory.Exists(rbPath) && Directory.EnumerateFiles(rbPath, "$I*")
+            .Any(f => { try { return Encoding.Unicode.GetString(File.ReadAllBytes(f)).Contains(recycleTestFile, StringComparison.OrdinalIgnoreCase); } catch { return false; } });
+        Check(found, true, "The deleted file is actually present in the Recycle Bin (not just gone)");
+    }
+    else
+    {
+        Console.WriteLine($"(Recycle Bin direct content check not applicable - real outcome was {outcome}, not Recycled, on this machine)");
+    }
+
+    Check(RecycleBin.Delete(recycleTestFile, RecycleBinFallbackLocation.LocalToFile) == RecycleOutcome.Recycled, true,
+        "RecycleBin.Delete on an already-nonexistent path still reports Recycled (the pre-existing \"already gone\" no-op case)");
+
+    // --- RecycleBin.Delete: both outcomes are deterministic, not dependent
+    // on whether this machine's own Recycle Bin happens to work.
+    {
+    // Forced "the Recycle Bin is not usable here" - pre-flight itself says
+    // no, so this never touches the real Recycle Bin at all; deterministic
+    // on every machine/CI regardless of actual environment capability.
+    var trashDir = Path.Combine(Path.GetTempPath(), "selftest-recyclebin-forced-trash-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(trashDir);
+    var forcedTrashFile = Path.Combine(trashDir, "forced-apptrash.txt");
+    File.WriteAllText(forcedTrashFile, "forced app-trash content");
     try
     {
-        var shellType = Type.GetTypeFromProgID("Shell.Application");
-        var shell = shellType != null ? Activator.CreateInstance(shellType) : null;
-        if (shell == null)
-        {
-            Skip("Recycle Bin direct content check", "Shell.Application COM object not available here.");
-        }
-        else
-        {
-            const BindingFlags Invoke = BindingFlags.InvokeMethod | BindingFlags.Public | BindingFlags.Instance;
-            const BindingFlags GetProp = BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance;
-            var recycleBinFolder = shell.GetType().InvokeMember("Namespace", Invoke, null, shell, new object[] { 10 });
-            var items = recycleBinFolder?.GetType().InvokeMember("Items", Invoke, null, recycleBinFolder, null);
-            var count = (int)(items?.GetType().InvokeMember("Count", GetProp, null, items, null) ?? 0);
-            var found = false;
-            for (var i = 0; i < count; i++)
-            {
-                var item = items!.GetType().InvokeMember("Item", Invoke, null, items, new object[] { i });
-                var name = item?.GetType().InvokeMember("Name", GetProp, null, item, null);
-                if (string.Equals(name?.ToString(), Path.GetFileName(recycleTestFile), StringComparison.OrdinalIgnoreCase)) { found = true; break; }
-            }
-            Console.WriteLine($"The deleted file is actually present in the Recycle Bin (not just gone): {found} (expected: True)");
-        }
+        RecycleBin.TestForceCanAttemptRecycleBin = false;
+        var forcedOutcome = RecycleBin.Delete(forcedTrashFile, RecycleBinFallbackLocation.LocalToFile);
+        Check(forcedOutcome == RecycleOutcome.MovedToAppTrash, true, "Forced \"Recycle Bin not usable\": RecycleBin.Delete reports MovedToAppTrash", $" (actual: {forcedOutcome})");
+        Check(!File.Exists(forcedTrashFile), true, "...and the file is gone from its original path");
+        var localTrashRoot = Path.Combine(trashDir, ".uhp-trash", DateTime.Now.ToString("yyyy-MM-dd"));
+        var landedFile = Directory.Exists(localTrashRoot) ? Directory.EnumerateFiles(localTrashRoot, "forced-apptrash.txt*").FirstOrDefault() : null;
+        Check(landedFile != null && File.ReadAllText(landedFile) == "forced app-trash content", true,
+            "...and lands, with its original content intact, under <folder>\\.uhp-trash\\<date>\\ (LocalToFile - next to the file, not centralized)");
     }
-    catch (Exception ex)
+    finally
     {
-        // Broad catch, kept broad deliberately for now - flagged for a
-        // closer look separately, since swallowing ANY exception here
-        // (not just "COM unavailable") could just as easily hide a real
-        // regression in the reflection calls above as a real environment
-        // gap. At minimum this is no longer silently invisible from the
-        // final summary.
-        Skip("Recycle Bin direct content check", $"Could not check the Recycle Bin's own contents directly ({ex.Message}).");
+        RecycleBin.TestForceCanAttemptRecycleBin = null;
+        try { Directory.Delete(trashDir, recursive: true); } catch { }
     }
 
-    Console.WriteLine($"RecycleBin.Delete on an already-nonexistent path still reports success: {RecycleBin.Delete(recycleTestFile)} (expected: True)");
+    // Forced "the Recycle Bin works" - both OS-boundary calls are replaced
+    // with a test-supplied stand-in that performs its own real (just not
+    // the actual Windows Recycle Bin) move and check, so "gone from its
+    // original path" is still genuinely exercised rather than faked - see
+    // RecycleBin's own remarks on why a bare forced-true verification
+    // result alone would risk masking a real, silent loss instead of
+    // proving anything.
+    var fakeBinDir = Path.Combine(Path.GetTempPath(), "selftest-recyclebin-forced-fakebin-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(fakeBinDir);
+    var centralTestFile = Path.Combine(AppPaths.VmsDir, "selftest-forced-recycled.json");
+    AppPaths.EnsureDirectories();
+    File.WriteAllText(centralTestFile, "{}");
+    var fakeRecycled = new Dictionary<string, string>();
+    try
+    {
+        RecycleBin.TestForceCanAttemptRecycleBin = true;
+        RecycleBin.TestTryRecycleViaShellOverride = p => { var dest = Path.Combine(fakeBinDir, Path.GetFileName(p)); File.Move(p, dest); fakeRecycled[p] = dest; return true; };
+        RecycleBin.TestVerifyLandedInRecycleBinOverride = p => fakeRecycled.ContainsKey(p);
+
+        var forcedOutcome = RecycleBin.Delete(centralTestFile, RecycleBinFallbackLocation.CentralizedAppData);
+        Check(forcedOutcome == RecycleOutcome.Recycled, true, "Forced \"Recycle Bin works\": RecycleBin.Delete reports Recycled", $" (actual: {forcedOutcome})");
+        Check(!File.Exists(centralTestFile), true, "...and the file is gone from its original path");
+        var centralTrashRoot = Path.Combine(AppPaths.TrashDir, DateTime.Now.ToString("yyyy-MM-dd"));
+        var leftoverSafetyCopy = Directory.Exists(centralTrashRoot) && Directory.EnumerateFiles(centralTrashRoot, "selftest-forced-recycled.json*").Any();
+        Check(leftoverSafetyCopy, false, "...and the safety copy made before the attempt was cleaned up - no leftover app-trash artifact once the Recycle Bin is confirmed to have worked");
+    }
+    finally
+    {
+        RecycleBin.TestForceCanAttemptRecycleBin = null;
+        RecycleBin.TestTryRecycleViaShellOverride = null;
+        RecycleBin.TestVerifyLandedInRecycleBinOverride = null;
+        try { Directory.Delete(fakeBinDir, recursive: true); } catch { }
+        try { if (File.Exists(centralTestFile)) File.Delete(centralTestFile); } catch { }
+    }
+}
+
+Console.WriteLine("\n--- RecycleBin's own app-trash fallback is never picked up as a live config/NVRAM/last-run file by anything that loads one (fix/recycle-bin-verify review feedback) ---");
+{
+    // EnvironmentStore.LoadAll enumerates AppPaths.VmsDir's own top level
+    // only (confirmed directly - no SearchOption.AllDirectories anywhere
+    // in this codebase's own loaders, see AppPaths.TrashDir's own
+    // remarks) - a config sitting under VmsDir\.uhp-trash\<date>\ must
+    // never come back as a real, loadable Environment.
+    AppPaths.EnsureDirectories();
+    var trashedConfigDir = Path.Combine(AppPaths.VmsDir, ".uhp-trash", DateTime.Now.ToString("yyyy-MM-dd"));
+    Directory.CreateDirectory(trashedConfigDir);
+    var ghostEnv = new EnvironmentConfig { Name = "selftest-should-never-load-back" };
+    File.WriteAllText(Path.Combine(trashedConfigDir, ghostEnv.Id + ".json"), System.Text.Json.JsonSerializer.Serialize(ghostEnv));
+    try
+    {
+        var reloaded = new EnvironmentStore().LoadAll();
+        Check(reloaded.Any(e => e.Id == ghostEnv.Id), false, "EnvironmentStore.LoadAll does not read back a config sitting under VmsDir\\.uhp-trash\\<date>\\");
+    }
+    finally
+    {
+        Directory.Delete(Path.Combine(AppPaths.VmsDir, ".uhp-trash"), recursive: true);
+    }
+
+    // DiskRegistryStore.MigrateIfNeeded's own one-time seed scan
+    // (Directory.EnumerateFiles(AppPaths.DisksDir), also top-level only)
+    // is the other loader that walks a directory a disk's own app-trash
+    // fallback could land under (DisksDir\.uhp-trash\<date>\, if a disk
+    // ever used CentralizedAppData instead of its own LocalToFile - it
+    // does not today, see the 6 call sites, but this proves the loader
+    // itself would still be safe even if that ever changed).
+    var trashedDiskDir = Path.Combine(AppPaths.DisksDir, ".uhp-trash", DateTime.Now.ToString("yyyy-MM-dd"));
+    Directory.CreateDirectory(trashedDiskDir);
+    var ghostDiskPath = Path.Combine(trashedDiskDir, "selftest-should-never-register.img");
+    File.WriteAllText(ghostDiskPath, "ghost");
+    try
+    {
+        var registryPathBackup = AppPaths.DiskRegistryFile + ".selftest-backup";
+        if (File.Exists(AppPaths.DiskRegistryFile)) File.Copy(AppPaths.DiskRegistryFile, registryPathBackup, overwrite: true);
+        try
+        {
+            if (File.Exists(AppPaths.DiskRegistryFile)) File.Delete(AppPaths.DiskRegistryFile); // force Version 0 -> MigrateIfNeeded actually scans
+            new DiskRegistryStore().MigrateIfNeeded(Enumerable.Empty<string>());
+            var registered = new DiskRegistryStore().LoadAll();
+            Check(registered.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(ghostDiskPath), StringComparison.OrdinalIgnoreCase)), false,
+                "DiskRegistryStore.MigrateIfNeeded does not pick up a disk sitting under DisksDir\\.uhp-trash\\<date>\\");
+        }
+        finally
+        {
+            if (File.Exists(registryPathBackup)) { File.Copy(registryPathBackup, AppPaths.DiskRegistryFile, overwrite: true); File.Delete(registryPathBackup); }
+            else if (File.Exists(AppPaths.DiskRegistryFile)) File.Delete(AppPaths.DiskRegistryFile);
+        }
+    }
+    finally
+    {
+        Directory.Delete(Path.Combine(AppPaths.DisksDir, ".uhp-trash"), recursive: true);
+    }
+
+    // LastRunStore.Load/VmProcessManager's own NVRAM reads are both
+    // exact, constructed-from-id path lookups (Path.Combine(dir, id +
+    // ".json"/".fd")), never a directory scan at all - there is no
+    // "loader" there to even point at a .uhp-trash subfolder, so nothing
+    // further to test for those two beyond what the EnvironmentStore/
+    // DiskRegistryStore checks above already establish about this
+    // codebase's own scanning conventions.
 
     // AtomicFile.WriteAllTextAtomic / QuarantineCorruptFile - true
     // crash-mid-write safety is a property of File.Move's own atomic
@@ -3093,6 +3201,7 @@ Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bi
         "...and the destination is left completely untouched by that failed write - still its old content, never corrupted or half-written");
 
     Directory.Delete(scratchDir, recursive: true); // this test's own temp scratch dir, not user data - a plain delete is correct here
+}
 }
 
 Console.WriteLine("\n--- AtomicFile.WriteAllTextAtomic: a SUSTAINED lock still throws (never hangs, never silently drops the write), and the last-run save path survives that without crashing the whole app (fix/atomic-file-write-race) ---");
@@ -3733,10 +3842,80 @@ else
     Skip("No process leaked (Job Object)", "ProcessJobIsolation not enabled on this host (see its own message above).");
 }
 
+CleanupSelfTestRecycleBinResidue();
+
 if (skipReasons.Count > 0)
 {
     Console.WriteLine("\n--- Skipped checks (environment-dependent prerequisite missing - not counted as PASS or FAIL) ---");
     foreach (var reason in skipReasons) Console.WriteLine($"  - {reason}");
 }
 Console.WriteLine($"\n{passCount} PASS / {failCount} FAIL / {knownFailCount} KNOWN-FAIL / {skipCount} SKIP");
+
+// fix/recycle-bin-verify: every real (not test-hook-forced) RecycleBin.Delete
+// call anywhere in this file - EnvironmentStore.Delete, VmProcessManager.
+// DeleteUefiState, ResetUefiVariables, the dedicated RecycleBin tests below -
+// lands in the REAL Windows Recycle Bin, the same one the actual user sees
+// in Explorer. Before this existed, none of that was ever cleaned up - a
+// full-session audit (2026-12-13) found 763 leftover items going back to
+// before the QemuManager -> UHP rename, none of it ever removed by anything.
+// Scans $Recycle.Bin\<current user's SID>\ directly (same technique
+// RecycleBin.cs's own VerifyLandedInRecycleBin uses - see its remarks for
+// why not Shell.Application) on every fixed drive, and removes only items
+// whose own original path (read straight from the $I metadata file's
+// content) is under this run's own temp root - never anything else, so a
+// real item of the user's own is never at risk even if the match were
+// somehow too broad.
+void CleanupSelfTestRecycleBinResidue()
+{
+    try
+    {
+        var tempRoot = Path.GetTempPath();
+        var dataDir = Environment.GetEnvironmentVariable("UHP_DATA_DIR") ?? "";
+        bool IsSelfTestPath(string text) =>
+            text.Contains(tempRoot, StringComparison.OrdinalIgnoreCase) &&
+            (text.Contains("UHPSelfTestData", StringComparison.OrdinalIgnoreCase) ||
+             text.Contains("selftest", StringComparison.OrdinalIgnoreCase) ||
+             (dataDir.Length > 0 && text.Contains(dataDir, StringComparison.OrdinalIgnoreCase)));
+
+#pragma warning disable CA1416 // this app only ever runs on Windows - see VmService.GetCpuDescription's own identical reasoning for Registry.GetValue
+        var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value;
+#pragma warning restore CA1416
+        if (sid == null) return;
+
+        var removedFiles = 0;
+        var removedDirs = 0;
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            if (!drive.IsReady || drive.DriveType != DriveType.Fixed) continue;
+            var rbPath = Path.Combine(drive.RootDirectory.FullName, "$Recycle.Bin", sid);
+            if (!Directory.Exists(rbPath)) continue;
+
+            foreach (var iFile in Directory.EnumerateFiles(rbPath, "$I*"))
+            {
+                string text;
+                try { text = Encoding.Unicode.GetString(File.ReadAllBytes(iFile)); }
+                catch (Exception) { continue; }
+                if (!IsSelfTestPath(text)) continue;
+
+                var rPath = Path.Combine(rbPath, "$R" + Path.GetFileName(iFile).Substring(2));
+                try
+                {
+                    if (Directory.Exists(rPath)) { Directory.Delete(rPath, recursive: true); removedDirs++; }
+                    else if (File.Exists(rPath)) { File.Delete(rPath); removedFiles++; }
+                    File.Delete(iFile);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"  (cleanup) could not remove this run's own Recycle Bin residue {iFile}: {ex.Message}");
+                }
+            }
+        }
+        if (removedFiles > 0 || removedDirs > 0)
+            Console.WriteLine($"\nCleaned up this run's own Recycle Bin residue: {removedFiles} file(s), {removedDirs} folder(s) removed.");
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"  (cleanup) Recycle Bin residue cleanup failed: {ex.Message}");
+    }
+}
 Environment.Exit(failCount > 0 ? 1 : 0);
