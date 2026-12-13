@@ -319,7 +319,16 @@ rather than leaving it permanently skipped - options, not yet tried:
   to crash), at the cost of not being a real end-to-end test of lldb/gdb
   interoperability specifically.
 
-## Known issue: UHP.SelfTest has 32 assertions that never call Check()
+## Known issue: UHP.SelfTest has 32 assertions that never call Check() (RESOLVED 2026-12-12, fix/selftest-fake-checks)
+
+**Since 2026-12-12 (`fix/selftest-fake-checks`):** all 32 sites listed
+below are now real `Check()` calls, and `KnownPreExistingSites` in the
+meta-check (`UHP.SelfTest/Program.cs`) is empty again - the ratchet
+reached zero. None of the 32, once actually checked, turned out to be
+failing (no expectation was weakened to make any of them pass - see
+that branch's own commit message for the full before/after numbers).
+The rest of this section is left as the historical record of what was
+found and why, not rewritten.
 
 Found while auditing `UHP.SelfTest/Program.cs` for a different, related
 problem (silent "skipping" sites not being counted - see
@@ -599,3 +608,128 @@ Explorer" action in this app already uses) and "Empty" (permanently
 deletes every dated subfolder under it, after a confirmation - this
 really is gone outright afterward, no Recycle Bin for the Recycle Bin's
 own fallback). Not implemented yet - UX-2 has not started.
+
+## Open item (UX-2): unify how opening a VM's detail/console works between the tree and the main table
+
+Found manually (not in any automated check) while using the app after
+PR #30: a click in the left Navigator tree opens that VM's detail page
+(`NavigatorTree_SelectedItemChanged` - `MainWindow.xaml.cs`); a click
+on a row in the main list/table only selects it
+(`VmList_SelectionChanged` only calls `RefreshToolbarState`, nothing
+opens) - the detail page has to be reached a different way from there.
+Power On then behaves differently depending on which of the two is
+"current": from the table with no detail page open for that VM,
+Power On auto-opens a *separate* `ConsoleWindow` (`StartButton_Click`'s
+own "no detail page open for this VM" branch, see PR #25's own
+remarks); with the detail page already open (reached via the tree),
+Power On does nothing extra - the Console tab already attached to
+that VM shows the new run automatically. Confusing for a user who
+does not already know this split exists: the same action (Power On)
+visibly does something different (a popped-out window vs. a tab
+already on screen) depending on which part of the UI was clicked
+first, and it is not obvious why.
+
+Not fixed yet - a real UX decision, not a one-line bug. Worth
+considering for UX-2 (`vision/UX-PLAN.md`): the two most direct options
+are (a) make a single click in the main table also open the detail
+page, same as the tree (so a double-click is free to mean something
+else, e.g. "Power On", a more familiar file-manager-like convention),
+or (b) keep single-click-to-select in the table but make double-click
+open the detail page - either way, the console should then always end
+up in one predictable place (the Console tab) rather than sometimes a
+tab and sometimes a separate pop-out window depending on which part of
+the UI the user happened to click through. `ConsoleWindow`'s own pop
+-out button (`MainWindow.ConsolePopOutButton_Click`) already proves a
+separate window is still wanted as an explicit, deliberate choice - the
+problem is only that Power On today picks between the two implicitly,
+based on which widget was clicked, not based on anything the user
+actually chose.
+
+## Known issue: a one-off flake in the riscv-emu-vs-QEMU UART-matching SelfTest check
+
+Observed 2026-12-12 while running `UHP.SelfTest` directly (not via
+`finish.ps1`/CI) to verify an unrelated change
+(`fix/console-window-stopped`, PR #30's follow-up). Branch tip at the
+time was `main`'s `b3146b1` (PR #29's chardev-accept-before-`cont` fix
+already merged and included) with only uncommitted, unrelated WPF/
+`VmService`-guard-clause edits layered on top - neither of which
+touches console capture, the pump, or process-exit handling at all, so
+this is attributable to `b3146b1` itself, not to anything in this
+session's own uncommitted changes.
+
+Exact failing line:
+
+```
+UART output matches between riscv-emu and QEMU (riscv-emu's own buffer ends with QEMU's pure UART output, both actually non-empty and real): False (expected: True)
+```
+
+Both sides' own banner check passed (`riscv-emu UART output actually
+contains the program's own banner`/`QEMU UART output actually contains
+the program's own banner` were both `True`) - this was not an empty-
+output false match (the exact failure mode a comment right above this
+check already guards against by requiring both banners first). The
+printed logs (both sides go through the same
+`.Replace("\n", "\\n").Replace("\r", "")` before printing, so CR/LF
+differences do not show up in the text itself) were:
+
+- riscv-emu: `...count=3\ncount=4\n` - ends with an escaped `\n` after
+  the final `count=4` line.
+- QEMU: `...count=3\ncount=4` - no trailing newline at all after the
+  final `count=4` line.
+
+**QEMU's side had the incomplete output** - missing exactly the final
+line terminator after the guest's last line, while riscv-emu's own
+capture of the same binary had it. An immediate rerun, no code changes,
+passed clean (`245 PASS / 0 FAIL`). Not reproduced a second time since.
+Looks like the same general bug class this project has spent several
+PRs on this session (QEMU console output capture racing against a
+short-lived guest's own exit/final write) but evidently not fully
+closed by PR #28/#29 - those fixed the pump-vs-exit-state-visibility
+race and the chardev-accept-before-`cont` race specifically, not
+necessarily every way the tail end of a very short run's output can
+still be clipped. Flagged here for whoever investigates next; not
+chased further in this session since it has not reproduced again and
+is outside the scope of the branches that found it.
+
+## Incident (2026-12-13): two real Recycle Bin items found with $I but no $R - not caused by this app
+
+While manually verifying `fix/recycle-bin-verify` (#34), two of the
+user's own, real, years-old Recycle Bin items (an iTunes `.m4a`, an
+iPhone `.ipsw` restore image) were found with their `$I` metadata file
+intact but their own paired `$R` content file already gone - an
+orphaned pointer, not actually recoverable despite Explorer still
+listing it. Investigated directly (all read-only): the exact matching
+rule `CleanupSelfTestRecycleBinResidue` (and every manual cleanup run
+this session) uses cannot match either real path at all (neither is
+under `%TEMP%`); the configured Recycle Bin size limit for the volume
+(~48.5 GB) was nowhere close to being hit (~189 MB actually used); the
+NTFS USN journal (`fsutil usn readjournal`, read-only, covering back to
+12 hours before the incident was reported) shows zero activity on
+either file in that entire window. Root-caused instead to the user's
+own, earlier, separate "Empty Recycle Bin" action - outside this app's
+own code, and outside the journal's retained history, so not provable
+beyond elimination, but every mechanism this app's own code could have
+used to cause it was checked directly and ruled out.
+
+The investigation did expose one real gap worth closing, though: every
+ad-hoc verification written this session (including this app's own
+`CleanupSelfTestRecycleBinResidue` test coverage, before this incident)
+only ever checked that an `$I` metadata file existed and content-
+matched a path - never that its paired `$R` (the actual recoverable
+content) was still there too. "An `$I` exists" proves nothing about
+whether the item is still recoverable, as this incident showed directly.
+Fixed in `fix/selftest-fake-checks` (#31, rebased onto this): the "Real
+user data protection" RecycleBin check now verifies actual
+recoverability according to the real outcome - `Recycled` means `$I`
+AND `$R` both exist with `$R`'s own content intact, not just a matching
+`$I`; `MovedToAppTrash` means the file is actually sitting in app-trash
+with its content intact. Also added: a pinned regression test using the
+exact two real paths from this incident, proving
+`CleanupSelfTestRecycleBinResidue`'s own matching rule does not and
+never will treat an orphaned `$I` that isn't this test's own (a
+real user item, with no `$R`, that happens not to match any of this
+test's own markers) as something safe to touch - it already didn't
+before this incident, by construction (the rule requires the decoded
+path to be under `%TEMP%` AND contain `UHPSelfTestData`/`selftest`/the
+live `UHP_DATA_DIR`), but that invariant now has an explicit test
+instead of only ever being implied by the matching rule's own shape.
