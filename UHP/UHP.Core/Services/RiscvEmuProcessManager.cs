@@ -242,6 +242,7 @@ public class RiscvEmuProcessManager : IEngine
     /// reads instead of screen-scraping the console.</summary>
     public event Action<string, RiscvEmuStats>? StatsReceived;
     public event Action<string>? ProcessExited;
+    public event Action<string>? BeforeStopped;
 
     public RiscvEmuRunState GetState(string vmId) =>
         _running.TryGetValue(vmId, out var r) ? r.State : RiscvEmuRunState.Stopped;
@@ -507,23 +508,18 @@ public class RiscvEmuProcessManager : IEngine
             // process exiting already causes and finish dispatching
             // whatever they already had buffered, BEFORE disposing
             // anything, flipping this VM's own externally-visible state
-            // to Stopped, or firing StateChanged/ProcessExited - a
-            // VmService subscriber on the latter (last-run persistence)
-            // reads GetConsoleBuffer synchronously right there. Same
+            // to Stopped, or firing StateChanged/ProcessExited. Same
             // reasoning, same bound and logging, as
             // VmProcessManager.OnProcessExited's own identical await -
             // see its remarks in full for the confirmed bug this guards
-            // against and, crucially, for why _running.Remove (and the
-            // State flip) has to happen AFTER this await, not before:
-            // GetState/IsRunning key off membership in _running, so
-            // removing vmId early made the VM look externally Stopped
-            // before ProcessExited had actually fired, letting a caller
-            // that polls GetState() for Stopped and then immediately
-            // reads GetLastRunInfo (UHP.SelfTest's own RunToCompletion
-            // helper does exactly this) win that race against
-            // VmService's own ProcessExited subscriber saving the
-            // LastRunInfo file. A bigger timeout alone cannot close that
-            // window - only this ordering does.
+            // against, the further gap PR #28 alone left open (last-run
+            // persistence living in a ProcessExited subscriber, which
+            // still fires after _running.Remove/the State flip below - a
+            // poller going through neither event could still win that
+            // race), and fix/last-run-before-stopped's actual fix:
+            // BeforeStopped, fired immediately below, strictly before
+            // that flip, with VmService's LastRunStore.Save moved to
+            // subscribe to it instead of ProcessExited.
             var pumpTasks = new List<Task>();
             if (running.StdoutPumpTask != null) pumpTasks.Add(running.StdoutPumpTask);
             if (running.StderrPumpTask != null) pumpTasks.Add(running.StderrPumpTask);
@@ -539,6 +535,9 @@ public class RiscvEmuProcessManager : IEngine
                     Console.Error.WriteLine($"RiscvEmuProcessManager.OnProcessExited({vmId}): stdout/stderr pumps did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
             }
 
+            // See VmProcessManager.OnProcessExited's own identical remarks
+            // on using SafeEventInvoke here too, not a plain ?.Invoke.
+            SafeEventInvoke.Invoke(BeforeStopped, vmId, nameof(BeforeStopped));
             running.State = RiscvEmuRunState.Stopped;
             _running.Remove(vmId);
         }

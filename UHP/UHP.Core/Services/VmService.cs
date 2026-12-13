@@ -157,29 +157,6 @@ public class VmService : IVmService, IDisposable
             // The console *buffer* is left alone for the same reason -
             // the last thing the guest said (e.g. "Power down") needs to
             // stay readable after the process is already gone.
-
-            // Last-run persistence (Console tab, Stopped state) - written
-            // here, once, right as the run actually ends, rather than on
-            // every console byte. Only one of _qemu/_riscv will ever have
-            // an exit code for this vmId (each VM belongs to exactly one
-            // engine) - null from both is the "not seen exit yet" case,
-            // which cannot happen here (ProcessExited only fires once the
-            // engine has already recorded it), but is still a safe null
-            // rather than a throw if it ever somehow did.
-            DateTime? startedAt;
-            lock (_runStartedAtLock)
-            {
-                startedAt = _runStartedAt.TryGetValue(vmId, out var s) ? s : null;
-                _runStartedAt.Remove(vmId);
-            }
-            var exitCode = _qemu.GetLastExitCode(vmId) ?? _riscv.GetLastExitCode(vmId);
-            LastRunStore.Save(vmId, new LastRunInfo
-            {
-                StartedAt = startedAt,
-                CompletedAt = DateTime.Now,
-                ExitCode = exitCode,
-                Output = GetConsoleBuffer(vmId),
-            });
         };
         // Wired through _engines.All, not two separate per-engine
         // subscriptions - a third engine registered here later (see
@@ -194,8 +171,63 @@ public class VmService : IVmService, IDisposable
             // this class itself to subscribe to there even though external
             // callers (MainWindow) can.
             engine.StateChanged += DetectUnexpectedStop;
+            // fix/last-run-before-stopped: was a ProcessExited subscriber
+            // (which still fires strictly after the engine's own
+            // GetState/IsRunning flip to Stopped - see each engine's own
+            // OnProcessExited remarks) - moved to BeforeStopped, which
+            // fires BEFORE that flip, so a caller that polls GetState()
+            // directly (not through any event - UHP.SelfTest's own
+            // RunToCompletion helper does exactly this) can never again
+            // observe Stopped before this save has actually happened.
+            engine.BeforeStopped += SaveLastRunInfo;
         }
         _statsTimer = new Timer(async _ => await PollStatsAsync(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+    }
+
+    /// <summary>Last-run persistence (Console tab, Stopped state) - written
+    /// here, once, right as the run actually ends, rather than on every
+    /// console byte. Only one of _qemu/_riscv will ever have an exit code
+    /// for this vmId (each VM belongs to exactly one engine) - null from
+    /// both is the "not seen exit yet" case, which cannot happen here
+    /// (BeforeStopped only fires once the engine itself has already
+    /// recorded it), but is still a safe null rather than a throw if it
+    /// ever somehow did. Subscribed to each engine's own BeforeStopped,
+    /// not ProcessExited - see this method's own call site for why that
+    /// distinction is the entire point of fix/last-run-before-stopped.</summary>
+    internal static Action<string>? TestDelayBeforeSave;
+
+    private void SaveLastRunInfo(string vmId)
+    {
+        // Test-only seam (never set outside UHP.SelfTest's own
+        // fix/last-run-before-stopped regression test) - a deliberate,
+        // blocking (not async: BeforeStopped is a plain synchronous
+        // event, and must stay one - an async subscriber here would be
+        // fire-and-forget from OnProcessExited's perspective, which
+        // would silently reopen exactly the race this fix closes) stall
+        // right where this method starts. Because BeforeStopped fires
+        // BEFORE the state flip, this stall - however long - delays the
+        // flip along with it: GetState() cannot report Stopped until
+        // this method (stall included) has returned. A regression that
+        // moved this call back to firing AFTER the flip (e.g. a
+        // ProcessExited subscriber, as it used to be) would instead let
+        // the flip happen first, then stall HERE while GetState() already
+        // says Stopped - exactly the window a poller could land in.
+        TestDelayBeforeSave?.Invoke(vmId);
+
+        DateTime? startedAt;
+        lock (_runStartedAtLock)
+        {
+            startedAt = _runStartedAt.TryGetValue(vmId, out var s) ? s : null;
+            _runStartedAt.Remove(vmId);
+        }
+        var exitCode = _qemu.GetLastExitCode(vmId) ?? _riscv.GetLastExitCode(vmId);
+        LastRunStore.Save(vmId, new LastRunInfo
+        {
+            StartedAt = startedAt,
+            CompletedAt = DateTime.Now,
+            ExitCode = exitCode,
+            Output = GetConsoleBuffer(vmId),
+        });
     }
 
     /// <summary>Recent Tasks' own record of a VM's process exiting without

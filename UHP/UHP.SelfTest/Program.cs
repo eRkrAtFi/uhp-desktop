@@ -11,6 +11,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Xml.Linq;
 using UHP.Core.Models;
 using UHP.Core.Services;
@@ -2308,6 +2309,73 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             Check(uartBannerHits == repeatRuns, true, $"QEMU bare-metal ELF produced full UART output in all {repeatRuns} consecutive runs", $" (actual: {uartBannerHits}/{repeatRuns})");
             Check(lastRunBannerHits == repeatRuns, true, $"QEMU bare-metal ELF's persisted last-run Output (not just the live buffer) contains the program's own banner in all {repeatRuns} consecutive runs", $" (actual: {lastRunBannerHits}/{repeatRuns})");
             Check(lastRunCountHits == repeatRuns, true, $"QEMU bare-metal ELF's persisted last-run Output contains the loop's final 'count=4' line in all {repeatRuns} consecutive runs", $" (actual: {lastRunCountHits}/{repeatRuns})");
+
+            // fix/last-run-before-stopped: the check above relies on
+            // this exact race happening to bite at least once in
+            // repeatRuns tries - in production, rare enough that it
+            // took a real CI failure to notice at all. Not something to
+            // rely on reproducing by just running that loop again.
+            // VmService.TestDelayBeforeSave (internal, never set outside
+            // a test - see its own remarks, and SaveLastRunInfo's) stalls
+            // right where LastRunStore's own save begins - since that
+            // call now happens BEFORE the state flip (this fix's entire
+            // point), stalling there delays the flip right along with
+            // it, so GetState() cannot report Stopped while the stall
+            // (hence the save) is still in progress. A tight polling
+            // loop below samples through that stall on every single run
+            // instead of needing to get lucky against a sub-millisecond
+            // window.
+            Console.WriteLine("\n--- Deterministic regression: GetState() never reports Stopped before this run's own LastRunInfo is already persisted (fix/last-run-before-stopped) ---");
+            var raceLastRunVm = new EnvironmentConfig
+            {
+                EngineId = "Qemu",
+                Name = "selftest-last-run-before-stopped",
+                Platform = new Platform { Architecture = "riscv64", MachineType = "virt", MemoryMB = 128, CpuCores = 1 },
+                Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
+                Debug = new DebugConfiguration { Display = "console" },
+            };
+            VmService.TestDelayBeforeSave = id => { if (id == raceLastRunVm.Id) Thread.Sleep(500); };
+            try
+            {
+                Console.WriteLine($"raceLastRunVm: {await bareMetalService.StartAsync(raceLastRunVm, bareMetalSettings)}");
+
+                var observedStopped = false;
+                string? observedOutput = null;
+                int? observedExitCode = null;
+                var pollDeadline = DateTime.UtcNow.AddSeconds(15);
+                // Deliberately NOT the same Task.Delay(100) poll idiom
+                // RunToCompletion uses elsewhere in this file - a wider
+                // per-tick delay here would still catch this artificially
+                // 500ms-wide window, but a tight one is what a real,
+                // adversarial external caller (or a future regression)
+                // would most plausibly look like, and costs nothing extra
+                // against a window this wide.
+                while (DateTime.UtcNow < pollDeadline)
+                {
+                    if (bareMetalService.GetState(raceLastRunVm) == VmState.Stopped)
+                    {
+                        observedStopped = true;
+                        var info = bareMetalService.GetLastRunInfo(raceLastRunVm);
+                        observedOutput = info?.Output;
+                        observedExitCode = info?.ExitCode;
+                        break;
+                    }
+                    await Task.Delay(5);
+                }
+                Check(observedStopped, true,
+                    "Polling loop actually observed GetState() report Stopped within the deadline (sanity check - the regression check below is meaningless otherwise)");
+                Check(observedOutput?.Contains("hello from bare-metal RISC-V") == true, true,
+                    "The INSTANT GetState() first reports Stopped, GetLastRunInfo's own Output already contains this run's own banner - not stale or missing",
+                    $" (actual: {(observedOutput == null ? "<null>" : observedOutput.Replace("\n", "\\n"))})");
+                Check(observedExitCode == 0, true,
+                    "...and ExitCode is already this run's own clean halt (0), not null/stale",
+                    $" (actual: {observedExitCode})");
+            }
+            finally
+            {
+                VmService.TestDelayBeforeSave = null;
+                if (bareMetalService.GetState(raceLastRunVm) != VmState.Stopped) bareMetalService.ForceStop(raceLastRunVm);
+            }
 
             // The previously-silently-dropped race DetectUnexpectedStop's
             // own fix addresses: this bare-metal guest can finish
