@@ -255,8 +255,14 @@ public static class RecycleBin
     /// the shell namespace, which has nothing to talk to without this),
     /// and - once a drive has already failed once this run - staying off
     /// that drive for the rest of it rather than re-trying the same
-    /// failure on every subsequent delete (MarkRecycleBinUnavailableForDrive).</summary>
-    private static bool CanAttemptRecycleBin(string fullPath)
+    /// failure on every subsequent delete (MarkRecycleBinUnavailableForDrive).
+    /// Internal (not private) so UHP.SelfTest can predict, with no
+    /// override active, what a real (non-forced) Delete call is actually
+    /// about to do on THIS machine - Recycled on a real interactive
+    /// session, MovedToAppTrash on CI - and assert the real outcome
+    /// matches that prediction, rather than accepting either outcome as
+    /// equally fine.</summary>
+    internal static bool CanAttemptRecycleBin(string fullPath)
     {
         if (TestForceCanAttemptRecycleBin is { } forced) return forced;
 

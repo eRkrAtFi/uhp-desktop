@@ -132,6 +132,27 @@ locale) - quote it as it actually is, do not translate the fact away.
   fallback can never permanently erase the only copy of whatever the
   corruption actually was.
 
+## Personal data in committed content
+
+- Nothing committed to this repository - code, tests, documentation,
+  commit messages, PR descriptions - ever contains a real path, real
+  filename, or other identifying detail from the user's own machine
+  (a Windows account name, a SID, a personal filename, a device model/
+  serial). In tests and examples needing a plausible Windows path, use
+  an anonymized one with the same shape instead (e.g.
+  `C:\Users\example\Music\...`, `C:\Users\example\AppData\Local\...`) -
+  the structure is what a test usually needs, never the specific name.
+- This applies even to a commit later amended, squashed away, or
+  force-pushed over: once pushed, the old commit object stays fetchable
+  on GitHub by its exact SHA (via the API and the website) regardless
+  of whether any branch or PR still points at it - confirmed directly
+  (2026-12-13: a regression test's first version used two real paths
+  from an actual incident investigation; even after squashing them away
+  and force-pushing, both now-orphaned commits remained fetchable by
+  SHA). Rewriting history after the fact only cleans up what a branch
+  or PR currently shows, not what GitHub has already stored - so get it
+  right before the first push, not after.
+
 ## Screenshots and other images
 
 - Never add, replace, or edit an image committed to this repository

@@ -117,55 +117,24 @@ Console.WriteLine("\n--- Meta: every NEW assertion in this file's own source goe
 // contiguously here or in the code, so this very check does not flag
 // its own source as an offender.
 //
-// KnownPreExistingSites is a ratchet, not an amnesty: the 32 sites
-// tracked in vision/NEXT.md's own "32 assertions that never call
-// Check()" entry, not converted here because that is a separate,
-// larger change (fix/selftest-fake-checks, right after UX-1). Matched
-// by each line's own exact trimmed text, not line number, so an
-// unrelated edit elsewhere in the file can never accidentally exempt a
-// new, different bare assertion. Remove an entry here in the SAME
-// commit that actually converts it to a real Check() call - leaving it
-// here afterward would just silently stop checking that line at all,
-// not catch a regression on it.
+// KnownPreExistingSites is a ratchet, not an amnesty - empty now
+// (fix/selftest-fake-checks converted the last of the 32 sites
+// formerly tracked in vision/NEXT.md's own "32 assertions that never
+// call Check()" entry, now resolved there with a dated note). Left in
+// place, empty, rather than removed outright: the next bare
+// marker-shaped assertion this meta-check ever finds again is a real,
+// new regression to fix immediately, not something to add back here -
+// but if a future change genuinely needs a temporary, tracked
+// exception again, this is where it goes. Matched by each line's own
+// exact trimmed text, not line number, so an unrelated edit elsewhere
+// in the file can never accidentally exempt a new, different bare
+// assertion. Remove an entry here in the SAME commit that actually
+// converts it to a real Check() call - leaving it here afterward would
+// just silently stop checking that line at all, not catch a
+// regression on it.
 {
     var marker = "(" + "expected:";
-    var knownPreExistingSites = new HashSet<string>
-    {
-        @"Console.WriteLine($""Holder TryAcquire for dirA succeeds: {holder.Acquired} (expected: True)"");",
-        @"Console.WriteLine($""TryAcquireWaitingForExit against a holder with no visible window that never releases: still fails after waiting out the full timeout: {!neverReleased.Acquired && waitedFullTimeout} (expected: True)"");",
-        @"Console.WriteLine($""TryAcquireWaitingForExit succeeds once the holder actually releases, well before a longer timeout runs out: {releasedInTime.Acquired && retryElapsed < TimeSpan.FromSeconds(2)} (expected: True, actual elapsed: {retryElapsed.TotalMilliseconds:0}ms)"");",
-        @"Console.WriteLine($""UEFI application (.efi) visible for Kind == UefiApplication: {IsVisible(efiAppField, uefiEnv)} (expected: True)"");",
-        @"Console.WriteLine($""UEFI application (.efi) hidden otherwise: {!IsVisible(efiAppField, plainEnv)} (expected: True)"");",
-        @"Console.WriteLine($""UEFI application (.efi) is NOT required even when visible - empty is valid (falls back to the UEFI Shell): {!IsRequiredNow(efiAppField, uefiEnv)} (expected: True)"");",
-        @"Console.WriteLine($""UEFI code/vars required once UefiProfile is set: {IsRequiredNow(codeField, uefiEnv) && IsRequiredNow(varsField, uefiEnv)} (expected: True)"");",
-        @"Console.WriteLine($""UEFI code/vars NOT required for a plain Environment: {!IsRequiredNow(codeField, plainEnv) && !IsRequiredNow(varsField, plainEnv)} (expected: True)"");",
-        @"Console.WriteLine($""Machine type required once UefiProfile is set (on top of DependsOn's own Architecture-based check): {IsRequiredNow(machineTypeField, uefiEnv)} (expected: True)"");",
-        @"Console.WriteLine($""Workload.SupportsGracefulShutdown for UefiApplication: {!new Workload { Kind = WorkloadKind.UefiApplication }.SupportsGracefulShutdown} (expected: True - i.e. SupportsGracefulShutdown itself is False)"");",
-        @"Console.WriteLine($""riscv-emu schema has no Firmware.UefiProfile field: {!riscvSchema.Any(f => f.Key == ""Firmware.UefiProfile"")} (expected: True)"");",
-        @"Console.WriteLine($""Architecture = x86_64: {templateVm.Platform.Architecture == ""x86_64""} (expected: True)"");",
-        @"Console.WriteLine($""Machine type = q35: {templateVm.Platform.MachineType == ""q35""} (expected: True)"");",
-        @"Console.WriteLine($""Workload.Kind = UefiApplication: {templateVm.Workload.Kind == WorkloadKind.UefiApplication} (expected: True)"");",
-        @"Console.WriteLine($""Firmware.UefiProfile = OVMF: {templateVm.Firmware.UefiProfile == ""OVMF""} (expected: True)"");",
-        @"Console.WriteLine($""Debug.Display = console (not the plain \""gtk\"" default): {templateVm.Debug.Display == ""console""} (expected: True)"");",
-        @"Console.WriteLine($""hello.efi's own output appears in the serial console: {firstOutput.Contains(""Hello from UEFI!"")} (expected: True)"");",
-        @"Console.WriteLine($""NVRAM file created on first start: {File.Exists(nvramPath)} (expected: True)"");",
-        @"Console.WriteLine($""NVRAM file NOT recreated on a second start (synthetic marker survives): {stillHasMarker} (expected: True)"");",
-        @"Console.WriteLine($""NVRAM file deleted by Reset: {!File.Exists(nvramPath)} (expected: True)"");",
-        @"Console.WriteLine($""Reset copied a fresh NVRAM file from the vars template again (synthetic marker gone): {markerGoneAfterReset} (expected: True)"");",
-        @"Console.WriteLine($""No .efi configured lands in an actual UEFI Shell: {shellOutput.Contains(""UEFI Interactive Shell"")} (expected: True)"");",
-        @"Console.WriteLine($""\""ver\"" + Enter (CR) actually submits and runs in the UEFI Shell: {uefiService.GetConsoleBuffer(shellVm.Id).Contains(""UEFI v2."")} (expected: True)"");",
-        @"Console.WriteLine($""Ctrl+C delivered with no ill effect: {uefiService.GetState(shellVm) == VmState.Running} (expected: True)"");",
-        @"Console.WriteLine($""TryReattach (second app instance) reconnects a console-mode Environment's own console socket: {reconnected} (expected: True)"");",
-        @"Console.WriteLine($""Live console output flows again through the reconnected (second instance's own) socket: {secondInstanceUefiService.GetConsoleBuffer(shellVm.Id).Contains(""UEFI v2."")} (expected: True)"");",
-        @"Console.WriteLine($""NVRAM persistence, full round trip via ForceStop (setvar -> stop -> restart -> survives -> Reset -> gone): {forceStopOk} (expected: True)"");",
-        @"Console.WriteLine($""NVRAM persistence, full round trip via a clean QMP quit (setvar -> stop -> restart -> survives -> Reset -> gone): {cleanQuitOk} (expected: True)"");",
-    };
-    // fix/recycle-bin-verify: the 4 RecycleBin.Delete sites previously
-    // tracked here (returned-success/path-removal/Recycle-Bin-content/
-    // already-gone no-op) were converted to real Check() calls in that
-    // same change - removed from here per this set's own convention
-    // ("remove an entry here in the SAME commit that actually converts
-    // it"), not left for the NOTE below to flag.
+    var knownPreExistingSites = new HashSet<string>();
 
     var selfLines = File.ReadAllLines(ThisFilePath());
     var offenders = new List<string>();
@@ -1346,12 +1315,13 @@ Console.WriteLine("\n--- SingleInstanceGuard (a second launch for the same data 
     // in during that gap - so holding dirA's own lock from here stands
     // in for exactly that.
     var holder = SingleInstanceGuard.TryAcquire(dirA);
-    Console.WriteLine($"Holder TryAcquire for dirA succeeds: {holder.Acquired} (expected: True)");
+    Check(holder.Acquired, true, "Holder TryAcquire for dirA succeeds");
 
     var waitStart = DateTime.UtcNow;
     var neverReleased = SingleInstanceGuard.TryAcquireWaitingForExit(dirA, TimeSpan.FromSeconds(1));
     var waitedFullTimeout = DateTime.UtcNow - waitStart >= TimeSpan.FromMilliseconds(900);
-    Console.WriteLine($"TryAcquireWaitingForExit against a holder with no visible window that never releases: still fails after waiting out the full timeout: {!neverReleased.Acquired && waitedFullTimeout} (expected: True)");
+    Check(!neverReleased.Acquired && waitedFullTimeout, true,
+        "TryAcquireWaitingForExit against a holder with no visible window that never releases: still fails after waiting out the full timeout");
 
     // Same holder, but released partway through a LONGER wait window -
     // the retry must notice and succeed well before that window's own
@@ -1360,7 +1330,9 @@ Console.WriteLine("\n--- SingleInstanceGuard (a second launch for the same data 
     var retryStart = DateTime.UtcNow;
     var releasedInTime = SingleInstanceGuard.TryAcquireWaitingForExit(dirA, TimeSpan.FromSeconds(3));
     var retryElapsed = DateTime.UtcNow - retryStart;
-    Console.WriteLine($"TryAcquireWaitingForExit succeeds once the holder actually releases, well before a longer timeout runs out: {releasedInTime.Acquired && retryElapsed < TimeSpan.FromSeconds(2)} (expected: True, actual elapsed: {retryElapsed.TotalMilliseconds:0}ms)");
+    Check(releasedInTime.Acquired && retryElapsed < TimeSpan.FromSeconds(2), true,
+        "TryAcquireWaitingForExit succeeds once the holder actually releases, well before a longer timeout runs out",
+        $" (actual elapsed: {retryElapsed.TotalMilliseconds:0}ms)");
 
     releasedInTime.Handle?.Dispose();
     firstForB.Handle?.Dispose();
@@ -2060,20 +2032,23 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Firmware.UefiProf
     var uefiEnv = new EnvironmentConfig { EngineId = "Qemu", Firmware = new Firmware { UefiProfile = "OVMF" }, Workload = new Workload { Kind = WorkloadKind.UefiApplication } };
     var plainEnv = new EnvironmentConfig { EngineId = "Qemu" };
 
-    Console.WriteLine($"UEFI application (.efi) visible for Kind == UefiApplication: {IsVisible(efiAppField, uefiEnv)} (expected: True)");
-    Console.WriteLine($"UEFI application (.efi) hidden otherwise: {!IsVisible(efiAppField, plainEnv)} (expected: True)");
-    Console.WriteLine($"UEFI application (.efi) is NOT required even when visible - empty is valid (falls back to the UEFI Shell): {!IsRequiredNow(efiAppField, uefiEnv)} (expected: True)");
+    Check(IsVisible(efiAppField, uefiEnv), true, "UEFI application (.efi) visible for Kind == UefiApplication");
+    Check(!IsVisible(efiAppField, plainEnv), true, "UEFI application (.efi) hidden otherwise");
+    Check(!IsRequiredNow(efiAppField, uefiEnv), true,
+        "UEFI application (.efi) is NOT required even when visible - empty is valid (falls back to the UEFI Shell)");
 
-    Console.WriteLine($"UEFI code/vars required once UefiProfile is set: {IsRequiredNow(codeField, uefiEnv) && IsRequiredNow(varsField, uefiEnv)} (expected: True)");
-    Console.WriteLine($"UEFI code/vars NOT required for a plain Environment: {!IsRequiredNow(codeField, plainEnv) && !IsRequiredNow(varsField, plainEnv)} (expected: True)");
-    Console.WriteLine($"Machine type required once UefiProfile is set (on top of DependsOn's own Architecture-based check): {IsRequiredNow(machineTypeField, uefiEnv)} (expected: True)");
+    Check(IsRequiredNow(codeField, uefiEnv) && IsRequiredNow(varsField, uefiEnv), true, "UEFI code/vars required once UefiProfile is set");
+    Check(!IsRequiredNow(codeField, plainEnv) && !IsRequiredNow(varsField, plainEnv), true, "UEFI code/vars NOT required for a plain Environment");
+    Check(IsRequiredNow(machineTypeField, uefiEnv), true,
+        "Machine type required once UefiProfile is set (on top of DependsOn's own Architecture-based check)");
 
-    Console.WriteLine($"Workload.SupportsGracefulShutdown for UefiApplication: {!new Workload { Kind = WorkloadKind.UefiApplication }.SupportsGracefulShutdown} (expected: True - i.e. SupportsGracefulShutdown itself is False)");
+    Check(!new Workload { Kind = WorkloadKind.UefiApplication }.SupportsGracefulShutdown, true,
+        "Workload.SupportsGracefulShutdown for UefiApplication - i.e. SupportsGracefulShutdown itself is False");
 
     // riscv-emu has no x86_64/UEFI support at all - EngineCapabilities.SupportsUefi
     // is false for it, and its own schema has none of these fields.
     var riscvSchema = uefiSchemaService.GetConfigSchema("RiscvEmu");
-    Console.WriteLine($"riscv-emu schema has no Firmware.UefiProfile field: {!riscvSchema.Any(f => f.Key == "Firmware.UefiProfile")} (expected: True)");
+    Check(!riscvSchema.Any(f => f.Key == "Firmware.UefiProfile"), true, "riscv-emu schema has no Firmware.UefiProfile field");
 
     // StartAsync itself refuses an incompatible Architecture/MachineType
     // combination - ConfigField has no mechanism for a hard, cross-field
@@ -2100,16 +2075,16 @@ Console.WriteLine("\n--- \"Firmware / UEFI\" New Environment template: ApplyUefi
     var templateVm = new EnvironmentConfig { EngineId = "Qemu" };
     VmProcessManager.ApplyUefiTemplateDefaults(templateVm, new AppSettings { QemuDir = qemuDir });
 
-    Console.WriteLine($"Architecture = x86_64: {templateVm.Platform.Architecture == "x86_64"} (expected: True)");
-    Console.WriteLine($"Machine type = q35: {templateVm.Platform.MachineType == "q35"} (expected: True)");
-    Console.WriteLine($"Workload.Kind = UefiApplication: {templateVm.Workload.Kind == WorkloadKind.UefiApplication} (expected: True)");
-    Console.WriteLine($"Firmware.UefiProfile = OVMF: {templateVm.Firmware.UefiProfile == "OVMF"} (expected: True)");
+    Check(templateVm.Platform.Architecture == "x86_64", true, "Architecture = x86_64");
+    Check(templateVm.Platform.MachineType == "q35", true, "Machine type = q35");
+    Check(templateVm.Workload.Kind == WorkloadKind.UefiApplication, true, "Workload.Kind = UefiApplication");
+    Check(templateVm.Firmware.UefiProfile == "OVMF", true, "Firmware.UefiProfile = OVMF");
     // The actual bug: this used to stay "gtk" (DebugConfiguration's own
     // plain default) because nothing in the template's own defaults
     // ever set it - every bit of this template's own UI/SelfTest/
     // manual-test coverage relies on "console" specifically to show
     // the Shell/hello.efi output in this app's own terminal.
-    Console.WriteLine($"Debug.Display = console (not the plain \"gtk\" default): {templateVm.Debug.Display == "console"} (expected: True)");
+    Check(templateVm.Debug.Display == "console", true, "Debug.Display = console (not the plain \"gtk\" default)");
 
     if (QemuLocator.LooksLikeQemuDir(qemuDir))
     {
@@ -2487,8 +2462,8 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         }
 
         var firstOutput = await RunUefiBriefly("uefi-app (first start)");
-        Console.WriteLine($"hello.efi's own output appears in the serial console: {firstOutput.Contains("Hello from UEFI!")} (expected: True)");
-        Console.WriteLine($"NVRAM file created on first start: {File.Exists(nvramPath)} (expected: True)");
+        Check(firstOutput.Contains("Hello from UEFI!"), true, "hello.efi's own output appears in the serial console");
+        Check(File.Exists(nvramPath), true, "NVRAM file created on first start");
 
         // A synthetic marker, not anything real OVMF itself happened to
         // write - overwritten IN PLACE, at a fixed offset, never
@@ -2519,14 +2494,14 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         Console.WriteLine(uefiService.ForceStop(uefiVm));
         await WaitForStoppedAsync(TimeSpan.FromSeconds(5));
         var stillHasMarker = File.ReadAllBytes(nvramPath).Take(marker.Length).SequenceEqual(marker);
-        Console.WriteLine($"NVRAM file NOT recreated on a second start (synthetic marker survives): {stillHasMarker} (expected: True)");
+        Check(stillHasMarker, true, "NVRAM file NOT recreated on a second start (synthetic marker survives)");
 
         Console.WriteLine($"ResetUefiVariables (stopped): {uefiService.ResetUefiVariables(uefiVm)}");
-        Console.WriteLine($"NVRAM file deleted by Reset: {!File.Exists(nvramPath)} (expected: True)");
+        Check(!File.Exists(nvramPath), true, "NVRAM file deleted by Reset");
 
         await RunUefiBriefly("uefi-app (after reset)");
         var markerGoneAfterReset = File.Exists(nvramPath) && !File.ReadAllBytes(nvramPath).Take(marker.Length).SequenceEqual(marker);
-        Console.WriteLine($"Reset copied a fresh NVRAM file from the vars template again (synthetic marker gone): {markerGoneAfterReset} (expected: True)");
+        Check(markerGoneAfterReset, true, "Reset copied a fresh NVRAM file from the vars template again (synthetic marker gone)");
 
         // hello.efi's own ResetSystem(EfiResetShutdown) call after the
         // keypress (see examples/uefi-hello/hello.c) - the actual
@@ -2578,7 +2553,7 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         while (DateTime.UtcNow < shellDeadline && !uefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI Interactive Shell"))
             await Task.Delay(100);
         var shellOutput = uefiService.GetConsoleBuffer(shellVm.Id);
-        Console.WriteLine($"No .efi configured lands in an actual UEFI Shell: {shellOutput.Contains("UEFI Interactive Shell")} (expected: True)");
+        Check(shellOutput.Contains("UEFI Interactive Shell"), true, "No .efi configured lands in an actual UEFI Shell");
 
         // "ver" + Enter (CR) actually runs, over the real app's own
         // SendInput/SendPacedAsync path - the point of moving the
@@ -2597,7 +2572,7 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         var verDeadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < verDeadline && !uefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2."))
             await Task.Delay(100);
-        Console.WriteLine($"\"ver\" + Enter (CR) actually submits and runs in the UEFI Shell: {uefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2.")} (expected: True)");
+        Check(uefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2."), true, "\"ver\" + Enter (CR) actually submits and runs in the UEFI Shell");
 
         // Ctrl+C (0x03) - an ordinary byte over the same socket, not an
         // EOL - reaches the guest the same way any other control
@@ -2608,7 +2583,7 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
         // is delivered without the Environment faulting.
         uefiService.SendInput(shellVm.Id, new byte[] { 0x03 });
         await Task.Delay(300);
-        Console.WriteLine($"Ctrl+C delivered with no ill effect: {uefiService.GetState(shellVm) == VmState.Running} (expected: True)");
+        Check(uefiService.GetState(shellVm) == VmState.Running, true, "Ctrl+C delivered with no ill effect");
 
         Console.WriteLine(uefiService.ForceStop(shellVm));
         var shellStopDeadline = DateTime.UtcNow.AddSeconds(5);
@@ -2651,7 +2626,7 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
 
         IVmService secondInstanceUefiService = new VmService();
         var reconnected = secondInstanceUefiService.TryReattach(shellVm);
-        Console.WriteLine($"TryReattach (second app instance) reconnects a console-mode Environment's own console socket: {reconnected} (expected: True)");
+        Check(reconnected, true, "TryReattach (second app instance) reconnects a console-mode Environment's own console socket");
         if (reconnected)
         {
             secondInstanceUefiService.SendInput(shellVm.Id, Encoding.ASCII.GetBytes("ver"));
@@ -2660,7 +2635,8 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
             var reconnectDeadline = DateTime.UtcNow.AddSeconds(5);
             while (DateTime.UtcNow < reconnectDeadline && !secondInstanceUefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2."))
                 await Task.Delay(100);
-            Console.WriteLine($"Live console output flows again through the reconnected (second instance's own) socket: {secondInstanceUefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2.")} (expected: True)");
+            Check(secondInstanceUefiService.GetConsoleBuffer(shellVm.Id).Contains("UEFI v2."), true,
+                "Live console output flows again through the reconnected (second instance's own) socket");
             Console.WriteLine(secondInstanceUefiService.ForceStop(shellVm));
         }
         else
@@ -2813,7 +2789,7 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
                 var deadline = DateTime.UtcNow.AddSeconds(8);
                 while (DateTime.UtcNow < deadline && svc.GetState(pvm) != VmState.Stopped) await Task.Delay(100);
             });
-            Console.WriteLine($"NVRAM persistence, full round trip via ForceStop (setvar -> stop -> restart -> survives -> Reset -> gone): {forceStopOk} (expected: True)");
+            Check(forceStopOk, true, "NVRAM persistence, full round trip via ForceStop (setvar -> stop -> restart -> survives -> Reset -> gone)");
 
             var cleanQuitOk = await RunNvramPersistenceCheck("cleanquit", async (svc, pvm) =>
             {
@@ -2821,7 +2797,7 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
                 var deadline = DateTime.UtcNow.AddSeconds(8);
                 while (DateTime.UtcNow < deadline && svc.GetState(pvm) != VmState.Stopped) await Task.Delay(100);
             });
-            Console.WriteLine($"NVRAM persistence, full round trip via a clean QMP quit (setvar -> stop -> restart -> survives -> Reset -> gone): {cleanQuitOk} (expected: True)");
+            Check(cleanQuitOk, true, "NVRAM persistence, full round trip via a clean QMP quit (setvar -> stop -> restart -> survives -> Reset -> gone)");
 
             // PR #20 follow-up, after a manual GUI test against the first
             // version of this fix found two things the raw-socket
@@ -2973,33 +2949,65 @@ Console.WriteLine("\n--- Real user data protection: deletes go to the Recycle Bi
 
     // RecycleBin.Delete (fix/recycle-bin-verify: RecycleOutcome, not bool)
     var recycleTestFile = Path.Combine(scratchDir, "selftest-recycle-me.txt");
-    File.WriteAllText(recycleTestFile, "selftest content");
+    const string recycleTestContent = "selftest content";
+    File.WriteAllText(recycleTestFile, recycleTestContent);
+
+    // Predict, via the exact same pre-flight RecycleBin.Delete itself is
+    // about to run (CanAttemptRecycleBin, no override active here),
+    // whether THIS run can even attempt the real Recycle Bin - a real
+    // interactive session (this machine, run locally/manually) should
+    // always land Recycled; CI (no Explorer/interactive desktop session)
+    // should always land MovedToAppTrash. Asserting the outcome actually
+    // matches this prediction - not just accepting either outcome as
+    // equally fine - is the point: a silently-wrong outcome on either
+    // side is exactly the class of gap RecycleBin.cs's own pre-flight
+    // exists to close.
+    var fullRecycleTestPath = Path.GetFullPath(recycleTestFile);
+    var expectRecycled = RecycleBin.CanAttemptRecycleBin(fullRecycleTestPath);
     var outcome = RecycleBin.Delete(recycleTestFile, RecycleBinFallbackLocation.LocalToFile);
     Check(outcome != RecycleOutcome.Failed, true, "RecycleBin.Delete succeeds (Recycled or MovedToAppTrash, never Failed)", $" (actual: {outcome})");
     Check(!File.Exists(recycleTestFile), true, "File gone from its original path");
+    Check(outcome == (expectRecycled ? RecycleOutcome.Recycled : RecycleOutcome.MovedToAppTrash), true,
+        "Outcome matches this environment's own pre-flight prediction (Recycled with a real interactive session, MovedToAppTrash otherwise - e.g. CI)",
+        $" (actual: {outcome}, predicted interactive Recycle Bin: {expectRecycled})");
 
-    // Confirm it actually landed IN the Recycle Bin, not merely gone from
-    // its original path and unaccounted for anywhere - via the same $I
-    // metadata scan RecycleBin.cs's own VerifyLandedInRecycleBin uses (see
-    // its remarks for why not Shell.Application: faster, and does not
-    // depend on a COM/Explorer session being available at all). Only
-    // meaningful when the real outcome was actually Recycled - a
-    // pre-flight-driven MovedToAppTrash on this machine is not a failure
-    // of this check, just a different (still fully covered, see the
-    // dedicated forced tests below) code path.
+    // Recoverability is verified according to the ACTUAL outcome, and
+    // always as actual recoverable CONTENT, never just "a pointer exists
+    // somewhere" - 2026-12-13 incident (see vision/NEXT.md's own dated
+    // note): a real, pre-existing Recycle Bin item was found with its
+    // own $I metadata intact but its paired $R content already gone (the
+    // user's own earlier "Empty Recycle Bin" action, unrelated to this
+    // app's own code). Checking $I alone, as this test used to, would
+    // never have caught that class of problem - a Recycled outcome here
+    // must mean $I AND $R both exist with $R's own content intact, never
+    // merely "found an $I pointing at the right path".
     if (outcome == RecycleOutcome.Recycled)
     {
 #pragma warning disable CA1416 // this app only ever runs on Windows - see VmService.GetCpuDescription's own identical reasoning for Registry.GetValue
         var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value;
 #pragma warning restore CA1416
-        var rbPath = sid != null ? Path.Combine(Path.GetPathRoot(recycleTestFile)!, "$Recycle.Bin", sid) : null;
-        var found = rbPath != null && Directory.Exists(rbPath) && Directory.EnumerateFiles(rbPath, "$I*")
-            .Any(f => { try { return Encoding.Unicode.GetString(File.ReadAllBytes(f)).Contains(recycleTestFile, StringComparison.OrdinalIgnoreCase); } catch { return false; } });
-        Check(found, true, "The deleted file is actually present in the Recycle Bin (not just gone)");
+        var rbPath = sid != null ? Path.Combine(Path.GetPathRoot(fullRecycleTestPath)!, "$Recycle.Bin", sid) : null;
+        var iFile = rbPath != null && Directory.Exists(rbPath)
+            ? Directory.EnumerateFiles(rbPath, "$I*")
+                .FirstOrDefault(f => { try { return Encoding.Unicode.GetString(File.ReadAllBytes(f)).Contains(fullRecycleTestPath, StringComparison.OrdinalIgnoreCase); } catch { return false; } })
+            : null;
+        Check(iFile != null, true, "Recycled: the deleted file's own $I metadata is present in the Recycle Bin");
+
+        var rFile = iFile != null ? Path.Combine(rbPath!, "$R" + Path.GetFileName(iFile).Substring(2)) : null;
+        string? recoveredContent = null;
+        if (rFile != null && File.Exists(rFile)) { try { recoveredContent = File.ReadAllText(rFile); } catch { } }
+        Check(recoveredContent == recycleTestContent, true,
+            "Recycled: the paired $R content is also present and actually recoverable (not just an orphaned $I pointer)",
+            $" (actual: {(rFile == null ? "no $I match" : !File.Exists(rFile) ? "$R file missing entirely" : recoveredContent == recycleTestContent ? "content matches" : "content mismatch or unreadable")})");
     }
     else
     {
-        Console.WriteLine($"(Recycle Bin direct content check not applicable - real outcome was {outcome}, not Recycled, on this machine)");
+        var localTrashRoot = Path.Combine(scratchDir, ".uhp-trash", DateTime.Now.ToString("yyyy-MM-dd"));
+        var landedFile = Directory.Exists(localTrashRoot) ? Directory.EnumerateFiles(localTrashRoot, "selftest-recycle-me.txt*").FirstOrDefault() : null;
+        string? landedContent = null;
+        if (landedFile != null) { try { landedContent = File.ReadAllText(landedFile); } catch { } }
+        Check(landedContent == recycleTestContent, true,
+            "MovedToAppTrash: the file is actually present in app-trash with its original content intact (not just gone)");
     }
 
     Check(RecycleBin.Delete(recycleTestFile, RecycleBinFallbackLocation.LocalToFile) == RecycleOutcome.Recycled, true,
@@ -3842,6 +3850,51 @@ else
     Skip("No process leaked (Job Object)", "ProcessJobIsolation not enabled on this host (see its own message above).");
 }
 
+// Pulled out of CleanupSelfTestRecycleBinResidue below so it can be
+// exercised directly as a pure, pinned regression test (see the checks
+// right below) - matching is purely a string decision, needs no real
+// Recycle Bin entry to test at all. 2026-12-13 incident (see
+// vision/NEXT.md's own dated note): two of the user's own, real,
+// years-old Recycle Bin items (an iTunes .m4a, an iPhone .ipsw) were
+// found with their $I metadata intact but their own $R content already
+// gone - root-caused to the user's own earlier "Empty Recycle Bin"
+// action, NOT to this function or anything else in this codebase, but
+// the investigation exposed a real, separate gap worth closing anyway:
+// this predicate (and every ad-hoc Recycle Bin verification written
+// during that investigation) only ever checked $I, never confirmed $R
+// was actually still there too - "an $I exists" proves nothing about
+// whether the item is still recoverable. Pinned here as an explicit
+// regression using the exact two real paths from that incident.
+bool LooksLikeSelfTestResiduePath(string decodedPath, string tempRoot, string dataDir) =>
+    decodedPath.Contains(tempRoot, StringComparison.OrdinalIgnoreCase) &&
+    (decodedPath.Contains("UHPSelfTestData", StringComparison.OrdinalIgnoreCase) ||
+     decodedPath.Contains("selftest", StringComparison.OrdinalIgnoreCase) ||
+     (dataDir.Length > 0 && decodedPath.Contains(dataDir, StringComparison.OrdinalIgnoreCase)));
+
+Console.WriteLine("\n--- CleanupSelfTestRecycleBinResidue's own matching rule: never an orphaned $I that isn't this test's own (2026-12-13 incident regression) ---");
+{
+    var tempRoot = Path.GetTempPath();
+    var dataDir = Environment.GetEnvironmentVariable("UHP_DATA_DIR") ?? "";
+    // The same SHAPE of path as the two real items from the incident -
+    // outside %TEMP% entirely, with no "selftest"/"UHPSelfTestData" in
+    // them - is what matters here, not the specific names (anonymized;
+    // see vision/NEXT.md's own dated incident note for the real
+    // category: an iTunes-managed media file, an iOS device restore
+    // image cache). Neither is under tempRoot at all, so the rule's own
+    // first condition alone already excludes them; asserted explicitly
+    // anyway so a future change to this predicate cannot accidentally
+    // start matching real user files again without this test catching
+    // it immediately.
+    Check(LooksLikeSelfTestResiduePath(@"C:\Users\example\Music\iTunes\iTunes Media\Music\Unknown Artist\Unknown Album\track.m4a", tempRoot, dataDir), false,
+        "A real user file (iTunes-managed media, 2026-12-13 incident) is never matched as this test's own residue");
+    Check(LooksLikeSelfTestResiduePath(@"C:\Users\example\AppData\Local\Packages\Vendor.DeviceSyncApp_abc123\LocalCache\Roaming\Vendor\DeviceAgent\Device Software Updates\device_restore.ipsw", tempRoot, dataDir), false,
+        "A real user file (device restore image cache, 2026-12-13 incident) is never matched as this test's own residue");
+    Check(LooksLikeSelfTestResiduePath(Path.Combine(tempRoot, "UHPSelfTestData", "vms", "example.json"), tempRoot, dataDir), true,
+        "This run's own UHPSelfTestData residue IS matched");
+    Check(LooksLikeSelfTestResiduePath(Path.Combine(tempRoot, "qmgr-selftest-datasafety-" + Guid.NewGuid().ToString("N"), "selftest-recycle-me.txt"), tempRoot, dataDir), true,
+        "This run's own qmgr-selftest-datasafety residue IS matched");
+}
+
 CleanupSelfTestRecycleBinResidue();
 
 if (skipReasons.Count > 0)
@@ -3871,11 +3924,6 @@ void CleanupSelfTestRecycleBinResidue()
     {
         var tempRoot = Path.GetTempPath();
         var dataDir = Environment.GetEnvironmentVariable("UHP_DATA_DIR") ?? "";
-        bool IsSelfTestPath(string text) =>
-            text.Contains(tempRoot, StringComparison.OrdinalIgnoreCase) &&
-            (text.Contains("UHPSelfTestData", StringComparison.OrdinalIgnoreCase) ||
-             text.Contains("selftest", StringComparison.OrdinalIgnoreCase) ||
-             (dataDir.Length > 0 && text.Contains(dataDir, StringComparison.OrdinalIgnoreCase)));
 
 #pragma warning disable CA1416 // this app only ever runs on Windows - see VmService.GetCpuDescription's own identical reasoning for Registry.GetValue
         var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value;
@@ -3895,7 +3943,7 @@ void CleanupSelfTestRecycleBinResidue()
                 string text;
                 try { text = Encoding.Unicode.GetString(File.ReadAllBytes(iFile)); }
                 catch (Exception) { continue; }
-                if (!IsSelfTestPath(text)) continue;
+                if (!LooksLikeSelfTestResiduePath(text, tempRoot, dataDir)) continue;
 
                 var rPath = Path.Combine(rbPath, "$R" + Path.GetFileName(iFile).Substring(2));
                 try
