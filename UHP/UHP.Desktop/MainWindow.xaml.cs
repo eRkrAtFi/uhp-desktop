@@ -401,6 +401,22 @@ public partial class MainWindow : Window
     {
         var item = SelectedItem;
         if (item == null) return;
+        OpenDetailPageFor(item);
+    }
+
+    /// <summary>Selects this VM's own node under "Virtual Machines" in the
+    /// Navigator tree, which is what actually opens its detail page (see
+    /// NavigatorTree_SelectedItemChanged) - the one mechanism both the
+    /// table's own double-click and the Console button (when no detail
+    /// page is open yet for this VM) use to get there, so Power On never
+    /// needs to pick between "open a separate window" and "there's already
+    /// a tab showing this" - there's only ever the one tab. Requires the
+    /// TreeViewItem's own container to already exist - true in practice,
+    /// since VirtualMachinesNode is IsExpanded="True" by default, but not
+    /// guaranteed if it were ever collapsed by hand; does nothing in that
+    /// case rather than throwing.</summary>
+    private void OpenDetailPageFor(VmListItem item)
+    {
         if (VirtualMachinesNode.ItemContainerGenerator.ContainerFromItem(item) is TreeViewItem container)
             container.IsSelected = true;
     }
@@ -564,19 +580,15 @@ public partial class MainWindow : Window
         RefreshToolbarState();
         await startTask;
 
-        // Only auto-opens when the engine says this VM's console is a live
-        // stream this app can render itself - never for QEMU's own gtk/sdl
-        // window or a VNC-only VM, same as before this refactor. Also
-        // skipped entirely when the detail page is already open for this
-        // same VM: its own Console tab's DetailConsoleTerminal is already
-        // attached continuously (regardless of which tab is active) and
-        // already picks up the fresh run's output the moment it starts -
-        // popping a second, separate ConsoleWindow on top of that would
-        // just be a redundant window, not new information.
-        var detailPageOpenForThisVm = VmDetailPage.Visibility == Visibility.Visible && _detailVmId == item.Config.Id;
-        if (!detailPageOpenForThisVm && _vmService.IsRunning(item.Config) && _vmService.GetConsoleAvailability(item.Config).kind == ConsoleAvailability.Stream)
-            OpenConsoleWindow(item.Config);
-
+        // Never auto-opens a console window - the Console button/context-
+        // menu item is the one way to reach it from the list (opens the
+        // detail page with the Console tab selected, see ConsoleButton_Click);
+        // the detail page's own Console tab, when already open, already
+        // picks up the fresh run's output on its own regardless of which
+        // tab is active. Power On used to pop a separate ConsoleWindow here
+        // when no detail page was open yet for this VM - removed so Power
+        // On always behaves the same way no matter which part of the UI it
+        // was clicked from.
         RefreshRunStates();
     }
 
@@ -633,7 +645,15 @@ public partial class MainWindow : Window
             case ConsoleAvailability.NotRunning:
                 return;
             case ConsoleAvailability.Stream:
-                OpenConsoleWindow(item.Config);
+                // Opens the detail page (same mechanism as double-clicking
+                // the row) and selects its Console tab, instead of popping
+                // a separate ConsoleWindow - the one predictable place a
+                // console ends up, whether reached from here or from Power
+                // On's own detail page. ConsolePopOutButton (on the
+                // Console tab itself) is still the one deliberate way to
+                // get a second, separate window.
+                OpenDetailPageFor(item);
+                ConsoleTabItem.IsSelected = true;
                 break;
             case ConsoleAvailability.Vnc:
                 _vmService.RecordTask("Console", item.Config.Name, detail != null,
