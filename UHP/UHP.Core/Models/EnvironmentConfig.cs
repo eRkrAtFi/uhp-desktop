@@ -23,6 +23,12 @@ public class EnvironmentConfig
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "New Environment";
 
+    /// <summary>Free-form user notes - purely informational, nothing
+    /// else in this app reads it. Added field, not a schema-version bump
+    /// (see SchemaVersion's own remarks) - a pre-existing JSON file with
+    /// no "description" property just deserializes this as "".</summary>
+    public string Description { get; set; } = "";
+
     /// <summary>Which IEngine runs this - matches IEngine.Id exactly
     /// ("Qemu" or "RiscvEmu" today). Was VmConfig.Kind; renamed because
     /// "which engine" is what this has always actually meant, and every

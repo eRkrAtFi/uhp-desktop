@@ -61,6 +61,7 @@ public partial class EnvironmentEditWindow : Window
 
         Title = $"{_vmService.GetHardwareDescription(env).EngineDisplayName} Environment Configuration";
         NameBox.Text = env.Name;
+        DescriptionBox.Text = env.Description;
 
         var schema = _vmService.GetConfigSchema(env.EngineId);
         // Fixed order (EnvironmentConfig's own sub-object order), not
@@ -320,6 +321,11 @@ public partial class EnvironmentEditWindow : Window
     {
         var name = NameBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(name)) { ValidationText.Text = "Name is required."; return; }
+        if (_vmService.IsNameTaken(name, _env.Id))
+        {
+            ValidationText.Text = $"An Environment named \"{name}\" already exists - choose a different name.";
+            return;
+        }
 
         // Validate every field before writing any of them back - a
         // partially-applied save (some fields written, then an error on a
@@ -343,6 +349,7 @@ public partial class EnvironmentEditWindow : Window
         }
 
         _env.Name = name;
+        _env.Description = DescriptionBox.Text.Trim();
         foreach (var row in _rowsByKey.Values) row.Field.Set(_env, row.Read());
 
         // Non-blocking - the Environment is still saved either way, same

@@ -32,7 +32,25 @@ public class VmListItem : INotifyPropertyChanged
         _vmService = vmService;
     }
 
-    public string Name => Config.Name;
+    /// <summary>Settable so the DataGrid's own F2/inline cell edit can
+    /// write straight through it - MainWindow's own VmList_CellEditEnding
+    /// validates (non-empty, not already taken by another Environment)
+    /// and cancels the edit *before* WPF ever calls this setter, so by
+    /// the time it does run the value is already known-good; this just
+    /// persists it (VmService.Save) and raises Name so every other
+    /// binding of it - the tree, the detail page's own header - updates
+    /// too, the same as any other field this app lets you edit.</summary>
+    public string Name
+    {
+        get => Config.Name;
+        set
+        {
+            if (Config.Name == value) return;
+            Config.Name = value;
+            _vmService.Save(Config);
+            Raise(nameof(Name));
+        }
+    }
     /// <summary>Raw EnvironmentConfig.EngineId ("Qemu"/"RiscvEmu") - used
     /// for filtering and for deciding which engine's config schema to
     /// edit, never shown as-is; Engine below is the display label for the
@@ -70,6 +88,12 @@ public class VmListItem : INotifyPropertyChanged
     /// is set once by that template and never changed elsewhere, so this
     /// never needs to react to anything beyond RefreshFromConfig.</summary>
     public bool HasUefiProfile => !string.IsNullOrWhiteSpace(Config.Firmware.UefiProfile);
+
+    /// <summary>The General card's own Description row only shows up at
+    /// all once one has actually been written - EnvironmentConfig.Description
+    /// defaults to "" for every pre-existing Environment, and an empty
+    /// row with nothing to read would just be noise.</summary>
+    public bool HasDescription => !string.IsNullOrWhiteSpace(Config.Description);
 
     /// <summary>Where this Environment's own UEFI NVRAM file lives (or
     /// will, once it first starts) - see AppPaths.NvramDir's own remarks.
@@ -274,6 +298,7 @@ public class VmListItem : INotifyPropertyChanged
         Raise(nameof(CpuCores));
         Raise(nameof(Accelerator));
         Raise(nameof(HasUefiProfile));
+        Raise(nameof(HasDescription));
     }
 
     public void ClearResourceUsage()
