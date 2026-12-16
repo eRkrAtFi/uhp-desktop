@@ -249,6 +249,13 @@
                                     <Separator x:Name="CtxSeparator2"/>
                                     <MenuItem x:Name="CtxEditItem" Header="Edit" Click="EditButton_Click"/>
                                     <MenuItem x:Name="CtxDeleteItem" Header="Delete" Click="DeleteButton_Click"/>
+                                    <!-- Only for an Environment with Firmware.UefiProfile set - same
+                                         condition as the General card's own ResetUefiVariablesButton,
+                                         same full text ("Reset UEFI variables", not abbreviated), same
+                                         click handler (ResetUefiVariablesButton_Click already reads
+                                         SelectedItem, not sender, so it works unchanged from either
+                                         place). -->
+                                    <MenuItem x:Name="CtxResetUefiItem" Header="Reset UEFI variables" Click="ResetUefiVariablesButton_Click"/>
                                 </ContextMenu>
                             </DataGrid.ContextMenu>
                             <DataGrid.Columns>
@@ -818,6 +825,22 @@
                                          feedback; see RemoveDiskButton_Click's own remarks). -->
                                     <Button x:Name="RemoveDiskButton" Content="Remove from list" Click="RemoveDiskButton_Click"/>
                                 </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <!-- RecycleBin.Delete's own fallback for app-managed
+                             state (AppPaths.TrashDir) and for a disk image
+                             (its own local <folder>\.uhp-trash) when the
+                             real Windows Recycle Bin is not usable - fully
+                             recoverable, but otherwise invisible anywhere in
+                             this app (vision/NEXT.md's own "show the app-
+                             trash's own size" open item). -->
+                        <Border x:Name="AppTrashCard" DockPanel.Dock="Top" Background="{StaticResource PanelBg}" Padding="16,10"
+                                BorderBrush="{StaticResource CardBorder}" BorderThickness="0,0,0,1">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="App trash:" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="AppTrashSizeText" Text="0 MB" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                                <Button x:Name="OpenAppTrashButton" Content="Open" Click="OpenAppTrashButton_Click"/>
+                                <Button x:Name="EmptyAppTrashButton" Content="Empty" Click="EmptyAppTrashButton_Click" Background="{StaticResource DangerBg}"/>
                             </StackPanel>
                         </Border>
                         <DataGrid x:Name="DiskList" Margin="0" SelectionChanged="DiskList_SelectionChanged"

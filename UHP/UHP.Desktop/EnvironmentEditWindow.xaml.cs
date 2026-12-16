@@ -7,7 +7,6 @@ using System.Windows.Controls;
 using UHP.Core.Models;
 using UHP.Core.Services;
 using OpenFileDialog = Microsoft.Win32.OpenFileDialog;
-using MessageBox = System.Windows.MessageBox;
 using Button = System.Windows.Controls.Button;
 using CheckBox = System.Windows.Controls.CheckBox;
 using ComboBox = System.Windows.Controls.ComboBox;
@@ -353,9 +352,9 @@ public partial class EnvironmentEditWindow : Window
         // specific message.
         if (_env.EngineId == "Qemu" && !QemuLocator.LooksLikeQemuDir(_settings.QemuDir))
         {
-            MessageBox.Show(this,
+            ConfirmDialog.ShowNotice(this,
                 $"No qemu-system-*.exe found in \"{_settings.QemuDir}\".\n\nThis Environment will be saved, but Power On will fail until QEMU is installed and Settings points at it.",
-                "QEMU not found", MessageBoxButton.OK, MessageBoxImage.Warning);
+                "QEMU not found");
         }
 
         DialogResult = true;
