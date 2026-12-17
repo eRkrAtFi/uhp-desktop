@@ -938,3 +938,40 @@ session's `finish.ps1` flakes already drove home for test failures,
 now confirmed to apply to UI behavior too. The Navigator tree's own
 VM nodes never got their own rename UI either, since the table's own
 inline edit never worked to begin with.
+
+## Open item: DeveloperEditor's command preview is a second, simplified implementation
+
+`DeveloperEditor.xaml.cs`'s `UpdateCommandPreview` (UX-2 PR 4, item 3)
+reconstructs the engine's command line by hand, directly from the
+controls' own current values, rather than calling
+`VmProcessManager.BuildArguments`/`RiscvEmuProcessManager`'s
+equivalent. Deliberate for now, not an oversight: both real builders
+need values only a running process ever has (allocated QMP/VNC/GDB/
+console ports; for UEFI, `PrepareUefiState` actively copies the vars
+template into this Environment's own NVRAM file and stages its FAT
+boot folder as a side effect) - neither is safe to call from a preview
+that re-runs on every keystroke, before the user has even saved
+anything.
+
+This is exactly the "second implementation that can silently go
+stale" risk the UX-2 plan itself warned about for this feature. A real
+fix needs `BuildArguments`'s own argument-construction logic split
+from `PrepareUefiState`'s side-effecting file I/O, with the former
+exposed as something a preview can call directly with placeholder
+ports (the mockup's own `<auto>` convention) and precomputed,
+deterministic NVRAM/FAT paths (both are already pure functions of
+`vm.Id` - see `DeleteUefiState`) - not attempted here, given the size
+of the rest of this PR. Any future change to a real flag
+`BuildArguments` emits must be checked against `UpdateCommandPreview`
+by hand until this is unified.
+
+## Open item: DeveloperEditor has no "Guides" panel / "?" links
+
+`Developer.dc.html`'s own aside panel (links to short guides - bare-
+metal workloads, kernel/bootloader workloads, UEFI applications,
+debugging with GDB/LLDB - plus "? Choosing an engine"/"? Bare-metal
+workloads"/"? Debugging with GDB / LLDB" inline links) was not built.
+The UX-2 plan's own item 3 explicitly allows hiding these rather than
+shipping them pointing at empty files if they slip past this PR's time
+budget - that is what happened. `docs/*.md` content for these topics
+still needs writing before the panel/links can be added back.
