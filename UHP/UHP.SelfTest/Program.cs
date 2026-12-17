@@ -438,15 +438,27 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
         // which would stop this from ever actually exercising BR2_SYSTEM_DHCP.
         async Task<bool> WaitForEth0Ipv4Async(StringBuilder console, string vmId, RiscvEmuProcessManager mgr, int timeoutMs)
         {
+            // Logs the real elapsed time either way (2026-12-17: a FAIL
+            // here under this session's own heavy back-to-back build/test
+            // load, with no code change anywhere near this - see
+            // vision/NEXT.md's own "eth0/DHCP timing" note) - the 20s
+            // limit itself is not touched without actual numbers to
+            // justify a new one.
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
             while (DateTime.UtcNow < deadline)
             {
                 var before = console.Length;
                 SendLine(mgr, vmId, "ip -4 addr show eth0");
                 var reply = await WaitForNewText(console, before, "ip -4 addr show eth0", 1500);
-                if (reply.Contains("inet ")) return true;
+                if (reply.Contains("inet "))
+                {
+                    Console.WriteLine($"eth0 got an IPv4 address after {sw.ElapsedMilliseconds} ms of waiting (limit {timeoutMs} ms).");
+                    return true;
+                }
                 await Task.Delay(500);
             }
+            Console.WriteLine($"eth0 still had no IPv4 address after {sw.ElapsedMilliseconds} ms of waiting (limit {timeoutMs} ms) - timed out.");
             return false;
         }
 
