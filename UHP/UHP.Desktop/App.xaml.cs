@@ -8,7 +8,6 @@ using System.Windows;
 using System.Windows.Threading;
 using UHP.Core.Services;
 using Application = System.Windows.Application;
-using MessageBox = System.Windows.MessageBox;
 
 namespace UHP.Desktop;
 
@@ -145,8 +144,10 @@ public partial class App : Application
     private static void ShowCrashMessage(Exception ex, string logPath)
     {
         var where = string.IsNullOrEmpty(logPath) ? "" : $"\n\nDetails were logged to:\n{logPath}";
-        MessageBox.Show(
+        // No owner - a crash can happen before any window exists, or the
+        // window that crashed is itself gone.
+        ConfirmDialog.ShowNotice(null,
             $"Something went wrong: {ex.Message}\n\nThe application will try to keep running - your VMs are unaffected.{where}",
-            "Unexpected error", MessageBoxButton.OK, MessageBoxImage.Error);
+            "Unexpected error");
     }
 }

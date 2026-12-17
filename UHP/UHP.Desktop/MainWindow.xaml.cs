@@ -13,7 +13,6 @@ using UHP.Core.Models;
 using UHP.Desktop.Models;
 using UHP.Core.Services;
 using Color = System.Windows.Media.Color;
-using MessageBox = System.Windows.MessageBox;
 using Point = System.Windows.Point;
 
 namespace UHP.Desktop;
@@ -62,11 +61,11 @@ public partial class MainWindow : Window
         // separate refresh afterward.
         if (AppPaths.HasUnimportedLegacyData())
         {
-            var result = MessageBox.Show(this,
+            var confirmed = ConfirmDialog.ShowYesNo(this,
                 "Found existing UHP data in %APPDATA%. Import it?\n\n" +
                 "Only Environment configurations are imported - disk images are not copied and stay where they already are.",
-                "Import existing data?", MessageBoxButton.YesNo, MessageBoxImage.Question);
-            if (result == MessageBoxResult.Yes)
+                "Import existing data?", isDestructive: false);
+            if (confirmed)
             {
                 var imported = AppPaths.ImportLegacyConfigs(AppContext.BaseDirectory,
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
@@ -271,6 +270,78 @@ public partial class MainWindow : Window
         var disks = await _vmService.GetDiskInventoryAsync(_settings);
         DiskList.ItemsSource = disks.Select(d => new DiskListItem(d)).ToList();
         RefreshStorageToolbarState();
+
+        var trashBytes = GetDirectorySizeBytes(AppPaths.TrashDir);
+        foreach (var disk in disks)
+        {
+            var localTrash = Path.Combine(Path.GetDirectoryName(disk.Path) ?? "", ".uhp-trash");
+            trashBytes += GetDirectorySizeBytes(localTrash);
+        }
+        AppTrashSizeText.Text = $"{trashBytes / (1024.0 * 1024):0.#} MB";
+        EmptyAppTrashButton.IsEnabled = trashBytes > 0;
+    }
+
+    /// <summary>Sums every file under dir, recursively - 0 for a dir that
+    /// does not exist yet (AppPaths.TrashDir and every disk's own local
+    /// .uhp-trash only ever get created lazily, by RecycleBin.Delete's own
+    /// fallback, the first time it is actually needed - most installs have
+    /// neither). A file that vanishes mid-scan just does not count, same
+    /// as RecycleBin's own GetDirectorySizeBytes this mirrors (kept local
+    /// to Desktop rather than exposed from UHP.Core for one UI-only read).</summary>
+    private static long GetDirectorySizeBytes(string dir)
+    {
+        if (!Directory.Exists(dir)) return 0;
+        long total = 0;
+        foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+        {
+            try { total += new FileInfo(file).Length; }
+            catch (Exception) { /* a file that vanished mid-scan just does not count */ }
+        }
+        return total;
+    }
+
+    /// <summary>Every dated subfolder under AppPaths.TrashDir, plus every
+    /// disk's own local <folder>\.uhp-trash - the same set
+    /// RefreshStoragePageAsync just summed.</summary>
+    private IEnumerable<string> AllAppTrashRoots()
+    {
+        yield return AppPaths.TrashDir;
+        foreach (var disk in DiskList.ItemsSource is IEnumerable<DiskListItem> items ? items : Enumerable.Empty<DiskListItem>())
+            yield return Path.Combine(Path.GetDirectoryName(disk.Path) ?? "", ".uhp-trash");
+    }
+
+    private void OpenAppTrashButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Directory.Exists(AppPaths.TrashDir))
+        {
+            ConfirmDialog.ShowNotice(this, "Nothing has been trashed yet - App trash is only created the first time it is actually needed.", "App trash");
+            return;
+        }
+        try { Process.Start("explorer.exe", $"\"{AppPaths.TrashDir}\""); }
+        catch (Exception ex) { ConfirmDialog.ShowNotice(this, $"Could not open folder: {ex.Message}", "Open folder"); }
+    }
+
+    /// <summary>Permanently deletes every dated subfolder under every App
+    /// trash root - this really is gone outright afterward, no Recycle Bin
+    /// for the Recycle Bin's own fallback, which the confirmation below
+    /// says explicitly.</summary>
+    private async void EmptyAppTrashButton_Click(object sender, RoutedEventArgs e)
+    {
+        var confirmed = ConfirmDialog.ShowYesNo(this,
+            "Permanently delete everything in App trash?\n\nThis cannot be undone - App trash is itself the Recycle Bin's own fallback, so there is nowhere else for these files to go.",
+            "Empty App trash");
+        if (!confirmed) return;
+
+        foreach (var root in AllAppTrashRoots())
+        {
+            if (!Directory.Exists(root)) continue;
+            foreach (var dated in Directory.EnumerateDirectories(root))
+            {
+                try { Directory.Delete(dated, recursive: true); }
+                catch (Exception) { /* best-effort - a locked file just stays, the next Empty try can clean it up */ }
+            }
+        }
+        await RefreshStoragePageAsync();
     }
 
     private DiskListItem? SelectedDisk => DiskList.SelectedItem as DiskListItem;
@@ -318,7 +389,7 @@ public partial class MainWindow : Window
         // the same kind of UI-layer-only concern ConsoleWindow's own
         // window already is, nothing for UHP.Core to own.
         try { Process.Start("explorer.exe", $"/select,\"{disk.Path}\""); }
-        catch (Exception ex) { MessageBox.Show(this, $"Could not open folder: {ex.Message}", "Open folder", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        catch (Exception ex) { ConfirmDialog.ShowNotice(this, $"Could not open folder: {ex.Message}", "Open folder"); }
     }
 
     /// <summary>Un-registers the disk from the list - never deletes the
@@ -446,6 +517,11 @@ public partial class MainWindow : Window
         CtxSeparator1.Visibility = CtxStartItem.Visibility = CtxStopItem.Visibility = CtxForceStopItem.Visibility =
             CtxConsoleItem.Visibility = CtxSeparator2.Visibility = CtxEditItem.Visibility = CtxDeleteItem.Visibility =
             showVmActions ? Visibility.Visible : Visibility.Collapsed;
+        // Same condition as the General card's own ResetUefiVariablesButton
+        // (VmListItem.HasUefiProfile) - not every Environment has UEFI
+        // variables to reset.
+        CtxResetUefiItem.Visibility = showVmActions && SelectedItem?.HasUefiProfile == true
+            ? Visibility.Visible : Visibility.Collapsed;
         RefreshToolbarState();
     }
 
@@ -524,9 +600,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        var result = MessageBox.Show(this, $"Delete '{item.Config.Name}'? This removes its configuration, not any disk image.",
-            "Delete Environment", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-        if (result != MessageBoxResult.Yes) return;
+        var confirmed = ConfirmDialog.ShowYesNo(this, $"Delete '{item.Config.Name}'? This removes its configuration, not any disk image.",
+            "Delete Environment");
+        if (!confirmed) return;
 
         _vmService.Delete(item.Config);
         _items.Remove(item);
@@ -552,10 +628,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        var result = MessageBox.Show(this,
+        var confirmed = ConfirmDialog.ShowYesNo(this,
             $"Reset UEFI variables for '{item.Config.Name}'? This discards whatever OVMF itself has stored (boot order, Secure Boot keys, ...) - the next start copies a fresh copy from the vars template again.",
-            "Reset UEFI variables", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-        if (result != MessageBoxResult.Yes) return;
+            "Reset UEFI variables");
+        if (!confirmed) return;
 
         var message = _vmService.ResetUefiVariables(item.Config);
         _vmService.RecordTask("Reset UEFI variables", item.Config.Name, true, message);
@@ -610,10 +686,10 @@ public partial class MainWindow : Window
         // (up to RiscvShutdownTimeoutSeconds-long) wait.
         if (result.TimedOut && SelectedItem == item)
         {
-            var offerForceStop = MessageBox.Show(this,
+            var offerForceStop = ConfirmDialog.ShowYesNo(this,
                 $"'{item.Config.Name}' did not shut down within the configured timeout.\n\nForce-terminate it now? This is equivalent to pulling the power cord.",
-                "Shut Down timed out", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-            if (offerForceStop == MessageBoxResult.Yes)
+                "Shut Down timed out");
+            if (offerForceStop)
             {
                 _vmService.ForceStop(item.Config);
                 RefreshRunStates();
@@ -626,9 +702,9 @@ public partial class MainWindow : Window
         var item = SelectedItem;
         if (item == null) return;
 
-        var result = MessageBox.Show(this, $"Force-terminate '{item.Config.Name}'? This is equivalent to pulling the power cord.",
-            "Force Stop", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-        if (result != MessageBoxResult.Yes) return;
+        var confirmed = ConfirmDialog.ShowYesNo(this, $"Force-terminate '{item.Config.Name}'? This is equivalent to pulling the power cord.",
+            "Force Stop");
+        if (!confirmed) return;
 
         _vmService.ForceStop(item.Config);
         RefreshRunStates();
@@ -795,6 +871,16 @@ public partial class MainWindow : Window
         StartButton.IsEnabled = CtxStartItem.IsEnabled = DetailStartButton.IsEnabled = selected && !running && !busy;
         StopButton.IsEnabled = CtxStopItem.IsEnabled = DetailStopButton.IsEnabled = selected && running && !busy && canShutDownGracefully;
         ForceStopButton.IsEnabled = CtxForceStopItem.IsEnabled = DetailForceStopButton.IsEnabled = selected && running && !busy;
+
+        // Explains Shut Down's own disabled state specifically for the
+        // reason above (no graceful shutdown for this workload) - not
+        // shown for every other reason it could also be disabled (nothing
+        // selected, not running, busy), since those are already obvious
+        // from the rest of the UI.
+        var noGracefulShutdownTip = selected && !canShutDownGracefully
+            ? "This workload has no graceful shutdown - use Force Stop."
+            : null;
+        StopButton.ToolTip = CtxStopItem.ToolTip = DetailStopButton.ToolTip = noGracefulShutdownTip;
         // DetailConsoleButton no longer exists - Console is its own tab,
         // not a header button, on the detail page (see VmDetailPage in
         // MainWindow.xaml). The list page's own ConsoleButton is unrelated.
