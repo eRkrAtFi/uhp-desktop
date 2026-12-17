@@ -1115,65 +1115,6 @@ public partial class MainWindow : Window
         _vmService.Dispose();
     }
 
-    /// <summary>F2 renames whichever Environment SelectedItem currently
-    /// points at, regardless of which page/surface (the list, the tree,
-    /// a VM's own detail page) F2 was actually pressed on or had focus -
-    /// same "always read from SelectedItem, not from sender/focus"
-    /// pattern StartButton_Click etc. already use. The one real rename
-    /// UI is the DataGrid's own inline cell edit (VmList_CellEditEnding
-    /// does the validation) - pressing F2 anywhere else just switches to
-    /// the Virtual Machines list page first, then starts that same edit,
-    /// rather than this needing a second rename UI of its own.</summary>
-    private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (e.Key != System.Windows.Input.Key.F2) return;
-        var item = SelectedItem;
-        if (item == null) return;
-        e.Handled = true;
-
-        VirtualMachinesNode.IsSelected = true;
-        Dispatcher.BeginInvoke(new Action(() =>
-        {
-            VmList.Focus();
-            VmList.ScrollIntoView(item);
-            // ScrollIntoView only schedules the row's own container to be
-            // generated - it does not exist yet the instant this call
-            // returns. Without forcing that layout pass to finish right
-            // here, BeginEdit() below runs before the container (and
-            // therefore the editable TextBox it would create) exists, so
-            // it silently does nothing beyond the cell-selection highlight
-            // - exactly the "dashed box, but nothing to type into" symptom
-            // reported manually testing #37.
-            VmList.UpdateLayout();
-            VmList.CurrentCell = new DataGridCellInfo(item, NameColumn);
-            VmList.BeginEdit();
-        }), System.Windows.Threading.DispatcherPriority.Background);
-    }
-
-    /// <summary>Validates a Name edit (F2 or a direct cell click) before
-    /// VmListItem.Name's own setter ever runs - e.Cancel here means that
-    /// setter, and therefore VmService.Save, never gets called at all,
-    /// so an invalid rename cannot even transiently touch the saved
-    /// config.</summary>
-    private void VmList_CellEditEnding(object sender, DataGridCellEditEndingEventArgs e)
-    {
-        if (e.Column != NameColumn || e.EditAction != DataGridEditAction.Commit) return;
-        if (e.EditingElement is not TextBox box) return;
-        var item = (VmListItem)e.Row.Item;
-        var newName = box.Text.Trim();
-        if (string.IsNullOrWhiteSpace(newName))
-        {
-            _vmService.RecordTask("Rename Environment", item.Config.Name, false, "Name is required.");
-            e.Cancel = true;
-            return;
-        }
-        if (_vmService.IsNameTaken(newName, item.Config.Id))
-        {
-            _vmService.RecordTask("Rename Environment", item.Config.Name, false, $"An Environment named \"{newName}\" already exists.");
-            e.Cancel = true;
-        }
-    }
-
     private void RefreshRecentTasks() => RecentTasksList.ItemsSource = _vmService.GetRecentTasks();
 
     private void RecentTasksToggleButton_Click(object sender, RoutedEventArgs e)

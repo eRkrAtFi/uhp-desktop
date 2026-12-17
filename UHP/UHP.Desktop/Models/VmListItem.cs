@@ -32,25 +32,7 @@ public class VmListItem : INotifyPropertyChanged
         _vmService = vmService;
     }
 
-    /// <summary>Settable so the DataGrid's own F2/inline cell edit can
-    /// write straight through it - MainWindow's own VmList_CellEditEnding
-    /// validates (non-empty, not already taken by another Environment)
-    /// and cancels the edit *before* WPF ever calls this setter, so by
-    /// the time it does run the value is already known-good; this just
-    /// persists it (VmService.Save) and raises Name so every other
-    /// binding of it - the tree, the detail page's own header - updates
-    /// too, the same as any other field this app lets you edit.</summary>
-    public string Name
-    {
-        get => Config.Name;
-        set
-        {
-            if (Config.Name == value) return;
-            Config.Name = value;
-            _vmService.Save(Config);
-            Raise(nameof(Name));
-        }
-    }
+    public string Name => Config.Name;
     /// <summary>Raw EnvironmentConfig.EngineId ("Qemu"/"RiscvEmu") - used
     /// for filtering and for deciding which engine's config schema to
     /// edit, never shown as-is; Engine below is the display label for the
