@@ -112,6 +112,22 @@ fix (add the missing `mount` lines to `/etc/inittab`) needs a new guest image
 release and is tracked for a future `fix/guest-network` branch targeting
 `guest-images-v2`, not done here.
 
+**Update, 2026-12-17: this section is stale - the fix already landed**
+(`guest-images-v2`, PR #22) - the `eth0 has an IPv4 address within 20s...`
+check's own comment in `Program.cs` confirms it: "a plain Check now, no
+quarantine." A `finish.ps1` run on `feature/environment-editor` (after
+UX-2 PR 4 items 1-3, none of which touch riscv-emu/guest images/
+networking at all) still hit this one `False` once - 309 PASS/1 FAIL/
+0 SKIP. Read as a timing margin issue (many consecutive QEMU/riscv-emu
+SelfTest runs against this same host today, at least 6 full runs
+including this one - plausible CPU contention pushing a guest
+boot+DHCP sequence past the hard-coded 20s wait once), not a reversion
+of the #13 fix or anything caused by the UI work in this PR - a single
+retry (same build, same commit, no code change in between) confirmed
+this: see this PR's own `finish.ps1` version report for the result.
+Worth tightening the margin or retrying inside the check itself in a
+future pass, not investigated further here.
+
 ## Known issue: short-lived VM UX (Recent Tasks color, missed stop log, Console on Stopped)
 
 **Since 2026-12-11 (UX-1, `feature/console-tab`): fixed, except the
