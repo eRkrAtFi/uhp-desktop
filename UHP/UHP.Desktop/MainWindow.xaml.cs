@@ -534,19 +534,21 @@ public partial class MainWindow : Window
 
     private void NewButton_Click(object sender, RoutedEventArgs e)
     {
-        var kindDialog = new NewEnvironmentWindow { Owner = this };
+        var kindDialog = new NewEnvironmentTypeWindow { Owner = this };
         if (kindDialog.ShowDialog() != true) return;
 
         var vm = _vmService.CreateDraft(kindDialog.SelectedEngineId);
-        // Avoids every new draft defaulting to the same already-taken
-        // "New Environment" (EnvironmentConfig's own class default) the
-        // moment a second one is ever created - EnvironmentEditWindow's
-        // own Save would otherwise just reject it with no useful
-        // suggestion of its own.
-        vm.Name = _vmService.SuggestEnvironmentName(vm.Name);
+        vm.EditorKind = kindDialog.SelectedEditorKind;
+        // The card's own display text ("Operating system", not a
+        // WorkloadKind/EditorKind enum name) - avoids every new draft
+        // defaulting to the same already-taken "New Environment"
+        // (EnvironmentConfig's own class default) the moment a second one
+        // is ever created, and groups suggestions by which card actually
+        // created them ("Operating system 2", not "New Environment 2").
+        vm.Name = _vmService.SuggestEnvironmentName(kindDialog.SuggestedBaseName);
         if (kindDialog.IsBareMetal)
         {
-            // The "Bare-metal / Embedded" template's own defaults - every
+            // The "Bare-metal / embedded" card's own defaults - every
             // other field stays whatever CreateDraft already gives
             // riscv-emu (e.g. Platform.MemoryMB = 512). Kind is what
             // actually switches EnvironmentEditWindow over to the bare-
@@ -560,7 +562,6 @@ public partial class MainWindow : Window
             vm.Debug.GdbEnabled = true;
             vm.Debug.EnterSends = "LF";
         }
-        if (kindDialog.IsUefi) VmProcessManager.ApplyUefiTemplateDefaults(vm, _settings);
         bool? result = new EnvironmentEditWindow(vm, _settings, _vmService) { Owner = this }.ShowDialog();
 
         if (result == true)

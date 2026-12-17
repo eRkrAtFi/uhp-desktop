@@ -78,7 +78,7 @@ public class EnvironmentStore
         // still behind on.
         var migrated = schemaVersion == 0
             ? EnvironmentMigration.MigrateFromJson(json)
-            : EnvironmentMigration.MigrateV2ToV3(EnvironmentMigration.MigrateV1ToV2(JsonSerializer.Deserialize<EnvironmentConfig>(json)!));
+            : EnvironmentMigration.MigrateV3ToV4(EnvironmentMigration.MigrateV2ToV3(EnvironmentMigration.MigrateV1ToV2(JsonSerializer.Deserialize<EnvironmentConfig>(json)!)));
         AtomicFile.WriteAllTextAtomic(file, JsonSerializer.Serialize(migrated, JsonOptions));
         return migrated;
     }

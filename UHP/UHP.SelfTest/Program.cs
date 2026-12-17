@@ -1858,14 +1858,23 @@ Console.WriteLine("\n--- EnvironmentMigration.MigrateV1ToV2: QEMU's -kernel/-ini
     }
 }
 
-Console.WriteLine("\n--- EnvironmentMigration.MigrateV2ToV3 / IsFromNewerSchema: a build must never silently drop fields from a file saved by a newer one ---");
+Console.WriteLine("\n--- EnvironmentMigration.MigrateV2ToV3/MigrateV3ToV4 / IsFromNewerSchema: a build must never silently drop fields from a file saved by a newer one ---");
 {
     var v2Env = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-migrate-v2-to-v3", SchemaVersion = 2 };
     var v3Env = EnvironmentMigration.MigrateV2ToV3(v2Env);
-    Check(v3Env.SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, "MigrateV2ToV3 bumps SchemaVersion to current", $" (actual: {v3Env.SchemaVersion})");
-    Check(ReferenceEquals(EnvironmentMigration.MigrateV2ToV3(v3Env), v3Env) && EnvironmentMigration.MigrateV2ToV3(v3Env).SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, "MigrateV2ToV3 on an already-current Environment is a no-op");
+    Check(v3Env.SchemaVersion == 3, true, "MigrateV2ToV3 bumps SchemaVersion to 3", $" (actual: {v3Env.SchemaVersion})");
+    Check(ReferenceEquals(EnvironmentMigration.MigrateV2ToV3(v3Env), v3Env) && EnvironmentMigration.MigrateV2ToV3(v3Env).SchemaVersion == 3, true, "MigrateV2ToV3 on an already-v3-or-later Environment is a no-op");
 
-    Check(EnvironmentMigration.IsFromNewerSchema(v3Env), false, "IsFromNewerSchema is False for a config at exactly the current schema");
+    // UX-2 PR 4 (New Environment type picker): EditorKind is new at v4 -
+    // MigrateV3ToV4 must set it to Developer (the superset editor) for
+    // any Environment that predates it, via a visible migration step,
+    // not just EditorKind's own C# property default.
+    var v4Env = EnvironmentMigration.MigrateV3ToV4(v3Env);
+    Check(v4Env.SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, "MigrateV3ToV4 bumps SchemaVersion to current", $" (actual: {v4Env.SchemaVersion})");
+    Check(v4Env.EditorKind == EditorKind.Developer, true, "MigrateV3ToV4 sets EditorKind to Developer for a pre-v4 Environment");
+    Check(ReferenceEquals(EnvironmentMigration.MigrateV3ToV4(v4Env), v4Env) && EnvironmentMigration.MigrateV3ToV4(v4Env).SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, "MigrateV3ToV4 on an already-current Environment is a no-op");
+
+    Check(EnvironmentMigration.IsFromNewerSchema(v4Env), false, "IsFromNewerSchema is False for a config at exactly the current schema");
     var newerEnv = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-newer-schema", SchemaVersion = EnvironmentMigration.CurrentSchemaVersion + 1 };
     Check(EnvironmentMigration.IsFromNewerSchema(newerEnv), true, "IsFromNewerSchema is True for a config one version ahead of what this build understands");
 
@@ -1887,7 +1896,7 @@ Console.WriteLine("\n--- EnvironmentMigration.MigrateV2ToV3 / IsFromNewerSchema:
     // RecordTask message rather than this exception.
     IVmService newerSchemaSvc = new VmService();
     Check(newerSchemaSvc.IsReadOnlyNewerSchema(newerEnv), true, "VmService.IsReadOnlyNewerSchema flags a newer-than-understood-schema config");
-    Check(newerSchemaSvc.IsReadOnlyNewerSchema(v3Env), false, "VmService.IsReadOnlyNewerSchema is False for an ordinary, current-schema config");
+    Check(newerSchemaSvc.IsReadOnlyNewerSchema(v4Env), false, "VmService.IsReadOnlyNewerSchema is False for an ordinary, current-schema config");
 }
 
 Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md roadmap item 2's own schema-driven editor needs each field's Validate/Required to actually work) ---");
@@ -3446,7 +3455,7 @@ Console.WriteLine("\n--- NoResize dialogs must not have a fixed Height (content 
     else
     {
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-        var dialogFiles = new[] { "NewEnvironmentWindow.xaml", "SettingsWindow.xaml", "CreateDiskWindow.xaml", "EnvironmentEditWindow.xaml" };
+        var dialogFiles = new[] { "NewEnvironmentTypeWindow.xaml", "SettingsWindow.xaml", "CreateDiskWindow.xaml", "EnvironmentEditWindow.xaml" };
         foreach (var name in dialogFiles)
         {
             var path = Path.Combine(wpfProjectDir, name);
