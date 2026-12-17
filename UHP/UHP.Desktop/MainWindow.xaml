@@ -336,7 +336,7 @@
                         <!-- First TabControl in the app - styled against App.xaml's existing
                              Accent/TextDim/CardBorder brushes to match Console.dc.html's own
                              underline-on-selected tab look, not a new palette. -->
-                        <TabControl Background="Transparent" BorderThickness="0" Padding="0">
+                        <TabControl x:Name="VmDetailTabControl" Background="Transparent" BorderThickness="0" Padding="0">
                             <TabControl.Resources>
                                 <Style TargetType="TabItem">
                                     <Setter Property="Foreground" Value="{StaticResource TextDim}"/>
@@ -561,7 +561,7 @@
                                  scrolled). DetailConsoleTerminal is attached once per selected VM in
                                  code-behind (NavigatorTree_SelectedItemChanged), regardless of which
                                  tab is active, same lifecycle the old ConsolePreviewTerminal had. -->
-                            <TabItem Header="Console">
+                            <TabItem x:Name="ConsoleTabItem" Header="Console">
                                 <Grid Margin="28,14,28,16">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto"/>
