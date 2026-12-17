@@ -894,6 +894,18 @@ public partial class MainWindow : Window
         ConsoleButton.IsEnabled = CtxConsoleItem.IsEnabled = selected && running;
         EditButton.IsEnabled = CtxEditItem.IsEnabled = DetailEditButton.IsEnabled = selected && !running && !busy;
         DeleteButton.IsEnabled = CtxDeleteItem.IsEnabled = DetailDeleteButton.IsEnabled = selected && !running && !busy;
+        // ResetUefiVariablesButton_Click already refuses while running
+        // (records a failed task instead) - this is the same "disable,
+        // don't just silently no-op" treatment every other action here
+        // already gets, now on both the General card's own button and
+        // the context-menu item (ResetUefiVariablesButton_Click reads
+        // SelectedItem, not sender, so it works unchanged from either).
+        ResetUefiVariablesButton.IsEnabled = CtxResetUefiItem.IsEnabled = selected && !running && !busy;
+        // Same "explain the disabled state" treatment Shut Down's own
+        // ToolTip already got (#38) - both controls already have
+        // ToolTipService.ShowOnDisabled="True" set in XAML.
+        var resetUefiTip = selected && running ? "Stop the Environment before resetting its UEFI variables." : null;
+        ResetUefiVariablesButton.ToolTip = CtxResetUefiItem.ToolTip = resetUefiTip;
     }
 
     /// <summary>Applies one VmService.StatsReceived push to the matching

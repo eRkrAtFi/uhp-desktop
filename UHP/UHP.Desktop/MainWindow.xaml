@@ -264,7 +264,7 @@
                                          click handler (ResetUefiVariablesButton_Click already reads
                                          SelectedItem, not sender, so it works unchanged from either
                                          place). -->
-                                    <MenuItem x:Name="CtxResetUefiItem" Header="Reset UEFI variables" Click="ResetUefiVariablesButton_Click"/>
+                                    <MenuItem x:Name="CtxResetUefiItem" Header="Reset UEFI variables" Click="ResetUefiVariablesButton_Click" ToolTipService.ShowOnDisabled="True"/>
                                 </ContextMenu>
                             </DataGrid.ContextMenu>
                             <DataGrid.Columns>
@@ -536,7 +536,8 @@
                                                             Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}">
                                                     <TextBlock Text="{Binding NvramFilePath}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
                                                     <Button x:Name="ResetUefiVariablesButton" Content="Reset UEFI variables" Click="ResetUefiVariablesButton_Click"
-                                                            AutomationProperties.Name="Reset UEFI variables" Padding="8,2" FontSize="11"/>
+                                                            AutomationProperties.Name="Reset UEFI variables" Padding="8,2" FontSize="11"
+                                                            ToolTipService.ShowOnDisabled="True"/>
                                                 </StackPanel>
                                             </Grid>
                                         </Border>
