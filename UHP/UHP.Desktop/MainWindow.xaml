@@ -221,7 +221,15 @@
                             <StackPanel Orientation="Horizontal">
                                 <Button x:Name="NewButton" Content="＋ New Environment" Click="NewButton_Click" Background="{StaticResource Accent}" Foreground="White" BorderThickness="0"/>
                                 <Button x:Name="StartButton" Content="▶  Power On" Click="StartButton_Click" Background="{StaticResource SuccessBg}"/>
-                                <Button x:Name="StopButton" Content="Shut Down" Click="StopButton_Click"/>
+                                <!-- ToolTipService.ShowOnDisabled: WPF never
+                                     shows a ToolTip on a disabled element by
+                                     default - without this, RefreshToolbarState's
+                                     own "no graceful shutdown" explanation
+                                     (set via this button's own ToolTip
+                                     property) would never actually be seen,
+                                     exactly when it is disabled and therefore
+                                     most needed. -->
+                                <Button x:Name="StopButton" Content="Shut Down" Click="StopButton_Click" ToolTipService.ShowOnDisabled="True"/>
                                 <Button x:Name="ForceStopButton" Content="Force Stop" Click="ForceStopButton_Click" Background="{StaticResource DangerBg}"/>
                                 <Button x:Name="ConsoleButton" Content="Console" Click="ConsoleButton_Click"/>
                                 <Rectangle Width="1" Fill="{StaticResource CardBorder}" Margin="4,2,12,2"/>
@@ -243,7 +251,7 @@
                                     <MenuItem x:Name="CtxNewItem" Header="Create Environment" Click="NewButton_Click"/>
                                     <Separator x:Name="CtxSeparator1"/>
                                     <MenuItem x:Name="CtxStartItem" Header="Power On" Click="StartButton_Click"/>
-                                    <MenuItem x:Name="CtxStopItem" Header="Shut Down" Click="StopButton_Click"/>
+                                    <MenuItem x:Name="CtxStopItem" Header="Shut Down" Click="StopButton_Click" ToolTipService.ShowOnDisabled="True"/>
                                     <MenuItem x:Name="CtxForceStopItem" Header="Force Stop" Click="ForceStopButton_Click"/>
                                     <MenuItem x:Name="CtxConsoleItem" Header="Console" Click="ConsoleButton_Click"/>
                                     <Separator x:Name="CtxSeparator2"/>
@@ -324,7 +332,7 @@
                                      ConsoleButton is unrelated and unchanged. -->
                                 <StackPanel Orientation="Horizontal">
                                     <Button x:Name="DetailStartButton" Content="▶  Power On" Click="StartButton_Click" Background="{StaticResource SuccessBg}"/>
-                                    <Button x:Name="DetailStopButton" Content="Shut Down" Click="StopButton_Click"/>
+                                    <Button x:Name="DetailStopButton" Content="Shut Down" Click="StopButton_Click" ToolTipService.ShowOnDisabled="True"/>
                                     <Button x:Name="DetailForceStopButton" Content="Force Stop" Click="ForceStopButton_Click" Background="{StaticResource DangerBg}"/>
                                     <Rectangle Width="1" Fill="{StaticResource CardBorder}" Margin="4,2,12,2"/>
                                     <Button x:Name="DetailEditButton" Content="Edit" Click="EditButton_Click"/>

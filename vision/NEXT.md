@@ -748,3 +748,17 @@ before this incident, by construction (the rule requires the decoded
 path to be under `%TEMP%` AND contain `UHPSelfTestData`/`selftest`/the
 live `UHP_DATA_DIR`), but that invariant now has an explicit test
 instead of only ever being implied by the matching rule's own shape.
+
+## Open item: dark title bar on Windows 11
+
+Noticed 2026-12-17 while manually testing #36 on `main`: every app
+window's own title bar is still the light/default OS chrome, while
+the window's own content is already dark (`WindowBg` etc. throughout
+`App.xaml`) - visibly inconsistent on Windows 11. Windows 11 supports
+a dark title bar via `DwmSetWindowAttribute` with
+`DWMWA_USE_IMMERSIVE_DARK_MODE` (attribute `20`, or `19` on older
+Windows 10 builds) - not implemented yet, not scoped to any PR so far.
+Would need a small P/Invoke call per `Window` (`MainWindow`,
+`ConsoleWindow`, every dialog) once its `HWND` exists
+(`SourceInitialized` or right after `Show`/`ShowDialog`), consistently
+across the whole app rather than one window at a time.
