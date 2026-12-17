@@ -1,0 +1,200 @@
+<UserControl x:Class="UHP.Desktop.ClassicEditor"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{StaticResource WindowBg}">
+    <UserControl.Resources>
+        <!-- Two-way segmented choice (Disk new/existing, Firmware BIOS/
+             UEFI) - vision/ux-design/Classic.dc.html's own pill-button
+             pair, built from two mutually exclusive RadioButtons (one
+             GroupName each pair) rather than a ToggleButton pair, so
+             "exactly one of these two is always selected" is enforced by
+             WPF itself instead of by hand in code-behind. -->
+        <Style x:Key="SegmentedLeft" TargetType="RadioButton">
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource SubtleFocusVisual}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bg" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" CornerRadius="5,0,0,5" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="{StaticResource Accent}"/>
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SegmentedRight" TargetType="RadioButton" BasedOn="{StaticResource SegmentedLeft}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bg" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1,1,1,1" CornerRadius="0,5,5,0" Padding="{TemplateBinding Padding}" Margin="-1,0,0,0">
+                            <ContentPresenter HorizontalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="{StaticResource Accent}"/>
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="FieldLabel2" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+        </Style>
+        <Style x:Key="HintText2" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextDim}"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,4,0,0"/>
+        </Style>
+        <Style x:Key="FieldError" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#F08080"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,4,0,0"/>
+            <Setter Property="Visibility" Value="Collapsed"/>
+        </Style>
+    </UserControl.Resources>
+
+    <StackPanel Margin="4" MaxWidth="560">
+        <TextBlock Text="Basic settings" FontSize="18" FontWeight="Bold" Margin="0,0,0,16"/>
+
+        <StackPanel Margin="0,0,0,14">
+            <TextBlock Text="Name" Style="{StaticResource FieldLabel2}"/>
+            <TextBox x:Name="NameBox"/>
+            <TextBlock Text="Must be unique. A new Environment gets a numbered default such as &quot;Operating system 3&quot;." Style="{StaticResource HintText2}"/>
+            <TextBlock x:Name="NameErrorText" Style="{StaticResource FieldError}"/>
+        </StackPanel>
+
+        <StackPanel Margin="0,0,0,14">
+            <TextBlock Text="Description" Style="{StaticResource FieldLabel2}"/>
+            <TextBox x:Name="DescriptionBox" AcceptsReturn="True" TextWrapping="Wrap" Height="50"/>
+        </StackPanel>
+
+        <StackPanel Margin="0,0,0,14">
+            <TextBlock Text="Installation media (ISO)" Style="{StaticResource FieldLabel2}"/>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="IsoBox" Grid.Column="0"/>
+                <Button x:Name="IsoBrowseButton" Grid.Column="1" Content="Browse..." Click="IsoBrowseButton_Click"/>
+            </Grid>
+        </StackPanel>
+
+        <StackPanel Margin="0,0,0,14">
+            <TextBlock Text="Disk" Style="{StaticResource FieldLabel2}"/>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                <RadioButton x:Name="DiskNewRadio" GroupName="DiskMode" Content="Create new disk" Style="{StaticResource SegmentedLeft}" Checked="DiskModeRadio_Checked"/>
+                <RadioButton x:Name="DiskExistingRadio" GroupName="DiskMode" Content="Use existing disk" Style="{StaticResource SegmentedRight}" Checked="DiskModeRadio_Checked"/>
+            </StackPanel>
+            <StackPanel x:Name="DiskNewPanel" Orientation="Horizontal" Visibility="Visible">
+                <Button x:Name="DiskCreateButton" Content="Create disk..." Click="DiskCreateButton_Click"/>
+                <TextBlock x:Name="DiskCreatedText" Style="{StaticResource HintText2}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+            <Grid x:Name="DiskExistingPanel" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="DiskPathBox" Grid.Column="0"/>
+                <Button x:Name="DiskBrowseButton" Grid.Column="1" Content="Browse..." Click="DiskBrowseButton_Click"/>
+            </Grid>
+        </StackPanel>
+
+        <Grid Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="16"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="Memory (MB)" Style="{StaticResource FieldLabel2}"/>
+                <TextBox x:Name="MemoryBox"/>
+                <TextBlock x:Name="MemoryErrorText" Style="{StaticResource FieldError}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="CPU cores" Style="{StaticResource FieldLabel2}"/>
+                <TextBox x:Name="CpuBox"/>
+                <TextBlock x:Name="CpuErrorText" Style="{StaticResource FieldError}"/>
+            </StackPanel>
+        </Grid>
+
+        <StackPanel Margin="0,0,0,14">
+            <TextBlock Text="Firmware" Style="{StaticResource FieldLabel2}"/>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                <RadioButton x:Name="BiosRadio" GroupName="Firmware" Content="BIOS" Style="{StaticResource SegmentedLeft}" Checked="FirmwareRadio_Checked"/>
+                <RadioButton x:Name="UefiRadio" GroupName="Firmware" Content="UEFI" Style="{StaticResource SegmentedRight}" Checked="FirmwareRadio_Checked"/>
+            </StackPanel>
+            <TextBlock x:Name="FirmwareHintText" Style="{StaticResource HintText2}" Margin="0"/>
+        </StackPanel>
+
+        <CheckBox x:Name="NetworkCheckBox" Margin="0,0,0,14" VerticalContentAlignment="Center">
+            <TextBlock TextWrapping="Wrap">
+                <Run Text="Connect to network" FontWeight="SemiBold"/>
+                <Run Text=" - internet through NAT, no setup needed" Foreground="{StaticResource TextDim}"/>
+            </TextBlock>
+        </CheckBox>
+
+        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,14">
+            <TextBlock x:Name="AutoSummaryText" FontSize="11" Foreground="{StaticResource TextDim}" TextWrapping="Wrap"/>
+        </Border>
+
+        <ToggleButton x:Name="AdvancedToggle" Margin="0,0,0,10" Padding="12,10" HorizontalContentAlignment="Left" Click="AdvancedToggle_Click">
+            <StackPanel>
+                <TextBlock x:Name="AdvancedToggleLabel" Text="Show advanced" FontWeight="SemiBold"/>
+                <TextBlock Text="Machine type, accelerator, display, boot order, extra arguments" Style="{StaticResource HintText2}"/>
+            </StackPanel>
+        </ToggleButton>
+
+        <Border x:Name="AdvancedPanel" Visibility="Collapsed" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" CornerRadius="6" Padding="14" Margin="0,0,0,14">
+            <StackPanel>
+                <StackPanel Margin="0,0,0,10">
+                    <TextBlock Text="Engine" Style="{StaticResource FieldLabel2}"/>
+                    <TextBox Text="QEMU" IsReadOnly="True" Opacity="0.7"/>
+                </StackPanel>
+                <StackPanel Margin="0,0,0,10">
+                    <TextBlock Text="Machine type" Style="{StaticResource FieldLabel2}"/>
+                    <TextBox x:Name="MachineTypeBox"/>
+                </StackPanel>
+                <StackPanel Margin="0,0,0,10">
+                    <TextBlock Text="Accelerator" Style="{StaticResource FieldLabel2}"/>
+                    <ComboBox x:Name="AcceleratorCombo">
+                        <ComboBoxItem Content="tcg"/>
+                        <ComboBoxItem Content="whpx"/>
+                    </ComboBox>
+                </StackPanel>
+                <StackPanel Margin="0,0,0,10">
+                    <TextBlock Text="Display" Style="{StaticResource FieldLabel2}"/>
+                    <ComboBox x:Name="DisplayCombo">
+                        <ComboBoxItem Content="gtk"/>
+                        <ComboBoxItem Content="sdl"/>
+                        <ComboBoxItem Content="console"/>
+                        <ComboBoxItem Content="vnc"/>
+                    </ComboBox>
+                </StackPanel>
+                <StackPanel Margin="0,0,0,10">
+                    <TextBlock Text="Boot order" Style="{StaticResource FieldLabel2}"/>
+                    <TextBox x:Name="BootOrderBox"/>
+                    <TextBlock Text="c = disk first, d = CD-ROM first, n = network" Style="{StaticResource HintText2}"/>
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="Extra arguments" Style="{StaticResource FieldLabel2}"/>
+                    <TextBox x:Name="ExtraArgsBox" AcceptsReturn="True" TextWrapping="Wrap" Height="50"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <TextBlock x:Name="GeneralErrorText" Style="{StaticResource FieldError}"/>
+    </StackPanel>
+</UserControl>
