@@ -1136,6 +1136,15 @@ public partial class MainWindow : Window
         {
             VmList.Focus();
             VmList.ScrollIntoView(item);
+            // ScrollIntoView only schedules the row's own container to be
+            // generated - it does not exist yet the instant this call
+            // returns. Without forcing that layout pass to finish right
+            // here, BeginEdit() below runs before the container (and
+            // therefore the editable TextBox it would create) exists, so
+            // it silently does nothing beyond the cell-selection highlight
+            // - exactly the "dashed box, but nothing to type into" symptom
+            // reported manually testing #37.
+            VmList.UpdateLayout();
             VmList.CurrentCell = new DataGridCellInfo(item, NameColumn);
             VmList.BeginEdit();
         }), System.Windows.Threading.DispatcherPriority.Background);
