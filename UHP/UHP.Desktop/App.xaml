@@ -276,8 +276,21 @@
                                 <Setter TargetName="Bg" Property="Background" Value="{StaticResource Accent}"/>
                                 <Setter Property="Foreground" Value="White"/>
                             </Trigger>
+                            <!-- Foreground alone (TextDim) read as barely
+                                 different from the enabled #F1F1F1 at a
+                                 glance - a context-menu Shut Down/Force
+                                 Stop disabled for a stopped VM looked the
+                                 same as an enabled one even though the
+                                 click itself was already correctly blocked
+                                 (IsEnabled=False always blocks Click,
+                                 template or not). Opacity 0.4 matches the
+                                 Button style's own identical disabled
+                                 trigger just above, so a disabled toolbar
+                                 button and a disabled context-menu item now
+                                 read the same way. -->
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Foreground" Value="{StaticResource TextDim}"/>
+                                <Setter Property="Opacity" Value="0.4"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
