@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
 using UHP.Core.Services;
-using MessageBox = System.Windows.MessageBox;
 using SaveFileDialog = Microsoft.Win32.SaveFileDialog;
 
 namespace UHP.Desktop;
@@ -80,10 +79,10 @@ public partial class CreateDiskWindow : Window
                 CreateButton.IsEnabled = false;
                 return;
             }
-            var confirm = MessageBox.Show(this,
+            var confirmed = ConfirmDialog.ShowYesNo(this,
                 $"{path} already exists and is not used by any Environment.\n\nOverwrite it?",
-                "File already exists", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-            if (confirm != MessageBoxResult.Yes)
+                "File already exists");
+            if (!confirmed)
             {
                 ValidationText.Text = $"{path} already exists - choose a different name, or confirm overwriting it again.";
                 CreateButton.IsEnabled = false;

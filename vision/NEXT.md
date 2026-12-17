@@ -645,6 +645,21 @@ problem is only that Power On today picks between the two implicitly,
 based on which widget was clicked, not based on anything the user
 actually chose.
 
+**Resolved (2026-12-16, `fix/vm-list-navigation`, UX-2's own PR 1):**
+double-click in the main table opening the detail page (option (b)
+above) turned out to already be in place since before PR #19, just
+never reflected here. The remaining half - Power On picking between a
+separate window and the existing tab depending on which part of the UI
+was clicked - is fixed by removing the auto-open entirely: Power On
+never opens a console window on its own any more, from either the list
+or the detail page. The Console button/context-menu item is now the
+one way to reach it from the list - it opens the detail page (the same
+`OpenDetailPageFor` helper double-click already used) with the Console
+tab selected, instead of popping a separate `ConsoleWindow`.
+`ConsolePopOutButton` (the Console tab's own "Pop out" button) is
+unchanged - still the one deliberate way to get a second, separate
+window once already on that tab.
+
 ## Known issue: a one-off flake in the riscv-emu-vs-QEMU UART-matching SelfTest check
 
 Observed 2026-12-12 while running `UHP.SelfTest` directly (not via
@@ -733,3 +748,17 @@ before this incident, by construction (the rule requires the decoded
 path to be under `%TEMP%` AND contain `UHPSelfTestData`/`selftest`/the
 live `UHP_DATA_DIR`), but that invariant now has an explicit test
 instead of only ever being implied by the matching rule's own shape.
+
+## Open item: dark title bar on Windows 11
+
+Noticed 2026-12-17 while manually testing #36 on `main`: every app
+window's own title bar is still the light/default OS chrome, while
+the window's own content is already dark (`WindowBg` etc. throughout
+`App.xaml`) - visibly inconsistent on Windows 11. Windows 11 supports
+a dark title bar via `DwmSetWindowAttribute` with
+`DWMWA_USE_IMMERSIVE_DARK_MODE` (attribute `20`, or `19` on older
+Windows 10 builds) - not implemented yet, not scoped to any PR so far.
+Would need a small P/Invoke call per `Window` (`MainWindow`,
+`ConsoleWindow`, every dialog) once its `HWND` exists
+(`SourceInitialized` or right after `Show`/`ShowDialog`), consistently
+across the whole app rather than one window at a time.

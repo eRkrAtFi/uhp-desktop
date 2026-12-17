@@ -221,7 +221,15 @@
                             <StackPanel Orientation="Horizontal">
                                 <Button x:Name="NewButton" Content="＋ New Environment" Click="NewButton_Click" Background="{StaticResource Accent}" Foreground="White" BorderThickness="0"/>
                                 <Button x:Name="StartButton" Content="▶  Power On" Click="StartButton_Click" Background="{StaticResource SuccessBg}"/>
-                                <Button x:Name="StopButton" Content="Shut Down" Click="StopButton_Click"/>
+                                <!-- ToolTipService.ShowOnDisabled: WPF never
+                                     shows a ToolTip on a disabled element by
+                                     default - without this, RefreshToolbarState's
+                                     own "no graceful shutdown" explanation
+                                     (set via this button's own ToolTip
+                                     property) would never actually be seen,
+                                     exactly when it is disabled and therefore
+                                     most needed. -->
+                                <Button x:Name="StopButton" Content="Shut Down" Click="StopButton_Click" ToolTipService.ShowOnDisabled="True"/>
                                 <Button x:Name="ForceStopButton" Content="Force Stop" Click="ForceStopButton_Click" Background="{StaticResource DangerBg}"/>
                                 <Button x:Name="ConsoleButton" Content="Console" Click="ConsoleButton_Click"/>
                                 <Rectangle Width="1" Fill="{StaticResource CardBorder}" Margin="4,2,12,2"/>
@@ -244,12 +252,19 @@
                                     <MenuItem x:Name="CtxNewItem" Header="Create Environment" Click="NewButton_Click"/>
                                     <Separator x:Name="CtxSeparator1"/>
                                     <MenuItem x:Name="CtxStartItem" Header="Power On" Click="StartButton_Click"/>
-                                    <MenuItem x:Name="CtxStopItem" Header="Shut Down" Click="StopButton_Click"/>
+                                    <MenuItem x:Name="CtxStopItem" Header="Shut Down" Click="StopButton_Click" ToolTipService.ShowOnDisabled="True"/>
                                     <MenuItem x:Name="CtxForceStopItem" Header="Force Stop" Click="ForceStopButton_Click"/>
                                     <MenuItem x:Name="CtxConsoleItem" Header="Console" Click="ConsoleButton_Click"/>
                                     <Separator x:Name="CtxSeparator2"/>
                                     <MenuItem x:Name="CtxEditItem" Header="Edit" Click="EditButton_Click"/>
                                     <MenuItem x:Name="CtxDeleteItem" Header="Delete" Click="DeleteButton_Click"/>
+                                    <!-- Only for an Environment with Firmware.UefiProfile set - same
+                                         condition as the General card's own ResetUefiVariablesButton,
+                                         same full text ("Reset UEFI variables", not abbreviated), same
+                                         click handler (ResetUefiVariablesButton_Click already reads
+                                         SelectedItem, not sender, so it works unchanged from either
+                                         place). -->
+                                    <MenuItem x:Name="CtxResetUefiItem" Header="Reset UEFI variables" Click="ResetUefiVariablesButton_Click"/>
                                 </ContextMenu>
                             </DataGrid.ContextMenu>
                             <DataGrid.Columns>
@@ -323,7 +338,7 @@
                                      ConsoleButton is unrelated and unchanged. -->
                                 <StackPanel Orientation="Horizontal">
                                     <Button x:Name="DetailStartButton" Content="▶  Power On" Click="StartButton_Click" Background="{StaticResource SuccessBg}"/>
-                                    <Button x:Name="DetailStopButton" Content="Shut Down" Click="StopButton_Click"/>
+                                    <Button x:Name="DetailStopButton" Content="Shut Down" Click="StopButton_Click" ToolTipService.ShowOnDisabled="True"/>
                                     <Button x:Name="DetailForceStopButton" Content="Force Stop" Click="ForceStopButton_Click" Background="{StaticResource DangerBg}"/>
                                     <Rectangle Width="1" Fill="{StaticResource CardBorder}" Margin="4,2,12,2"/>
                                     <Button x:Name="DetailEditButton" Content="Edit" Click="EditButton_Click"/>
@@ -335,7 +350,7 @@
                         <!-- First TabControl in the app - styled against App.xaml's existing
                              Accent/TextDim/CardBorder brushes to match Console.dc.html's own
                              underline-on-selected tab look, not a new palette. -->
-                        <TabControl Background="Transparent" BorderThickness="0" Padding="0">
+                        <TabControl x:Name="VmDetailTabControl" Background="Transparent" BorderThickness="0" Padding="0">
                             <TabControl.Resources>
                                 <Style TargetType="TabItem">
                                     <Setter Property="Foreground" Value="{StaticResource TextDim}"/>
@@ -567,7 +582,7 @@
                                  scrolled). DetailConsoleTerminal is attached once per selected VM in
                                  code-behind (NavigatorTree_SelectedItemChanged), regardless of which
                                  tab is active, same lifecycle the old ConsolePreviewTerminal had. -->
-                            <TabItem Header="Console">
+                            <TabItem x:Name="ConsoleTabItem" Header="Console">
                                 <Grid Margin="28,14,28,16">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto"/>
@@ -831,6 +846,22 @@
                                          feedback; see RemoveDiskButton_Click's own remarks). -->
                                     <Button x:Name="RemoveDiskButton" Content="Remove from list" Click="RemoveDiskButton_Click"/>
                                 </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <!-- RecycleBin.Delete's own fallback for app-managed
+                             state (AppPaths.TrashDir) and for a disk image
+                             (its own local <folder>\.uhp-trash) when the
+                             real Windows Recycle Bin is not usable - fully
+                             recoverable, but otherwise invisible anywhere in
+                             this app (vision/NEXT.md's own "show the app-
+                             trash's own size" open item). -->
+                        <Border x:Name="AppTrashCard" DockPanel.Dock="Top" Background="{StaticResource PanelBg}" Padding="16,10"
+                                BorderBrush="{StaticResource CardBorder}" BorderThickness="0,0,0,1">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="App trash:" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="AppTrashSizeText" Text="0 MB" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                                <Button x:Name="OpenAppTrashButton" Content="Open" Click="OpenAppTrashButton_Click"/>
+                                <Button x:Name="EmptyAppTrashButton" Content="Empty" Click="EmptyAppTrashButton_Click" Background="{StaticResource DangerBg}"/>
                             </StackPanel>
                         </Border>
                         <DataGrid x:Name="DiskList" Margin="0" SelectionChanged="DiskList_SelectionChanged"

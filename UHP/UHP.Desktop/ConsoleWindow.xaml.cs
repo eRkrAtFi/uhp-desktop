@@ -1,7 +1,6 @@
 using System.Windows;
 using UHP.Core.Models;
 using UHP.Core.Services;
-using MessageBox = System.Windows.MessageBox;
 
 namespace UHP.Desktop;
 
@@ -143,9 +142,9 @@ public partial class ConsoleWindow : Window
 
     private void ForceStopButton_Click(object sender, RoutedEventArgs e)
     {
-        var result = MessageBox.Show(this, $"Force-terminate '{_vm.Name}'? This is equivalent to pulling the power cord.",
-            "Force Stop", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-        if (result != MessageBoxResult.Yes) return;
+        var confirmed = ConfirmDialog.ShowYesNo(this, $"Force-terminate '{_vm.Name}'? This is equivalent to pulling the power cord.",
+            "Force Stop");
+        if (!confirmed) return;
 
         _source.ForceStop(_vm);
     }
