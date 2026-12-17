@@ -71,6 +71,12 @@ public class VmListItem : INotifyPropertyChanged
     /// never needs to react to anything beyond RefreshFromConfig.</summary>
     public bool HasUefiProfile => !string.IsNullOrWhiteSpace(Config.Firmware.UefiProfile);
 
+    /// <summary>The General card's own Description row only shows up at
+    /// all once one has actually been written - EnvironmentConfig.Description
+    /// defaults to "" for every pre-existing Environment, and an empty
+    /// row with nothing to read would just be noise.</summary>
+    public bool HasDescription => !string.IsNullOrWhiteSpace(Config.Description);
+
     /// <summary>Where this Environment's own UEFI NVRAM file lives (or
     /// will, once it first starts) - see AppPaths.NvramDir's own remarks.
     /// Computed, not read from disk: shown even before the file exists.</summary>
@@ -274,6 +280,7 @@ public class VmListItem : INotifyPropertyChanged
         Raise(nameof(CpuCores));
         Raise(nameof(Accelerator));
         Raise(nameof(HasUefiProfile));
+        Raise(nameof(HasDescription));
     }
 
     public void ClearResourceUsage()

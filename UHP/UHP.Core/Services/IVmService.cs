@@ -59,6 +59,14 @@ public interface IVmService : IConsoleSource, IDisposable
     /// message up front instead of an exception.</summary>
     bool IsReadOnlyNewerSchema(EnvironmentConfig vm);
 
+    /// <summary>Case-insensitive, optionally excluding one Environment's
+    /// own Id (for a rename/edit check against every *other* Environment).</summary>
+    bool IsNameTaken(string name, string? excludeId = null);
+
+    /// <summary>baseName itself if free, else the first free "baseName 2",
+    /// "baseName 3", ... .</summary>
+    string SuggestEnvironmentName(string baseName);
+
     /// <summary>A new EnvironmentConfig of the given Kind, with that engine's own
     /// sensible defaults already applied (e.g. riscv-emu's 512 MB default,
     /// which is sized for it, not inherited from EnvironmentConfig's own class
