@@ -780,6 +780,40 @@ does not touch this code at all. Re-running `finish.ps1` immediately
 after (same commit, no changes) passed clean - also consistent with a
 race, not a deterministic regression.
 
+**Second occurrence, 2026-12-18, `finish.ps1` on `feature/environment-
+naming` (commit `535aa39`, the F2-rename `UpdateLayout()` fix - again a
+pure WPF/`MainWindow.xaml.cs` change nowhere near console capture).**
+The captured riscv-emu buffer this time:
+
+```
+riscv-emu: virtio-net attached (user-mode NAT: guest=10.0.2.15 gw/dns=10.0.2.2)
+riscv-emu: loaded .../hello.elf segment 0 at 0x80000000 (600 bytes, 0 bss)
+hello from bare-metal RISC-V
+criscv-emu: loaded .../hello.elf segment 1 at 0x80000258 (39 bytes, 0 bss)
+riscv-emu: loaded .../hello.elf segment 2 at 0x80000280 (0 bytes, 8192 bss)
+ount=0
+count=1
+count=2
+count=3
+count=4
+```
+
+Checked explicitly whether this means an actual byte was lost from the
+guest's own UART stream (not just reordered) - it was not: the "c" that
+should start "count=0" is not missing, it is displaced *earlier*,
+landing right after the banner and right before the "segment 1"
+diagnostic line (`...RISC-V\nc` + `riscv-emu: loaded...segment 1...`).
+Reassembling just the guest's own characters in order (ignoring every
+interleaved diagnostic line) reproduces the full, correct
+`hello from bare-metal RISC-V\ncount=0\ncount=1\ncount=2\ncount=3\ncount=4\n`
+with nothing missing - same as the first occurrence above, where
+`hello from bar` + diagnostic + `e-metal RISC-V` also lost no
+characters, only reordered them around the splice point. Both
+occurrences are consistent with the same already-identified root cause
+(the two unsynchronized pumps racing to append to the same buffer) and
+with reordering, not data loss, being this bug's actual failure mode -
+not a second, more serious bug.
+
 ## Known issue: eth0/DHCP boot-time timing - not changing the 20s limit without data
 
 Also observed 2026-12-17, same `finish.ps1` run described above (and
