@@ -32,7 +32,14 @@
             <StackPanel>
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="Operating system" FontWeight="Bold" FontSize="14"/>
-                    <Border Background="#23405C" CornerRadius="99" Padding="8,1" Margin="10,0,0,0" VerticalAlignment="Center">
+                    <!-- CornerRadius="10", not "99" - a radius far bigger
+                         than this Border's own actual rendered height
+                         (~16px) rendered with a visibly blurred/jagged
+                         curve (user-reported 2026-12-18); matches
+                         VmCountBadge's own working pill badge elsewhere
+                         (MainWindow.xaml), which uses a radius sized to
+                         its own height instead of an arbitrarily large one. -->
+                    <Border Background="#23405C" CornerRadius="10" Padding="8,1" Margin="10,0,0,0" VerticalAlignment="Center" SnapsToDevicePixels="True">
                         <TextBlock Text="Recommended" FontSize="10" Foreground="#BFE0FB"/>
                     </Border>
                 </StackPanel>

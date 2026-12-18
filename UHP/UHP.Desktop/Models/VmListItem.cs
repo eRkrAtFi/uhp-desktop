@@ -26,6 +26,17 @@ public class VmListItem : INotifyPropertyChanged
 
     public EnvironmentConfig Config { get; }
 
+    /// <summary>True from New Environment's own card pick until this
+    /// Environment's first successful Save - nothing has been written to
+    /// disk yet (MainWindow.NewButton_Click no longer calls
+    /// IVmService.Save itself, see its own remarks: a New Environment
+    /// card used to create a saved file immediately, even if the user
+    /// then hit Cancel/navigated away without ever saving, user-reported
+    /// 2026-12-18). While this is true, ConfirmLeavingDirtySettings's own
+    /// Discard case removes this item outright instead of rebuilding its
+    /// Settings tab - there is nothing on disk to "go back to."</summary>
+    public bool IsNewUnsaved { get; set; }
+
     public VmListItem(EnvironmentConfig config, IVmService vmService)
     {
         Config = config;

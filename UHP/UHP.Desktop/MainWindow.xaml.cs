@@ -578,16 +578,21 @@ public partial class MainWindow : Window
         }
 
         // No second, separate "configure before it exists" dialog any more
-        // (EnvironmentEditWindow, removed in UX-2 PR 4 item 5) - the new
-        // Environment is created with its card's own defaults right away,
-        // then its Settings tab (the same Classic/Developer editor Edit
-        // uses) opens immediately so filling it in still feels like one
-        // continuous action.
-        _vmService.Save(vm);
-        var newItem = new VmListItem(vm, _vmService);
+        // (EnvironmentEditWindow, removed in UX-2 PR 4 item 5) - its
+        // Settings tab (the same Classic/Developer editor Edit uses)
+        // opens immediately so filling it in still feels like one
+        // continuous action. Not actually saved yet, though (user-
+        // reported 2026-12-18: picking a card used to write a file right
+        // away, so Cancel/navigating away without ever saving still left
+        // a stray Environment behind) - IsNewUnsaved makes
+        // ConfirmLeavingDirtySettings's own Discard case remove this item
+        // outright instead of rebuilding its Settings tab, and
+        // TryApplySettingsEditor's first successful Save is what actually
+        // calls IVmService.Save and records the "created" task for the
+        // first time.
+        var newItem = new VmListItem(vm, _vmService) { IsNewUnsaved = true };
         _items.Add(newItem);
         RefreshSummary();
-        _vmService.RecordTask("Create Environment", vm.Name, true, $"Created Environment '{vm.Name}'.");
 
         // VirtualMachinesNode.UpdateLayout() forces its new TreeViewItem
         // container to actually exist before OpenDetailPageFor looks for
@@ -598,6 +603,10 @@ public partial class MainWindow : Window
         VirtualMachinesNode.UpdateLayout();
         OpenDetailPageFor(newItem);
         SettingsTabItem.IsSelected = true;
+        // Starts dirty unconditionally - an unsaved draft is itself the
+        // thing that needs an explicit Save/Discard decision, even before
+        // any field is actually edited from its own defaults.
+        _settingsDirty = true;
     }
 
     /// <summary>Opens this VM's Settings tab (the same Classic/Developer
@@ -1395,7 +1404,15 @@ public partial class MainWindow : Window
         if (!applied) return false;
         _vmService.Save(item.Config);
         item.RefreshFromConfig();
-        _vmService.RecordTask("Edit Environment", item.Config.Name, true, $"Saved Environment '{item.Config.Name}'.");
+        if (item.IsNewUnsaved)
+        {
+            item.IsNewUnsaved = false;
+            _vmService.RecordTask("Create Environment", item.Config.Name, true, $"Created Environment '{item.Config.Name}'.");
+        }
+        else
+        {
+            _vmService.RecordTask("Edit Environment", item.Config.Name, true, $"Saved Environment '{item.Config.Name}'.");
+        }
         _settingsDirty = false;
         return true;
     }
@@ -1430,19 +1447,36 @@ public partial class MainWindow : Window
         if (!_settingsDirty || _settingsHostedVmId == null) return true;
         var hostedItem = _items.FirstOrDefault(i => i.Config.Id == _settingsHostedVmId);
         var name = hostedItem?.Config.Name ?? "this Environment";
-        var result = SaveDiscardCancelDialog.Show(this,
-            $"'{name}' has unsaved Settings changes. Save them before leaving?", "Unsaved changes");
+        var message = hostedItem?.IsNewUnsaved == true
+            ? $"'{name}' has not been created yet. Save it now, or discard it?"
+            : $"'{name}' has unsaved Settings changes. Save them before leaving?";
+        var result = SaveDiscardCancelDialog.Show(this, message, "Unsaved changes");
         switch (result)
         {
             case SaveDiscardCancelResult.Cancel:
                 return false;
             case SaveDiscardCancelResult.Discard:
-                // Rebuilds fresh rather than just clearing the flag - the
-                // controls themselves still show whatever was typed in
-                // otherwise, which would reappear the next time this same
-                // VM's Settings tab is shown even though the user just
-                // chose to discard it.
-                if (hostedItem != null) BuildSettingsTab(hostedItem);
+                if (hostedItem is { IsNewUnsaved: true })
+                {
+                    // Never actually saved (NewButton_Click's own
+                    // remarks) - nothing on disk to "go back to," so
+                    // Discard removes it outright instead of rebuilding
+                    // its Settings tab.
+                    _items.Remove(hostedItem);
+                    RefreshSummary();
+                    _settingsHostedVmId = null;
+                    _settingsEditor = null;
+                    _settingsDirty = false;
+                }
+                else if (hostedItem != null)
+                {
+                    // Rebuilds fresh rather than just clearing the flag -
+                    // the controls themselves still show whatever was
+                    // typed in otherwise, which would reappear the next
+                    // time this same VM's Settings tab is shown even
+                    // though the user just chose to discard it.
+                    BuildSettingsTab(hostedItem);
+                }
                 return true;
             case SaveDiscardCancelResult.Save:
                 if (hostedItem == null) return false;

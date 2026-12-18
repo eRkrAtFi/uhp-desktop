@@ -176,8 +176,8 @@
                     <TextBlock Text="Bare-metal ELF" Style="{StaticResource FieldLabel3}"/>
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <TextBox x:Name="ElfPathBox" Grid.Column="0"/>
-                        <Button Grid.Column="1" Content="Browse..." Click="ElfBrowseButton_Click"/>
+                        <TextBox x:Name="ElfPathBox" Grid.Column="0" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" Content="Browse..." Click="ElfBrowseButton_Click" VerticalAlignment="Center"/>
                     </Grid>
                     <TextBlock x:Name="ElfErrorText" Style="{StaticResource FieldError2}"/>
                 </StackPanel>
@@ -186,8 +186,8 @@
                     <TextBlock Text="UEFI application (.efi)" Style="{StaticResource FieldLabel3}"/>
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <TextBox x:Name="EfiPathBox" Grid.Column="0"/>
-                        <Button Grid.Column="1" Content="Browse..." Click="EfiBrowseButton_Click"/>
+                        <TextBox x:Name="EfiPathBox" Grid.Column="0" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" Content="Browse..." Click="EfiBrowseButton_Click" VerticalAlignment="Center"/>
                     </Grid>
                     <TextBlock Text="Leave empty to land in the UEFI Shell instead - also a valid Environment." Style="{StaticResource HintText3}"/>
                 </StackPanel>
@@ -196,8 +196,8 @@
                     <TextBlock Text="Kernel Image" Style="{StaticResource FieldLabel3}"/>
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <TextBox x:Name="KernelPathBox" Grid.Column="0"/>
-                        <Button Grid.Column="1" Content="Browse..." Click="KernelBrowseButton_Click"/>
+                        <TextBox x:Name="KernelPathBox" Grid.Column="0" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" Content="Browse..." Click="KernelBrowseButton_Click" VerticalAlignment="Center"/>
                     </Grid>
                     <TextBlock x:Name="KernelErrorText" Style="{StaticResource FieldError2}"/>
                 </StackPanel>
@@ -205,8 +205,8 @@
                     <TextBlock Text="Initrd / initramfs" Style="{StaticResource FieldLabel3}"/>
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <TextBox x:Name="InitrdPathBox" Grid.Column="0"/>
-                        <Button Grid.Column="1" Content="Browse..." Click="InitrdBrowseButton_Click"/>
+                        <TextBox x:Name="InitrdPathBox" Grid.Column="0" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" Content="Browse..." Click="InitrdBrowseButton_Click" VerticalAlignment="Center"/>
                     </Grid>
                 </StackPanel>
                 <StackPanel x:Name="KernelCmdlinePanel" Margin="0,0,0,10">
@@ -223,8 +223,8 @@
                     <TextBlock Text="Disk image" Style="{StaticResource FieldLabel3}"/>
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <TextBox x:Name="DiskPathBox" Grid.Column="0"/>
-                        <Button Grid.Column="1" Content="Browse..." Click="DiskBrowseButton_Click"/>
+                        <TextBox x:Name="DiskPathBox" Grid.Column="0" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" Content="Browse..." Click="DiskBrowseButton_Click" VerticalAlignment="Center"/>
                     </Grid>
                     <TextBlock x:Name="DiskErrorText" Style="{StaticResource FieldError2}"/>
                 </StackPanel>
@@ -232,8 +232,8 @@
                     <TextBlock Text="CD-ROM / ISO" Style="{StaticResource FieldLabel3}"/>
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <TextBox x:Name="CdromPathBox" Grid.Column="0"/>
-                        <Button Grid.Column="1" Content="Browse..." Click="CdromBrowseButton_Click"/>
+                        <TextBox x:Name="CdromPathBox" Grid.Column="0" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" Content="Browse..." Click="CdromBrowseButton_Click" VerticalAlignment="Center"/>
                     </Grid>
                 </StackPanel>
                 <StackPanel x:Name="BootOrderPanel">
@@ -271,16 +271,16 @@
                                 <TextBlock Text="Firmware / BIOS" Style="{StaticResource FieldLabel3}"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <TextBox x:Name="FirmwarePathBox" Grid.Column="0"/>
-                                    <Button Grid.Column="1" Content="Browse..." Click="FirmwarePathBrowseButton_Click"/>
+                                    <TextBox x:Name="FirmwarePathBox" Grid.Column="0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Content="Browse..." Click="FirmwarePathBrowseButton_Click" VerticalAlignment="Center"/>
                                 </Grid>
                             </StackPanel>
                             <StackPanel x:Name="UefiCodePanel" Margin="0,0,0,8">
                                 <TextBlock Text="UEFI code (OVMF_CODE.fd)" Style="{StaticResource FieldLabel3}"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <TextBox x:Name="UefiCodePathBox" Grid.Column="0"/>
-                                    <Button Grid.Column="1" Content="Browse..." Click="UefiCodeBrowseButton_Click"/>
+                                    <TextBox x:Name="UefiCodePathBox" Grid.Column="0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Content="Browse..." Click="UefiCodeBrowseButton_Click" VerticalAlignment="Center"/>
                                 </Grid>
                                 <TextBlock x:Name="UefiCodeErrorText" Style="{StaticResource FieldError2}"/>
                             </StackPanel>
@@ -288,8 +288,8 @@
                                 <TextBlock Text="UEFI vars template (OVMF_VARS.fd)" Style="{StaticResource FieldLabel3}"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <TextBox x:Name="UefiVarsPathBox" Grid.Column="0"/>
-                                    <Button Grid.Column="1" Content="Browse..." Click="UefiVarsBrowseButton_Click"/>
+                                    <TextBox x:Name="UefiVarsPathBox" Grid.Column="0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Content="Browse..." Click="UefiVarsBrowseButton_Click" VerticalAlignment="Center"/>
                                 </Grid>
                                 <TextBlock x:Name="UefiVarsErrorText" Style="{StaticResource FieldError2}"/>
                             </StackPanel>

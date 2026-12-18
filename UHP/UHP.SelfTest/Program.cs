@@ -3964,6 +3964,24 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
     }
 }
 
+Console.WriteLine("\n--- Manual test feedback (2026-12-18): a brand-new Classic Environment with no disk/ISO attached must still Save ---");
+// Reported scenario: New Environment -> "Operating system" card -> "Create
+// new disk" left un-created, ISO left empty -> type a Description -> Save
+// silently did nothing (ClassicEditorModel's own disk-required check,
+// since removed - see its own remarks). Name/Description alone must be
+// saveable; an actually-unbootable configuration is QEMU's own problem to
+// refuse at Power On time, not this editor's to block at Save time.
+{
+    IVmService newDraftService = new VmService();
+    var freshClassicDraft = new EnvironmentConfig { EngineId = "Qemu", EditorKind = EditorKind.Classic };
+    var classicModel = ClassicEditorModel.FromConfig(freshClassicDraft);
+    Check(!classicModel.UseExistingDisk, true, "A brand-new draft's own disk mode is \"Create new disk\" (no DiskPath set yet)");
+    classicModel.Description = "test popisu";
+    var classicSaveOk = classicModel.TryApplyTo(freshClassicDraft, newDraftService, @"C:\Program Files\qemu", out var classicDraftErrorField, out var classicDraftErrorMessage);
+    Check(classicSaveOk, true, $"A brand-new Classic draft with no disk/ISO and only a Description typed in still Saves (error field {classicDraftErrorField}: {classicDraftErrorMessage})");
+    Check(freshClassicDraft.Description == "test popisu", true, "...and the Description actually took effect");
+}
+
 Console.WriteLine("\n--- Phase 6: Networking page data gathering (IVmService.GetNetworkInventory) ---");
 {
     IVmService networkService = new VmService();

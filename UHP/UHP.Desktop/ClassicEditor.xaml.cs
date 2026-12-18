@@ -213,10 +213,18 @@ public partial class ClassicEditor : UserControl
         return true;
     }
 
+    /// <summary>Also scrolls the error into view (user's explicit
+    /// request, 2026-12-18: a Save failure must not look like it silently
+    /// did nothing just because the one field the error applies to
+    /// happens to be scrolled out of the Settings tab's own ScrollViewer
+    /// at the time) - BringIntoView walks up to the nearest scrollable
+    /// ancestor on its own, so this needs no reference to that
+    /// ScrollViewer here.</summary>
     private static void ShowFieldError(TextBlock block, string message)
     {
         block.Text = message;
         block.Visibility = Visibility.Visible;
+        block.BringIntoView();
     }
 
     private static void HideFieldError(TextBlock block) => block.Visibility = Visibility.Collapsed;

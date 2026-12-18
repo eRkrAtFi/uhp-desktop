@@ -107,13 +107,13 @@ public sealed class ClassicEditorModel
             return false;
         }
 
+        // No disk/ISO required to Save (repo owner's decision, 2026-12-18:
+        // Name/Description alone should be saveable) - an Environment
+        // with neither set still Saves; Power On is where a genuinely
+        // unbootable configuration gets refused, with QEMU's own clear
+        // "no bootable device" message, not a silent block here before
+        // the user has even had a chance to attach media.
         var diskPath = DiskPath.Trim();
-        if (!UseExistingDisk && string.IsNullOrWhiteSpace(diskPath))
-        {
-            errorField = ClassicEditorField.General;
-            errorMessage = "Create a disk, or switch to \"Use existing disk\".";
-            return false;
-        }
 
         env.Name = name;
         env.Description = Description.Trim();

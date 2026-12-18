@@ -440,10 +440,13 @@ public partial class DeveloperEditor : UserControl
         return true;
     }
 
+    /// <summary>Also scrolls the error into view - see ClassicEditor's
+    /// own identical ShowFieldError remarks.</summary>
     private static void ShowFieldError(TextBlock block, string message)
     {
         block.Text = message;
         block.Visibility = Visibility.Visible;
+        block.BringIntoView();
     }
 
     private static void HideFieldError(TextBlock block) => block.Visibility = Visibility.Collapsed;

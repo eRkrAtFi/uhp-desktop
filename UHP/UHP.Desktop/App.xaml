@@ -148,6 +148,56 @@
             </Setter>
         </Style>
 
+        <!-- Plain ToggleButton (ClassicEditor's own "Show advanced",
+             DeveloperEditor's own "Override...") had no style of its own
+             at all, so it fell back to WPF's stock light-chrome/light-text
+             ToggleButton against this app's dark window background -
+             unreadable (user-reported 2026-12-18). Same dark look as the
+             implicit Button style just above, plus an Accent background
+             while checked so "Show advanced"/"Override..." visibly read
+             as toggled on - matches SegmentedLeft/SegmentedRight's own
+             IsChecked trigger elsewhere in this app. Does not affect the
+             two ToggleButtons that already set their own explicit
+             Style/Template (App.xaml's own TreeViewItem expander glyph,
+             Expander's own chrome) - an explicit Style always wins over
+             this implicit one. -->
+        <Style TargetType="ToggleButton">
+            <Setter Property="Padding" Value="12,7"/>
+            <Setter Property="Background" Value="{StaticResource CardBg}"/>
+            <Setter Property="Foreground" Value="#F1F1F1"/>
+            <Setter Property="BorderBrush" Value="{StaticResource CardBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource SubtleFocusVisual}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bg" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="{StaticResource Accent}"/>
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Opacity" Value="0.85"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- The default ComboBox ControlTemplate bakes its closed-box
              background into its own chrome instead of using
              {TemplateBinding Background}, so a plain Background setter is

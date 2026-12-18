@@ -337,13 +337,18 @@
                                      about the code - see vision/NEXT.md).
                                      Renaming is the Settings tab's own
                                      Name field for now (UX-2 PR 4). -->
-                                <DataGridTextColumn x:Name="NameColumn" Header="Name" Binding="{Binding Name}" Width="2*" IsReadOnly="True">
-                                    <DataGridTextColumn.ElementStyle>
-                                        <Style TargetType="TextBlock">
-                                            <Setter Property="ToolTip" Value="{Binding Name}"/>
-                                        </Style>
-                                    </DataGridTextColumn.ElementStyle>
-                                </DataGridTextColumn>
+                                <!-- No cell-level ToolTip here (there used
+                                     to be one, showing Name) - that
+                                     overrode the row's own Description
+                                     tooltip (DataGrid.RowStyle above)
+                                     whenever the mouse was over this
+                                     specific cell, so every row's tooltip
+                                     silently showed Name instead
+                                     (user-reported 2026-12-18). The row's
+                                     own tooltip now applies uniformly
+                                     across every cell, same as the
+                                     Navigator tree. -->
+                                <DataGridTextColumn x:Name="NameColumn" Header="Name" Binding="{Binding Name}" Width="2*" IsReadOnly="True"/>
                                 <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="110"/>
                                 <DataGridTextColumn Header="Engine" Binding="{Binding Engine}" Width="90"/>
                                 <DataGridTextColumn Header="Architecture" Binding="{Binding Architecture}" Width="110"/>
