@@ -29,9 +29,9 @@ namespace UHP.Desktop;
 /// lists any already-set field a just-chosen Engine will not use, so
 /// this is not a silent trap either.
 ///
-/// Not yet hosted by anything (see ClassicEditor's own identical
-/// remarks) - item 4 (Settings tab) is what makes this and
-/// ClassicEditor reachable from the running app.
+/// Hosted by MainWindow's own Settings tab (see ClassicEditor's own
+/// identical remarks on BuildSettingsTab) for any Environment whose
+/// EditorKind is Developer.
 /// </summary>
 public partial class DeveloperEditor : UserControl
 {

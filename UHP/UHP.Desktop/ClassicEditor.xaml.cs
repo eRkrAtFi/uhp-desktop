@@ -23,11 +23,12 @@ namespace UHP.Desktop;
 /// is never shown here at all, fixed to whatever CreateDraft already
 /// seeded it with (x86_64).
 ///
-/// Not yet hosted by anything (UX-2 PR 4 item 1's NewEnvironmentTypeWindow
-/// still opens the generic EnvironmentEditWindow for every card) -
-/// items 3 (Developer editor) and 4 (Settings tab, which hosts both)
-/// are what make this reachable; until then this control only builds,
-/// it is not yet exercised by the running app.
+/// Hosted by MainWindow's own Settings tab (UX-2 PR 4 item 4,
+/// MainWindow.xaml.cs's BuildSettingsTab) for any Environment whose
+/// EditorKind is Classic - both for an Environment just created (New
+/// Environment opens this tab immediately instead of a separate
+/// creation dialog) and for editing an existing one (Edit button/
+/// context-menu item, item 5 - EnvironmentEditWindow itself is gone).
 /// </summary>
 public partial class ClassicEditor : UserControl
 {

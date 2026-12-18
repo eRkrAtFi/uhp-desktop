@@ -291,8 +291,8 @@
                                      actually entered edit mode in the
                                      real running app, only in reasoning
                                      about the code - see vision/NEXT.md).
-                                     Renaming is EnvironmentEditWindow's
-                                     Name field for now. -->
+                                     Renaming is the Settings tab's own
+                                     Name field for now (UX-2 PR 4). -->
                                 <DataGridTextColumn x:Name="NameColumn" Header="Name" Binding="{Binding Name}" Width="2*" IsReadOnly="True">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
@@ -685,6 +685,38 @@
                                         </StackPanel>
                                     </StackPanel>
                                 </ScrollViewer>
+                            </TabItem>
+
+                            <!-- Settings tab (UX-2 PR 4 item 4) - replaces the
+                                 old EnvironmentEditWindow modal with the same
+                                 Classic/Developer editor used by New
+                                 Environment, hosted inline. SettingsEditorHost
+                                 is populated in code-behind (BuildSettingsTab)
+                                 with whichever UserControl this Environment's
+                                 own EditorKind calls for - never both, and
+                                 never a third, separate layout. Read-only
+                                 (grayed out, not hidden, so current settings
+                                 stay visible) while running or saved by a
+                                 newer schema version - RefreshSettingsReadOnlyState. -->
+                            <TabItem x:Name="SettingsTabItem" Header="Settings">
+                                <Grid Margin="28,14,28,16">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <Border Grid.Row="0" x:Name="SettingsReadOnlyBanner" Background="#1E2A38" BorderBrush="#2B4A6A"
+                                            BorderThickness="1" CornerRadius="4" Padding="10,7" Margin="0,0,0,10" Visibility="Collapsed">
+                                        <TextBlock x:Name="SettingsReadOnlyBannerText" FontSize="12.5" Foreground="#CFE6FA" TextWrapping="Wrap"/>
+                                    </Border>
+                                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                        <ContentControl x:Name="SettingsEditorHost" Focusable="False"/>
+                                    </ScrollViewer>
+                                    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                                        <Button x:Name="SettingsCancelButton" Content="Cancel" Click="SettingsCancelButton_Click" Margin="0,0,8,0"/>
+                                        <Button x:Name="SettingsSaveButton" Content="Save" Click="SettingsSaveButton_Click" IsDefault="True"/>
+                                    </StackPanel>
+                                </Grid>
                             </TabItem>
                         </TabControl>
                     </DockPanel>

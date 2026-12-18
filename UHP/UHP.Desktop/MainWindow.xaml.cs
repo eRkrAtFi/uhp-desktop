@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Media;
 using UHP.Core.Models;
@@ -15,6 +16,8 @@ using UHP.Core.Services;
 using Color = System.Windows.Media.Color;
 using Point = System.Windows.Point;
 using TextBox = System.Windows.Controls.TextBox;
+using UserControl = System.Windows.Controls.UserControl;
+using TextBoxBase = System.Windows.Controls.Primitives.TextBoxBase;
 
 namespace UHP.Desktop;
 
@@ -36,6 +39,17 @@ public partial class MainWindow : Window
     // and filtering one would silently filter the other too.
     private readonly CollectionViewSource _vmGridSource = new();
     private double _recentTasksExpandedHeight = 104;
+
+    // Settings tab (UX-2 PR 4 item 4) - which VM's Classic/Developer editor
+    // SettingsEditorHost currently holds, and whether it has unsaved edits.
+    // _settingsEditor is never torn down just because the user switched to
+    // a different tab (Console/Monitor) or right-clicked something else -
+    // only BuildSettingsTab (a different VM selected, or an explicit
+    // Cancel/Discard) ever replaces it, so Cancel-ing out of the "unsaved
+    // changes" prompt below genuinely leaves the in-progress edit intact.
+    private UserControl? _settingsEditor;
+    private string? _settingsHostedVmId;
+    private bool _settingsDirty;
 
     public MainWindow()
     {
@@ -562,40 +576,44 @@ public partial class MainWindow : Window
             vm.Debug.GdbEnabled = true;
             vm.Debug.EnterSends = "LF";
         }
-        bool? result = new EnvironmentEditWindow(vm, _settings, _vmService) { Owner = this }.ShowDialog();
 
-        if (result == true)
-        {
-            _vmService.Save(vm);
-            _items.Add(new VmListItem(vm, _vmService));
-            RefreshSummary();
-            _vmService.RecordTask("Create Environment", vm.Name, true, $"Created Environment '{vm.Name}'.");
-        }
+        // No second, separate "configure before it exists" dialog any more
+        // (EnvironmentEditWindow, removed in UX-2 PR 4 item 5) - the new
+        // Environment is created with its card's own defaults right away,
+        // then its Settings tab (the same Classic/Developer editor Edit
+        // uses) opens immediately so filling it in still feels like one
+        // continuous action.
+        _vmService.Save(vm);
+        var newItem = new VmListItem(vm, _vmService);
+        _items.Add(newItem);
+        RefreshSummary();
+        _vmService.RecordTask("Create Environment", vm.Name, true, $"Created Environment '{vm.Name}'.");
+
+        // VirtualMachinesNode.UpdateLayout() forces its new TreeViewItem
+        // container to actually exist before OpenDetailPageFor looks for
+        // it - every other OpenDetailPageFor caller triggers from a click
+        // on an already-rendered row, so its container is already there;
+        // this is the one caller where the item was only just added.
+        VirtualMachinesNode.IsExpanded = true;
+        VirtualMachinesNode.UpdateLayout();
+        OpenDetailPageFor(newItem);
+        SettingsTabItem.IsSelected = true;
     }
 
+    /// <summary>Opens this VM's Settings tab (the same Classic/Developer
+    /// editor New Environment now uses too, see NewButton_Click) instead
+    /// of the old EnvironmentEditWindow modal - UX-2 PR 4 item 5. No
+    /// longer gated on "not running"/"not newer-schema" here: the tab
+    /// itself shows current settings read-only with an explanatory banner
+    /// for either case (RefreshSettingsReadOnlyState) rather than refusing
+    /// to even look, which is why RefreshToolbarState enables this
+    /// whenever something is selected, full stop.</summary>
     private void EditButton_Click(object sender, RoutedEventArgs e)
     {
         var item = SelectedItem;
         if (item == null) return;
-        if (_vmService.IsRunning(item.Config))
-        {
-            _vmService.RecordTask("Edit Environment", item.Config.Name, false, "Stop the Environment before editing its configuration.");
-            return;
-        }
-        if (_vmService.IsReadOnlyNewerSchema(item.Config))
-        {
-            _vmService.RecordTask("Edit Environment", item.Config.Name, false, $"'{item.Config.Name}' was saved by a newer version of this app and is read-only here until this app is upgraded.");
-            return;
-        }
-
-        bool? result = new EnvironmentEditWindow(item.Config, _settings, _vmService) { Owner = this }.ShowDialog();
-
-        if (result == true)
-        {
-            _vmService.Save(item.Config);
-            item.RefreshFromConfig();
-            _vmService.RecordTask("Edit Environment", item.Config.Name, true, $"Saved Environment '{item.Config.Name}'.");
-        }
+        OpenDetailPageFor(item);
+        SettingsTabItem.IsSelected = true;
     }
 
     private void DeleteButton_Click(object sender, RoutedEventArgs e)
@@ -893,8 +911,16 @@ public partial class MainWindow : Window
         // not a header button, on the detail page (see VmDetailPage in
         // MainWindow.xaml). The list page's own ConsoleButton is unrelated.
         ConsoleButton.IsEnabled = CtxConsoleItem.IsEnabled = selected && running;
-        EditButton.IsEnabled = CtxEditItem.IsEnabled = DetailEditButton.IsEnabled = selected && !running && !busy;
+        // Unlike Start/Stop/Delete, Edit now only opens the Settings tab
+        // (UX-2 PR 4 item 5) - viewing current settings is always fine, so
+        // this no longer gates on running/busy the way the old
+        // EnvironmentEditWindow-opening version did. The tab itself still
+        // shows everything read-only with a banner while running or newer-
+        // schema (RefreshSettingsReadOnlyState) - that is where "can't
+        // actually change this right now" is enforced.
+        EditButton.IsEnabled = CtxEditItem.IsEnabled = DetailEditButton.IsEnabled = selected;
         DeleteButton.IsEnabled = CtxDeleteItem.IsEnabled = DetailDeleteButton.IsEnabled = selected && !running && !busy;
+        if (item != null && item.Config.Id == _settingsHostedVmId) RefreshSettingsReadOnlyState(item);
         // ResetUefiVariablesButton_Click already refuses while running
         // (records a failed task instead) - this is the same "disable,
         // don't just silently no-op" treatment every other action here
@@ -1110,6 +1136,16 @@ public partial class MainWindow : Window
     /// never a VM's own separate OS process.</summary>
     private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
     {
+        // UX-2 PR 4 item 4's own explicit requirement: closing the app
+        // while the Settings tab has unsaved edits prompts the same
+        // Save/Discard/Cancel choice leaving it any other way does -
+        // Cancel keeps the app open (and whatever page was on screen),
+        // not just the Settings tab itself.
+        if (!ConfirmLeavingDirtySettings())
+        {
+            e.Cancel = true;
+            return;
+        }
         SaveColumnWidths();
         DetailConsoleTerminal.Detach();
         DetailConsoleTerminal.Dispose();
@@ -1168,6 +1204,30 @@ public partial class MainWindow : Window
         var tag = (e.NewValue as TreeViewItem)?.Tag as string;
         var selectedVm = e.NewValue as VmListItem;
 
+        // UX-2 PR 4 item 4's own explicit requirement, checked before
+        // anything else below touches any state: leaving the VM whose
+        // Settings tab has unsaved edits - for a different VM, or away
+        // from VM pages entirely - prompts Save/Discard/Cancel. Every
+        // path that changes the tree's own selection (this handler's own
+        // callers: VmList_MouseDoubleClick/OpenDetailPageFor, the Console/
+        // Edit buttons, a plain sidebar click) funnels through here, so
+        // one check covers all of them. Cancel re-selects the still-dirty
+        // VM's own container - which reenters this handler with the
+        // *same* selectedVm, so the dirty check below is skipped the
+        // second time and the method runs its normal body for it, leaving
+        // SettingsEditorHost's actual control instance (and whatever the
+        // user had typed into it) completely untouched throughout.
+        if (_settingsDirty && _settingsHostedVmId != null && selectedVm?.Config.Id != _settingsHostedVmId)
+        {
+            if (!ConfirmLeavingDirtySettings())
+            {
+                var stillDirtyItem = _items.FirstOrDefault(i => i.Config.Id == _settingsHostedVmId);
+                if (stillDirtyItem != null && VirtualMachinesNode.ItemContainerGenerator.ContainerFromItem(stillDirtyItem) is TreeViewItem revert)
+                    revert.IsSelected = true;
+                return;
+            }
+        }
+
         VirtualMachinesPage.Visibility = tag == "VirtualMachines" ? Visibility.Visible : Visibility.Collapsed;
         // A specific VM's own node: its detail page (Phase 3), bound live
         // via DataContext rather than a one-shot copy of its current
@@ -1221,6 +1281,15 @@ public partial class MainWindow : Window
             // against next", not trigger a second clear here too.
             _detailTerminalWasRunning = running;
             RefreshConsoleTab();
+
+            // Only rebuilds when this is actually a different VM than
+            // whatever Settings already has open - the dirty-prompt above
+            // already guarantees that's only reached once it's safe to
+            // discard/replace whatever was there (same-VM reselection
+            // after a Cancel never reaches this far down with a different
+            // id, see this method's own remarks above).
+            if (_settingsHostedVmId != selectedVm.Config.Id) BuildSettingsTab(selectedVm);
+            else RefreshSettingsReadOnlyState(selectedVm);
         }
         HostPage.Visibility = tag == "Host" ? Visibility.Visible : Visibility.Collapsed;
         EnginesPage.Visibility = tag == "Engines" ? Visibility.Visible : Visibility.Collapsed;
@@ -1240,4 +1309,154 @@ public partial class MainWindow : Window
     /// SelectedItemChanged does the rest via the handler above, the same
     /// path any other sidebar click already takes.</summary>
     private void DetailBackButton_Click(object sender, RoutedEventArgs e) => VirtualMachinesNode.IsSelected = true;
+
+    /// <summary>Replaces SettingsEditorHost's content with a fresh Classic
+    /// or Developer editor (per item.Config.EditorKind) bound directly to
+    /// the live EnvironmentConfig - both editors only ever write into it
+    /// from inside their own TryApply(), never as a side effect of typing,
+    /// so nothing here needs a separate working-copy/clone to protect the
+    /// real config from an edit the user has not actually saved yet
+    /// (Cancel/Discard just means "never called TryApply", not "restore
+    /// something"). Resets the dirty flag - call this only once it is
+    /// already known to be safe to replace whatever was there before
+    /// (ConfirmLeavingDirtySettings already returned true, or there was
+    /// nothing dirty to begin with).</summary>
+    private void BuildSettingsTab(VmListItem item)
+    {
+        _settingsEditor = item.Config.EditorKind == EditorKind.Classic
+            ? new ClassicEditor(item.Config, _settings, _vmService)
+            : new DeveloperEditor(item.Config, _settings, _vmService);
+        SettingsEditorHost.Content = _settingsEditor;
+        _settingsHostedVmId = item.Config.Id;
+        _settingsDirty = false;
+        WireSettingsDirtyTracking(_settingsEditor);
+        RefreshSettingsReadOnlyState(item);
+    }
+
+    /// <summary>Marks _settingsDirty on any real field change anywhere
+    /// inside the editor, via routed-event bubbling instead of a new
+    /// event ClassicEditor/DeveloperEditor would both need to add and
+    /// raise from every single one of their own field writes - attached
+    /// only after the editor's constructor (which populates its own
+    /// controls from the current config and so fires these same events
+    /// itself) has already returned, so that initial population is never
+    /// mistaken for a real edit. Click is deliberately not watched here -
+    /// every real value change already also fires one of these three
+    /// (TextChanged, SelectionChanged, or a RadioButton/CheckBox's own
+    /// Checked/Unchecked), whereas Click alone would wrongly flag e.g.
+    /// opening (and cancelling) a Browse dialog, or DeveloperEditor's own
+    /// "Copy" preview button, which change nothing.</summary>
+    private void WireSettingsDirtyTracking(UserControl editor)
+    {
+        void MarkDirty(object sender, RoutedEventArgs e) => _settingsDirty = true;
+        // Each routed event's handler delegate type must match exactly -
+        // AddHandler throws otherwise (TextChangedEvent/SelectionChangedEvent
+        // are not plain RoutedEventHandler, unlike ToggleButton's own
+        // Checked/Unchecked).
+        editor.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((s, e) => _settingsDirty = true), true);
+        editor.AddHandler(Selector.SelectionChangedEvent, new SelectionChangedEventHandler((s, e) => _settingsDirty = true), true);
+        editor.AddHandler(ToggleButton.CheckedEvent, new RoutedEventHandler(MarkDirty), true);
+        editor.AddHandler(ToggleButton.UncheckedEvent, new RoutedEventHandler(MarkDirty), true);
+    }
+
+    /// <summary>Grays out (not hides - the plan's own explicit requirement,
+    /// so current settings stay visible) the hosted editor and the Save/
+    /// Cancel buttons while running or saved by a newer schema version,
+    /// with a banner explaining which. Called right after BuildSettingsTab
+    /// and again from RefreshToolbarState whenever the Settings tab's own
+    /// VM is the one currently selected, so starting/stopping it while its
+    /// Settings tab is open updates this without needing its own rebuild.</summary>
+    private void RefreshSettingsReadOnlyState(VmListItem item)
+    {
+        if (_settingsEditor == null || _settingsHostedVmId != item.Config.Id) return;
+        var readOnlyNewer = _vmService.IsReadOnlyNewerSchema(item.Config);
+        var readOnly = readOnlyNewer || _vmService.IsRunning(item.Config);
+        _settingsEditor.IsEnabled = !readOnly;
+        SettingsSaveButton.IsEnabled = SettingsCancelButton.IsEnabled = !readOnly;
+        SettingsReadOnlyBanner.Visibility = readOnly ? Visibility.Visible : Visibility.Collapsed;
+        SettingsReadOnlyBannerText.Text = readOnlyNewer
+            ? $"'{item.Config.Name}' was saved by a newer version of this app and is read-only here until this app is upgraded."
+            : "Stop this Environment to change its settings.";
+    }
+
+    /// <summary>Validates and writes through VmService - the Settings
+    /// tab's own equivalent of the old EnvironmentEditWindow.OkButton_Click.
+    /// Returns false (leaving the editor's own inline errors on screen,
+    /// and _settingsDirty still true) on a validation failure - the caller
+    /// decides what that means for whatever triggered it.</summary>
+    private bool TryApplySettingsEditor(VmListItem item)
+    {
+        var applied = _settingsEditor switch
+        {
+            ClassicEditor classic => classic.TryApply(),
+            DeveloperEditor developer => developer.TryApply(),
+            _ => false,
+        };
+        if (!applied) return false;
+        _vmService.Save(item.Config);
+        item.RefreshFromConfig();
+        _vmService.RecordTask("Edit Environment", item.Config.Name, true, $"Saved Environment '{item.Config.Name}'.");
+        _settingsDirty = false;
+        return true;
+    }
+
+    private void SettingsSaveButton_Click(object sender, RoutedEventArgs e)
+    {
+        var item = SelectedItem;
+        if (item == null || _settingsHostedVmId != item.Config.Id) return;
+        TryApplySettingsEditor(item);
+    }
+
+    /// <summary>The Settings tab's own Cancel button - discards whatever
+    /// is currently typed into it by rebuilding fresh from the untouched
+    /// live config (see BuildSettingsTab's own remarks on why there is
+    /// nothing else to "restore"), without leaving the tab at all.</summary>
+    private void SettingsCancelButton_Click(object sender, RoutedEventArgs e)
+    {
+        var item = SelectedItem;
+        if (item == null) return;
+        BuildSettingsTab(item);
+    }
+
+    /// <summary>UX-2 PR 4 item 4's own explicit requirement: never silently
+    /// discard in-progress Settings edits, whether the user is switching
+    /// to a different Environment, leaving the detail page entirely, or
+    /// closing the app. Returns true once it is safe for the caller to
+    /// proceed (nothing was dirty, or the user chose Save/Discard and that
+    /// succeeded) and false if the caller must abort whatever it was about
+    /// to do (Cancel, or Save but validation failed).</summary>
+    private bool ConfirmLeavingDirtySettings()
+    {
+        if (!_settingsDirty || _settingsHostedVmId == null) return true;
+        var hostedItem = _items.FirstOrDefault(i => i.Config.Id == _settingsHostedVmId);
+        var name = hostedItem?.Config.Name ?? "this Environment";
+        var result = SaveDiscardCancelDialog.Show(this,
+            $"'{name}' has unsaved Settings changes. Save them before leaving?", "Unsaved changes");
+        switch (result)
+        {
+            case SaveDiscardCancelResult.Cancel:
+                return false;
+            case SaveDiscardCancelResult.Discard:
+                // Rebuilds fresh rather than just clearing the flag - the
+                // controls themselves still show whatever was typed in
+                // otherwise, which would reappear the next time this same
+                // VM's Settings tab is shown even though the user just
+                // chose to discard it.
+                if (hostedItem != null) BuildSettingsTab(hostedItem);
+                return true;
+            case SaveDiscardCancelResult.Save:
+                if (hostedItem == null) return false;
+                if (TryApplySettingsEditor(hostedItem)) return true;
+                // Validation failed - make sure the inline error that just
+                // appeared is actually visible, regardless of where this
+                // prompt was triggered from (Window_Closing could be
+                // showing a completely different page right now).
+                if (VirtualMachinesNode.ItemContainerGenerator.ContainerFromItem(hostedItem) is TreeViewItem container)
+                    container.IsSelected = true;
+                SettingsTabItem.IsSelected = true;
+                return false;
+            default:
+                return false;
+        }
+    }
 }

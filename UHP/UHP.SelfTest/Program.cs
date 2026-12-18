@@ -3455,7 +3455,12 @@ Console.WriteLine("\n--- NoResize dialogs must not have a fixed Height (content 
     else
     {
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-        var dialogFiles = new[] { "NewEnvironmentTypeWindow.xaml", "SettingsWindow.xaml", "CreateDiskWindow.xaml", "EnvironmentEditWindow.xaml" };
+        // EnvironmentEditWindow.xaml removed (UX-2 PR 4 item 5 - replaced
+        // by the Settings tab's own inline ClassicEditor/DeveloperEditor
+        // UserControls, which have no ResizeMode/Height/SizeToContent of
+        // their own to check here); SaveDiscardCancelDialog.xaml (item 4's
+        // own new dialog) added in its place.
+        var dialogFiles = new[] { "NewEnvironmentTypeWindow.xaml", "SettingsWindow.xaml", "CreateDiskWindow.xaml", "SaveDiscardCancelDialog.xaml" };
         foreach (var name in dialogFiles)
         {
             var path = Path.Combine(wpfProjectDir, name);
