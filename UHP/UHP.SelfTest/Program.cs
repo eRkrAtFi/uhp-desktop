@@ -3791,6 +3791,51 @@ Console.WriteLine("\n--- PR #7 feedback: riscv-emu's own Workload.DiskPath rejec
     }
 }
 
+Console.WriteLine("\n--- Data-loss report: Description survives Save -> load from disk -> rename -> Save -> load from disk again ---");
+// User-reported incident (2026-12-18, main @ 5bfebf0, predating UX-2 PR
+// 4 entirely - a backup taken before this branch's own build already
+// showed the same empty Description, ruling out the v4 schema bump):
+// set Description, Save, reopen Edit (Description was there), rename
+// Name in that same window, Save again - Description was "" on disk
+// afterward. Reproduces the exact sequence at the UHP.Core level
+// (VmService.Save/EnvironmentStore, not the now-deleted
+// EnvironmentEditWindow) to settle whether the loss lives here (and so
+// also in UX-2 PR 4's own ClassicEditor/DeveloperEditor) or was confined
+// to that dialog's own now-gone code.
+{
+    IVmService descService = new VmService();
+    descService.LoadAll();
+
+    var descEnv = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-desc-rename" };
+    descService.Save(descEnv);
+
+    IVmService reloadService1 = new VmService();
+    var afterFirstSave = reloadService1.LoadAll().FirstOrDefault(v => v.Id == descEnv.Id);
+    Check(afterFirstSave != null, true, "Environment with no Description set is found after the first Save+load");
+    afterFirstSave!.Description = "test popisu";
+    descService.Save(afterFirstSave);
+
+    IVmService reloadService2 = new VmService();
+    var afterDescriptionSave = reloadService2.LoadAll().FirstOrDefault(v => v.Id == descEnv.Id);
+    Check(afterDescriptionSave?.Description == "test popisu", true,
+        "Description survives its own Save, read back from a freshly loaded file (not the same in-memory object)",
+        $" (actual: \"{afterDescriptionSave?.Description}\")");
+
+    // The rename itself - same object LoadAll just returned, only Name
+    // touched, exactly like the reported sequence's own second edit.
+    afterDescriptionSave!.Name = "selftest-desc-renamed";
+    descService.Save(afterDescriptionSave);
+
+    IVmService reloadService3 = new VmService();
+    var afterRenameSave = reloadService3.LoadAll().FirstOrDefault(v => v.Id == descEnv.Id);
+    Check(afterRenameSave?.Name == "selftest-desc-renamed", true, "Rename itself took effect");
+    Check(afterRenameSave?.Description == "test popisu", true,
+        "Description still survives after a second, Name-only-intended Save - this is the user-reported incident's own exact check",
+        $" (actual: \"{afterRenameSave?.Description}\")");
+
+    descService.Delete(descEnv);
+}
+
 Console.WriteLine("\n--- Phase 6: Networking page data gathering (IVmService.GetNetworkInventory) ---");
 {
     IVmService networkService = new VmService();

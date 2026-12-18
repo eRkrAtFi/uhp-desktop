@@ -162,6 +162,23 @@
                             <TreeViewItem.ItemContainerStyle>
                                 <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
                                     <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+                                    <!-- Same Description tooltip as VmList's
+                                         own RowStyle (user request,
+                                         2026-12-18) - the DataTrigger, not a
+                                         plain Binding, is what makes "no
+                                         tooltip at all" different from "an
+                                         empty one" when Description is
+                                         blank. -->
+                                    <Setter Property="ToolTip">
+                                        <Setter.Value>
+                                            <TextBlock Text="{Binding Config.Description}" TextWrapping="Wrap" MaxWidth="320"/>
+                                        </Setter.Value>
+                                    </Setter>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasDescription}" Value="False">
+                                            <Setter Property="ToolTip" Value="{x:Null}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
                                 </Style>
                             </TreeViewItem.ItemContainerStyle>
                         </TreeViewItem>
@@ -243,6 +260,33 @@
                                   PreviewMouseRightButtonDown="VmList_PreviewMouseRightButtonDown"
                                   ContextMenuOpening="VmList_ContextMenuOpening"
                                   AutomationProperties.Name="Environment list">
+                            <!-- Hovering anywhere on a row shows its own
+                                 Description (user request, 2026-12-18) -
+                                 BasedOn the shared DataGridRow style
+                                 (App.xaml) for the same reason the
+                                 Navigator tree's own VM ItemContainerStyle
+                                 already needs it (see that style's own
+                                 remarks): without it this would replace,
+                                 not extend, the stock row look. No
+                                 tooltip at all (not an empty one) when
+                                 Description is blank - the DataTrigger
+                                 below, not a plain Binding, is what makes
+                                 "no tooltip" and "empty-string tooltip"
+                                 different outcomes. -->
+                            <DataGrid.RowStyle>
+                                <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+                                    <Setter Property="ToolTip">
+                                        <Setter.Value>
+                                            <TextBlock Text="{Binding Config.Description}" TextWrapping="Wrap" MaxWidth="320"/>
+                                        </Setter.Value>
+                                    </Setter>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasDescription}" Value="False">
+                                            <Setter Property="ToolTip" Value="{x:Null}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGrid.RowStyle>
                             <DataGrid.ContextMenu>
                                 <!-- Right-clicking a row selects it first (PreviewMouseRightButtonDown)
                                      and right-clicking empty space below the rows hides every item

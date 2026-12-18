@@ -10,6 +10,7 @@ using ComboBox = System.Windows.Controls.ComboBox;
 using ComboBoxItem = System.Windows.Controls.ComboBoxItem;
 using TextBlock = System.Windows.Controls.TextBlock;
 using TextBox = System.Windows.Controls.TextBox;
+using TextBoxBase = System.Windows.Controls.Primitives.TextBoxBase;
 using Clipboard = System.Windows.Clipboard;
 
 namespace UHP.Desktop;
@@ -46,6 +47,20 @@ public partial class DeveloperEditor : UserControl
         _env = env;
         _settings = settings;
         _vmService = vmService;
+
+        // Live preview (user-reported, 2026-12-18): typing into NameBox
+        // (or any other text field - Memory, paths, boot order, extra
+        // args, ...) never refreshed Command preview at all, since only
+        // the handful of ComboBox/RadioButton change handlers below ever
+        // called UpdateCommandPreview explicitly. Bubbling catches every
+        // TextBox in this control in one place instead of a
+        // TextChanged="..." attribute on each of the ~20 of them, and
+        // needs no _initialized guard the way MainWindow's own dirty-
+        // tracking does - a few extra calls while this constructor is
+        // still populating its own controls below are harmless
+        // (UpdateCommandPreview only rebuilds display text, no side
+        // effects).
+        AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) => UpdateCommandPreview()), true);
 
         NameBox.Text = env.Name;
         DescriptionBox.Text = env.Description;
@@ -481,6 +496,13 @@ public partial class DeveloperEditor : UserControl
         _env.Debug.GdbWaitForDebugger = GdbWaitCheckBox.IsChecked == true;
         if (int.TryParse(GdbPortBox.Text.Trim(), out var gdbPort)) _env.Debug.GdbPort = gdbPort;
 
+        // A field just typed into already refreshed this live (see the
+        // constructor's own TextChanged bubbling remarks), but a value
+        // this method itself just derived rather than read verbatim - the
+        // "automatic" OVMF code/vars paths just above, MachineType forced
+        // to "q35" - would otherwise only show up the next time some
+        // field actually changes, not immediately on Save.
+        UpdateCommandPreview();
         return true;
     }
 
