@@ -706,6 +706,149 @@ still be clipped. Flagged here for whoever investigates next; not
 chased further in this session since it has not reproduced again and
 is outside the scope of the branches that found it.
 
+## Known issue: riscv-emu's own stderr diagnostics can interleave mid-stream into the guest's UART output (product bug, not a SelfTest artifact)
+
+Observed 2026-12-17 via `finish.ps1` on `fix/ux2-polish` (commit
+`7bebbd7`, a pure WPF/XAML-only change - `App.xaml`'s `MenuItem`
+`ControlTemplate`, nothing anywhere near console capture - ruling that
+commit out directly). **This is a different failure mode from the
+"one-off flake" noted above** (that one was QEMU's side missing a
+trailing newline at the very end of a run; this one is riscv-emu's own
+side getting a diagnostic line spliced into the *middle* of the
+guest's own text).
+
+Exact failing lines:
+
+```
+LastRunInfo.Output contains the program's own banner, same as the live console buffer: False (expected: True)
+riscv-emu UART output actually contains the program's own banner ('hello from bare-metal RISC-V'): False (expected: True)
+UART output matches between riscv-emu and QEMU (riscv-emu's own buffer ends with QEMU's pure UART output, both actually non-empty and real): False (expected: True)
+```
+
+The actual captured riscv-emu buffer for that run:
+
+```
+riscv-emu: virtio-net attached (user-mode NAT: guest=10.0.2.15 gw/dns=10.0.2.2)
+riscv-emu: loaded .../hello.elf segment 0 at 0x80000000 (600 bytes, 0 bss)
+riscv-emu: loaded .../hello.elf segment 1 at 0x80000258 (39 bytes, 0 bss)
+hello from barriscv-emu: loaded .../hello.elf segment 2 at 0x80000280 (0 bytes, 8192 bss)
+e-metal RISC-V
+count=0
+count=1
+count=2
+count=3
+count=4
+```
+
+The guest's own banner, `hello from bare-metal RISC-V`, is split into
+`hello from bar` + `e-metal RISC-V` with the "segment 2" diagnostic
+line spliced in between them - not prepended ahead of the real output
+(which `UHP.SelfTest/Program.cs`'s own `EndsWith` check already
+tolerates, see its comment just above the check), but inserted *after*
+the guest had already started writing its own banner.
+
+**Root cause, read directly from `RiscvEmuProcessManager.cs`**: `Start`
+spins up two independent, unsynchronized async loops against the same
+process - `PumpAsync` (`StdoutPumpTask`, raw bytes from
+`process.StandardOutput.BaseStream` - the guest's real UART) and
+`ReadStderrAsync` (`StderrPumpTask`, line-buffered text from
+`process.StandardError` - riscv-emu's own "loaded segment N"/
+"virtio-net attached" diagnostics). Both call the same
+`OutputReceived?.Invoke(vmId, ...)` independently, with no ordering
+between them at all. Normally all three "loaded segment" lines finish
+printing (ELF segments load sequentially, before the guest starts
+executing) well before the guest's own first UART byte, so the
+diagnostics end up as a clean preamble ahead of the real output - which
+is what the `EndsWith` check is already built to tolerate. Here, the
+third segment's own diagnostic line was still in flight on the stderr
+pump *after* the guest had already started executing and writing its
+banner to stdout - the two pumps' `OutputReceived` calls raced, and
+whichever happened to run first (OS-scheduler dependent, no
+synchronization exists between the two) won that slot in the shared
+buffer. This can happen in the real app too, not just in SelfTest - a
+person watching the Console tab while booting a bare-metal ELF/kernel
+could see a riscv-emu diagnostic line interrupt the guest's own text
+mid-line, since the same two unsynchronized pumps feed the same
+`OutputReceived` event the Console tab's buffer is built from.
+
+Not fixed here - this needs its own PR (separating riscv-emu's own
+diagnostics from the guest's real UART stream - e.g. tagging/
+sequencing the two sources, or holding stderr diagnostics until a
+point that cannot land mid-line of stdout - is a real design question,
+not a one-line fix), not bundled into `fix/ux2-polish` (#36), which
+does not touch this code at all. Re-running `finish.ps1` immediately
+after (same commit, no changes) passed clean - also consistent with a
+race, not a deterministic regression.
+
+**Second occurrence, 2026-12-18, `finish.ps1` on `feature/environment-
+naming` (commit `535aa39`, the F2-rename `UpdateLayout()` fix - again a
+pure WPF/`MainWindow.xaml.cs` change nowhere near console capture).**
+The captured riscv-emu buffer this time:
+
+```
+riscv-emu: virtio-net attached (user-mode NAT: guest=10.0.2.15 gw/dns=10.0.2.2)
+riscv-emu: loaded .../hello.elf segment 0 at 0x80000000 (600 bytes, 0 bss)
+hello from bare-metal RISC-V
+criscv-emu: loaded .../hello.elf segment 1 at 0x80000258 (39 bytes, 0 bss)
+riscv-emu: loaded .../hello.elf segment 2 at 0x80000280 (0 bytes, 8192 bss)
+ount=0
+count=1
+count=2
+count=3
+count=4
+```
+
+Checked explicitly whether this means an actual byte was lost from the
+guest's own UART stream (not just reordered) - it was not: the "c" that
+should start "count=0" is not missing, it is displaced *earlier*,
+landing right after the banner and right before the "segment 1"
+diagnostic line (`...RISC-V\nc` + `riscv-emu: loaded...segment 1...`).
+Reassembling just the guest's own characters in order (ignoring every
+interleaved diagnostic line) reproduces the full, correct
+`hello from bare-metal RISC-V\ncount=0\ncount=1\ncount=2\ncount=3\ncount=4\n`
+with nothing missing - same as the first occurrence above, where
+`hello from bar` + diagnostic + `e-metal RISC-V` also lost no
+characters, only reordered them around the splice point. Both
+occurrences are consistent with the same already-identified root cause
+(the two unsynchronized pumps racing to append to the same buffer) and
+with reordering, not data loss, being this bug's actual failure mode -
+not a second, more serious bug.
+
+## Known issue: eth0/DHCP boot-time timing - not changing the 20s limit without data
+
+Also observed 2026-12-17, same `finish.ps1` run described above (and
+once more on the immediate retry): `eth0 has an IPv4 address within
+20s of reaching the shell (BR2_SYSTEM_DHCP finished on its own)` failed
+twice in a row, each time hitting the full 20000 ms timeout (no
+partial/near-miss number available for those two runs - the timing
+instrumentation below did not exist yet).
+
+Added real elapsed-time logging to
+`UHP.SelfTest/Program.cs`'s own `WaitForEth0Ipv4Async` (prints the
+actual elapsed milliseconds on both the success and the timeout path,
+not just true/false) and ran it directly three times right after this
+session's own build, matching `finish.ps1`'s own build-then-SelfTest
+order as closely as a manual run can:
+
+- Run 1: 309 ms
+- Run 2: 315 ms
+- Run 3 (immediately after a fresh `dotnet build` of all three
+  projects, to mirror `finish.ps1`'s own sequence as closely as
+  possible): 309 ms
+
+All three passed clean, nowhere near the 20000 ms limit - a ~65x
+margin. This is the opposite of "running close to the limit under
+load": a guest that normally gets an address in ~300 ms and then, on
+two separate `finish.ps1` runs, got *no* address at all within a full
+20 seconds looks like an intermittent full stall (CPU/disk contention,
+possibly from `finish.ps1`'s own immediately-preceding Release build
+of three projects, or antivirus scanning the just-published binaries)
+rather than a marginal timing shortfall a bigger number would fix.
+**Not raising the limit without failure-case numbers to justify a
+specific new value** - the instrumentation above is now in place to
+capture real numbers the next time this reproduces, which is the data
+this decision actually needs.
+
 ## Incident (2026-12-13): two real Recycle Bin items found with $I but no $R - not caused by this app
 
 While manually verifying `fix/recycle-bin-verify` (#34), two of the
