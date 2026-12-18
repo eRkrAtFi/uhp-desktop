@@ -13,6 +13,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Xml.Linq;
+using UHP.Core.Editors;
 using UHP.Core.Models;
 using UHP.Core.Services;
 using UHP.SelfTest;
@@ -3834,6 +3835,133 @@ Console.WriteLine("\n--- Data-loss report: Description survives Save -> load fro
         $" (actual: \"{afterRenameSave?.Description}\")");
 
     descService.Delete(descEnv);
+}
+
+Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x engine combination round-trips through ClassicEditorModel/DeveloperEditorModel unchanged ---");
+// The plan's own explicit requirement (vision/UX-PLAN.md's "Backward-
+// compatibility test" section): load a representative EnvironmentConfig
+// of every WorkloadKind x engine combination already exercised
+// elsewhere in this file into the real load/save mapping the Settings
+// tab's ClassicEditor/DeveloperEditor controls bind to
+// (ClassicEditorModel/DeveloperEditorModel, UHP.Core.Editors - no WPF
+// involved, so this file can exercise the exact same mapping the real
+// UI uses, not a second copy of it), make no changes, and assert deep
+// field-by-field equality against the original - proves existing
+// Environments open and save without losing settings, not just that
+// the new editors' own code compiles.
+{
+    IVmService editorTestService = new VmService();
+
+    static EnvironmentConfig DeepCopy(EnvironmentConfig env) =>
+        System.Text.Json.JsonSerializer.Deserialize<EnvironmentConfig>(System.Text.Json.JsonSerializer.Serialize(env))!;
+
+    bool RoundTripsThroughClassic(EnvironmentConfig original, out string error)
+    {
+        var model = ClassicEditorModel.FromConfig(original);
+        var applied = DeepCopy(original);
+        if (!model.TryApplyTo(applied, editorTestService, qemuDir, out _, out error)) return false;
+        return System.Text.Json.JsonSerializer.Serialize(applied) == System.Text.Json.JsonSerializer.Serialize(original);
+    }
+
+    bool RoundTripsThroughDeveloper(EnvironmentConfig original, out string error)
+    {
+        var model = DeveloperEditorModel.FromConfig(original);
+        var applied = DeepCopy(original);
+        if (!model.TryApplyTo(applied, editorTestService, qemuDir, out _, out error)) return false;
+        return System.Text.Json.JsonSerializer.Serialize(applied) == System.Text.Json.JsonSerializer.Serialize(original);
+    }
+
+    var qemuOsEnv = new EnvironmentConfig
+    {
+        Name = "selftest-roundtrip-qemu-os", Description = "A classic OS install", EngineId = "Qemu", EditorKind = EditorKind.Classic,
+        Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 4096, CpuCores = 4, Accelerator = "tcg", NetworkMode = "user" },
+        Workload = new Workload { Kind = WorkloadKind.LinuxKernel, DiskPath = @"C:\vms\disks\os.qcow2", CdromPath = @"C:\isos\install.iso", BootOrder = "cd", ExtraArgs = "-vga std" },
+        Debug = new DebugConfiguration { Display = "gtk" },
+    };
+    Check(RoundTripsThroughClassic(qemuOsEnv, out var classicErr), true, $"QEMU OS install (disk + ISO) round-trips through ClassicEditorModel unchanged ({classicErr})");
+
+    var qemuKernelEnv = new EnvironmentConfig
+    {
+        Name = "selftest-roundtrip-qemu-kernel", Description = "Direct kernel boot under QEMU", EngineId = "Qemu", EditorKind = EditorKind.Developer,
+        Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 2048, CpuCores = 2, Accelerator = "whpx", NetworkMode = "user" },
+        Workload = new Workload { Kind = WorkloadKind.LinuxKernel, KernelPath = @"C:\vms\vmlinuz", InitrdPath = @"C:\vms\initrd.img", KernelCmdline = "console=ttyS0", DiskPath = @"C:\vms\disks\root.qcow2", BootOrder = "c" },
+        Firmware = new Firmware { FirmwarePath = @"C:\firmware\bios.bin" },
+        Debug = new DebugConfiguration { Display = "console", GdbEnabled = true, GdbPort = 1234, GdbWaitForDebugger = true },
+    };
+    Check(RoundTripsThroughDeveloper(qemuKernelEnv, out var kernelErr), true, $"QEMU direct kernel boot round-trips through DeveloperEditorModel unchanged ({kernelErr})");
+
+    var qemuElfEnv = new EnvironmentConfig
+    {
+        Name = "selftest-roundtrip-qemu-elf", EngineId = "Qemu", EditorKind = EditorKind.Developer,
+        Platform = new Platform { Architecture = "riscv64", MemoryMB = 512, CpuCores = 1, Accelerator = "tcg" },
+        Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = @"C:\vms\hello.elf" },
+        Debug = new DebugConfiguration { Display = "console" },
+    };
+    Check(RoundTripsThroughDeveloper(qemuElfEnv, out var elfErr), true, $"QEMU bare-metal ELF round-trips through DeveloperEditorModel unchanged ({elfErr})");
+
+    var qemuUefiEnv = new EnvironmentConfig
+    {
+        Name = "selftest-roundtrip-qemu-uefi", EngineId = "Qemu", EditorKind = EditorKind.Developer,
+        Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 2048, CpuCores = 2, Accelerator = "tcg" },
+        Workload = new Workload { Kind = WorkloadKind.UefiApplication, EfiAppPath = @"C:\vms\boot.efi" },
+        Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = @"C:\qemu\OVMF_CODE.fd", UefiVarsTemplatePath = @"C:\qemu\OVMF_VARS.fd" },
+        Debug = new DebugConfiguration { Display = "gtk" },
+    };
+    Check(RoundTripsThroughDeveloper(qemuUefiEnv, out var uefiErr), true, $"QEMU UEFI application round-trips through DeveloperEditorModel unchanged ({uefiErr})");
+
+    var riscvKernelEnv = new EnvironmentConfig
+    {
+        Name = "selftest-roundtrip-riscv-kernel", EngineId = "RiscvEmu", EditorKind = EditorKind.Developer,
+        Platform = new Platform { Architecture = "riscv64", MemoryMB = 512 },
+        Workload = new Workload { Kind = WorkloadKind.LinuxKernel, KernelPath = @"C:\vms\riscv\Image", InitrdPath = @"C:\vms\riscv\initramfs.cpio.gz", KernelCmdline = "rootwait", ShutdownCommand = "poweroff", DiskPath = @"C:\vms\disks\riscv-root.img" },
+        Debug = new DebugConfiguration { Display = "console" },
+    };
+    Check(RoundTripsThroughDeveloper(riscvKernelEnv, out var riscvKernelErr), true, $"riscv-emu kernel + initrd round-trips through DeveloperEditorModel unchanged ({riscvKernelErr})");
+
+    var riscvElfEnv = new EnvironmentConfig
+    {
+        Name = "selftest-roundtrip-riscv-elf", EngineId = "RiscvEmu", EditorKind = EditorKind.Developer,
+        Platform = new Platform { Architecture = "riscv64", MemoryMB = 256 },
+        Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = @"C:\vms\riscv\hello.elf" },
+        Debug = new DebugConfiguration { Display = "console" },
+    };
+    Check(RoundTripsThroughDeveloper(riscvElfEnv, out var riscvElfErr), true, $"riscv-emu bare-metal ELF round-trips through DeveloperEditorModel unchanged ({riscvElfErr})");
+
+    // User's explicit addition: switch EngineId away and back (e.g.
+    // QEMU -> riscv-emu -> QEMU) and assert every field the original
+    // engine had set is still byte-for-byte present - both with no Save
+    // at all on the intermediate engine (merely re-pointing the same
+    // long-lived model at a different engine, exactly like re-selecting
+    // EngineCombo without clicking Save, never clears anything - nothing
+    // in DeveloperEditorModel's own fields reacts to EngineId changing)
+    // and, the stronger guarantee, with a real Save while on the
+    // intermediate engine in between (proving TryApplyTo itself never
+    // force-clears a field the other engine does not use, only ever
+    // skips *writing* it).
+    {
+        var noSaveEnv = DeepCopy(qemuKernelEnv);
+        var noSaveModel = DeveloperEditorModel.FromConfig(noSaveEnv);
+        noSaveModel.EngineId = "RiscvEmu";
+        noSaveModel.EngineId = "Qemu";
+        Check(noSaveModel.TryApplyTo(noSaveEnv, editorTestService, qemuDir, out _, out var noSaveErr), true, $"Engine switched away and back with no Save in between: TryApplyTo still succeeds ({noSaveErr})");
+        Check(System.Text.Json.JsonSerializer.Serialize(noSaveEnv) == System.Text.Json.JsonSerializer.Serialize(qemuKernelEnv), true,
+            "Engine switched away and back with no Save in between: every QEMU-only field (MachineType, Accelerator, Firmware, Extra args) is still byte-for-byte present");
+
+        var savedEnv = DeepCopy(qemuKernelEnv);
+        var savedModel = DeveloperEditorModel.FromConfig(savedEnv);
+        savedModel.EngineId = "RiscvEmu";
+        Check(savedModel.TryApplyTo(savedEnv, editorTestService, qemuDir, out _, out var saveAwayErr), true, $"Save while switched to riscv-emu succeeds ({saveAwayErr})");
+        Check(savedEnv.EngineId == "RiscvEmu", true, "EngineId actually switched to RiscvEmu after that Save");
+        Check(savedEnv.Platform.MachineType == qemuKernelEnv.Platform.MachineType
+            && savedEnv.Platform.Accelerator == qemuKernelEnv.Platform.Accelerator
+            && savedEnv.Firmware.FirmwarePath == qemuKernelEnv.Firmware.FirmwarePath, true,
+            "QEMU-only fields (MachineType, Accelerator, Firmware) are kept, not cleared, by a Save made while on riscv-emu");
+
+        savedModel.EngineId = "Qemu";
+        Check(savedModel.TryApplyTo(savedEnv, editorTestService, qemuDir, out _, out var saveBackErr), true, $"Save after switching back to Qemu succeeds ({saveBackErr})");
+        Check(System.Text.Json.JsonSerializer.Serialize(savedEnv) == System.Text.Json.JsonSerializer.Serialize(qemuKernelEnv), true,
+            "Engine switched away, Saved, switched back, Saved again: every field is byte-for-byte identical to the original QEMU config");
+    }
 }
 
 Console.WriteLine("\n--- Phase 6: Networking page data gathering (IVmService.GetNetworkInventory) ---");

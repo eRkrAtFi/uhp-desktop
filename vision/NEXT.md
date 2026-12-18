@@ -1057,23 +1057,24 @@ shipping them pointing at empty files if they slip past this PR's time
 budget - that is what happened. `docs/*.md` content for these topics
 still needs writing before the panel/links can be added back.
 
-## Open item: UX-2 PR 4's own backward-compatibility test is not written yet
+## Resolved (2026-12-18): UX-2 PR 4's own backward-compatibility test
 
-The plan's own "Backward-compatibility test (explicit requirement)"
-section - one representative `EnvironmentConfig` per `WorkloadKind` x
-engine combination, loaded into the new Settings editor, saved,
-reloaded, and deep-compared against the original; plus a Developer-
-editor-specific Engine-switch-away-and-back field-preservation check -
-is not in this PR. `UHP.SelfTest` deliberately only references
-`UHP.Core` (see its own `.csproj` comment: "so a harness like this one
-... can reference it without dragging in WPF/WindowsBase or the
-net8.0-windows TFM"), so it cannot construct a real `ClassicEditor`/
-`DeveloperEditor` (both live in `UHP.Desktop`, WPF-only) without either
-breaking that deliberate separation or adding a second, WPF-aware test
-project just for this. Needs a decision - accept the `UHP.Core`-only
-version of this test (build representative `EnvironmentConfig`s by
-hand, round-trip through `IVmService.Save`/load, assert equality; this
-exercises the persistence contract the editors depend on, not the
-editors' own `TryApply` read/write logic) in `UHP.SelfTest`, or add a
-small WPF-referencing self-test specifically for the editors - before
-this branch is actually merge-ready, not silently skipped forever.
+Decided against a second, WPF-aware test project. Instead,
+`ClassicEditor`/`DeveloperEditor`'s own load/validate/save mapping was
+pulled out of `UHP.Desktop` entirely into `ClassicEditorModel`/
+`DeveloperEditorModel` (`UHP.Core.Editors`, no WPF dependency at all) -
+the two `UserControl`s now just read/write these models' properties
+from their own controls; all the actual field logic (including the
+"never clear a field the other engine doesn't use" rule) lives in the
+model classes, so `UHP.SelfTest` (still `UHP.Core`-only, per its own
+`.csproj` comment) can exercise the exact real mapping directly, not a
+second copy of it. New `UHP.SelfTest` coverage: one representative
+`EnvironmentConfig` per `WorkloadKind` x engine combination (QEMU OS/
+disk+ISO, QEMU kernel-direct-boot, QEMU bare-metal ELF, QEMU UEFI app,
+riscv-emu kernel+initrd, riscv-emu bare-metal ELF) round-tripped
+through `FromConfig`/`TryApplyTo` with no changes, deep-equality
+(JSON-serialized) against the original; plus a Developer-editor
+Engine-switch-away-and-back check, both with no Save on the
+intermediate engine and with a real Save on it, proving QEMU-only
+fields (`MachineType`, `Accelerator`, `Firmware`) are kept, not
+cleared, either way.

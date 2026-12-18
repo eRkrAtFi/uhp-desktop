@@ -1,7 +1,7 @@
 using System.IO;
-using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using UHP.Core.Editors;
 using UHP.Core.Models;
 using UHP.Core.Services;
 using OpenFileDialog = Microsoft.Win32.OpenFileDialog;
@@ -62,51 +62,52 @@ public partial class DeveloperEditor : UserControl
         // effects).
         AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) => UpdateCommandPreview()), true);
 
-        NameBox.Text = env.Name;
-        DescriptionBox.Text = env.Description;
+        // Load mapping lives in DeveloperEditorModel (UHP.Core.Editors,
+        // no WPF dependency - see ClassicEditor's own identical remarks)
+        // - this constructor only ever reads from the model below, never
+        // from env directly, so the two can never drift apart.
+        var model = DeveloperEditorModel.FromConfig(env);
 
-        EngineCombo.SelectedIndex = env.EngineId == "RiscvEmu" ? 1 : 0;
-        RefreshArchitectureChoices(env.EngineId);
-        SelectComboString(ArchitectureCombo, env.Platform.Architecture);
-        MachineTypeBox.Text = env.Platform.MachineType;
-        MemoryBox.Text = env.Platform.MemoryMB.ToString();
-        CpuBox.Text = env.Platform.CpuCores.ToString();
-        SelectComboItem(AcceleratorCombo, env.Platform.Accelerator);
+        NameBox.Text = model.Name;
+        DescriptionBox.Text = model.Description;
 
-        ElfPathBox.Text = env.Workload.ElfPath;
-        EfiPathBox.Text = env.Workload.EfiAppPath;
-        KernelPathBox.Text = env.Workload.KernelPath;
-        InitrdPathBox.Text = env.Workload.InitrdPath;
-        KernelCmdlineBox.Text = env.Workload.KernelCmdline;
-        ShutdownCommandBox.Text = string.IsNullOrWhiteSpace(env.Workload.ShutdownCommand) ? "poweroff" : env.Workload.ShutdownCommand;
-        DiskPathBox.Text = env.Workload.DiskPath;
-        CdromPathBox.Text = env.Workload.CdromPath;
-        BootOrderBox.Text = env.Workload.BootOrder;
-        ExtraArgsBox.Text = env.Workload.ExtraArgs;
+        EngineCombo.SelectedIndex = model.EngineId == "RiscvEmu" ? 1 : 0;
+        RefreshArchitectureChoices(model.EngineId);
+        SelectComboString(ArchitectureCombo, model.Architecture);
+        MachineTypeBox.Text = model.MachineType;
+        MemoryBox.Text = model.MemoryMB.ToString();
+        CpuBox.Text = model.CpuCores.ToString();
+        SelectComboItem(AcceleratorCombo, model.Accelerator);
 
-        FirmwarePathBox.Text = env.Firmware.FirmwarePath;
-        SelectComboItem(UefiProfileCombo, env.Firmware.UefiProfile);
-        UefiCodePathBox.Text = env.Firmware.UefiCodePath;
-        UefiVarsPathBox.Text = env.Firmware.UefiVarsTemplatePath;
-        // Any already-set firmware field means a previous session (or a
-        // loaded, pre-existing Environment) made a deliberate manual
-        // choice here - opened by default so TryApply's own
-        // Override-panel-visible branch (below) sees and preserves it,
-        // rather than this editor's own "automatic" default silently
+        ElfPathBox.Text = model.ElfPath;
+        EfiPathBox.Text = model.EfiAppPath;
+        KernelPathBox.Text = model.KernelPath;
+        InitrdPathBox.Text = model.InitrdPath;
+        KernelCmdlineBox.Text = model.KernelCmdline;
+        ShutdownCommandBox.Text = model.ShutdownCommand;
+        DiskPathBox.Text = model.DiskPath;
+        CdromPathBox.Text = model.CdromPath;
+        BootOrderBox.Text = model.BootOrder;
+        ExtraArgsBox.Text = model.ExtraArgs;
+
+        FirmwarePathBox.Text = model.FirmwarePath;
+        SelectComboItem(UefiProfileCombo, model.UefiProfile);
+        UefiCodePathBox.Text = model.UefiCodePath;
+        UefiVarsPathBox.Text = model.UefiVarsTemplatePath;
+        // FirmwareOverrideEnabled (model.FromConfig's own
+        // hasManualFirmware check): opened by default so TryApply's own
+        // Override-enabled branch (below) sees and preserves it, rather
+        // than this editor's own "automatic" default silently
         // overwriting it the moment Save is clicked.
-        var hasManualFirmware = !string.IsNullOrWhiteSpace(env.Firmware.FirmwarePath)
-            || !string.IsNullOrWhiteSpace(env.Firmware.UefiProfile)
-            || !string.IsNullOrWhiteSpace(env.Firmware.UefiCodePath)
-            || !string.IsNullOrWhiteSpace(env.Firmware.UefiVarsTemplatePath);
-        FirmwareOverridePanel.Visibility = hasManualFirmware ? Visibility.Visible : Visibility.Collapsed;
-        FirmwareOverrideToggle.IsChecked = hasManualFirmware;
+        FirmwareOverridePanel.Visibility = model.FirmwareOverrideEnabled ? Visibility.Visible : Visibility.Collapsed;
+        FirmwareOverrideToggle.IsChecked = model.FirmwareOverrideEnabled;
 
-        SelectComboItem(DisplayCombo, env.Debug.Display);
-        GdbPortBox.Text = env.Debug.GdbPort.ToString();
-        GdbEnabledCheckBox.IsChecked = env.Debug.GdbEnabled;
-        GdbWaitCheckBox.IsChecked = env.Debug.GdbWaitForDebugger;
+        SelectComboItem(DisplayCombo, model.Display);
+        GdbPortBox.Text = model.GdbPort.ToString();
+        GdbEnabledCheckBox.IsChecked = model.GdbEnabled;
+        GdbWaitCheckBox.IsChecked = model.GdbWaitForDebugger;
 
-        var kindRadio = env.Workload.Kind switch
+        var kindRadio = model.WorkloadKind switch
         {
             WorkloadKind.BareMetalElf => BareMetalWorkloadRadio,
             WorkloadKind.UefiApplication => UefiWorkloadRadio,
@@ -158,28 +159,49 @@ public partial class DeveloperEditor : UserControl
         UefiWorkloadRadio.IsChecked == true ? WorkloadKind.UefiApplication :
         WorkloadKind.LinuxKernel;
 
+    /// <summary>Snapshots every control's current (not necessarily
+    /// validated/parsed) value into a DeveloperEditorModel - used both
+    /// by the engine-switch warning banner (UnusedFieldsFor) and by
+    /// TryApply (TryApplyTo), so both read the exact same field set the
+    /// save mapping itself is defined against, with no second copy of
+    /// "which field belongs to which engine" to keep in sync.</summary>
+    private DeveloperEditorModel BuildModelFromControls() => new()
+    {
+        Name = NameBox.Text,
+        Description = DescriptionBox.Text,
+        EngineId = SelectedEngineId(),
+        Architecture = ArchitectureCombo.SelectedItem as string ?? _env.Platform.Architecture,
+        MachineType = MachineTypeBox.Text,
+        Accelerator = (AcceleratorCombo.SelectedItem as ComboBoxItem)?.Content as string ?? _env.Platform.Accelerator,
+        WorkloadKind = SelectedWorkloadKind(),
+        ElfPath = ElfPathBox.Text,
+        EfiAppPath = EfiPathBox.Text,
+        KernelPath = KernelPathBox.Text,
+        InitrdPath = InitrdPathBox.Text,
+        KernelCmdline = KernelCmdlineBox.Text,
+        ShutdownCommand = ShutdownCommandBox.Text,
+        DiskPath = DiskPathBox.Text,
+        CdromPath = CdromPathBox.Text,
+        BootOrder = BootOrderBox.Text,
+        ExtraArgs = ExtraArgsBox.Text,
+        FirmwareOverrideEnabled = FirmwareOverridePanel.Visibility == Visibility.Visible,
+        FirmwarePath = FirmwarePathBox.Text,
+        UefiProfile = (UefiProfileCombo.SelectedItem as ComboBoxItem)?.Content as string ?? "",
+        UefiCodePath = UefiCodePathBox.Text,
+        UefiVarsTemplatePath = UefiVarsPathBox.Text,
+        Display = (DisplayCombo.SelectedItem as ComboBoxItem)?.Content as string ?? _env.Debug.Display,
+        GdbEnabled = GdbEnabledCheckBox.IsChecked == true,
+        GdbWaitForDebugger = GdbWaitCheckBox.IsChecked == true,
+        GdbPort = int.TryParse(GdbPortBox.Text.Trim(), out var gdbPort) ? gdbPort : _env.Debug.GdbPort,
+    };
+
     private void EngineCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!_initialized) { RefreshArchitectureChoices(SelectedEngineId()); return; }
 
         var engineId = SelectedEngineId();
         RefreshArchitectureChoices(engineId);
-
-        if (engineId == "RiscvEmu")
-        {
-            var lost = new System.Collections.Generic.List<string>();
-            if (!string.IsNullOrWhiteSpace(MachineTypeBox.Text)) lost.Add("Machine type");
-            if ((AcceleratorCombo.SelectedItem as ComboBoxItem)?.Content as string == "whpx") lost.Add("Accelerator (whpx)");
-            if (!string.IsNullOrWhiteSpace(FirmwarePathBox.Text) || !string.IsNullOrWhiteSpace(((ComboBoxItem?)UefiProfileCombo.SelectedItem)?.Content as string))
-                lost.Add("Firmware");
-            if (!string.IsNullOrWhiteSpace(CdromPathBox.Text)) lost.Add("CD-ROM / ISO");
-            if (!string.IsNullOrWhiteSpace(ExtraArgsBox.Text)) lost.Add("Extra arguments");
-            ShowEngineWarning(lost);
-        }
-        else
-        {
-            EngineWarningBanner.Visibility = Visibility.Collapsed;
-        }
+        ShowEngineWarning(BuildModelFromControls().UnusedFieldsFor(engineId));
 
         UpdateSectionVisibility();
         UpdateCommandPreview();
@@ -363,145 +385,57 @@ public partial class DeveloperEditor : UserControl
 
     public bool TryApply()
     {
-        var name = NameBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(name)) { ShowFieldError(NameErrorText, "Name is required."); return false; }
-        if (_vmService.IsNameTaken(name, _env.Id)) { ShowFieldError(NameErrorText, $"An Environment named \"{name}\" already exists - choose a different name."); return false; }
-        HideFieldError(NameErrorText);
-
-        var isQemu = SelectedEngineId() == "Qemu";
-        var kind = SelectedWorkloadKind();
+        var model = BuildModelFromControls();
+        var isQemu = model.IsQemu;
 
         if (!int.TryParse(MemoryBox.Text.Trim(), out var memory) || memory < (isQemu ? 16 : 1))
         {
             ShowFieldError(MemoryErrorText, isQemu ? "Memory must be a number of MB, at least 16." : "Memory must be a positive number of MB.");
             return false;
         }
+        model.MemoryMB = memory;
+
+        if (isQemu)
+        {
+            if (!int.TryParse(CpuBox.Text.Trim(), out var cpu) || cpu < 1) { ShowFieldError(CpuErrorText, "CPU cores must be a positive whole number."); return false; }
+            model.CpuCores = cpu;
+        }
+
+        if (!model.TryApplyTo(_env, _vmService, _settings.QemuDir, out var errorField, out var errorMessage))
+        {
+            var block = errorField switch
+            {
+                DeveloperEditorField.Name => NameErrorText,
+                DeveloperEditorField.Memory => MemoryErrorText,
+                DeveloperEditorField.Cpu => CpuErrorText,
+                DeveloperEditorField.Elf => ElfErrorText,
+                DeveloperEditorField.Kernel => KernelErrorText,
+                DeveloperEditorField.ShutdownCommand => ShutdownCommandErrorText,
+                DeveloperEditorField.Disk => DiskErrorText,
+                DeveloperEditorField.UefiCode => UefiCodeErrorText,
+                DeveloperEditorField.UefiVars => UefiVarsErrorText,
+                _ => NameErrorText,
+            };
+            ShowFieldError(block, errorMessage);
+            return false;
+        }
+
+        HideFieldError(NameErrorText);
         HideFieldError(MemoryErrorText);
-
-        var cpu = _env.Platform.CpuCores;
-        if (isQemu)
-        {
-            if (!int.TryParse(CpuBox.Text.Trim(), out cpu) || cpu < 1) { ShowFieldError(CpuErrorText, "CPU cores must be a positive whole number."); return false; }
-            HideFieldError(CpuErrorText);
-        }
-
-        if (kind == WorkloadKind.BareMetalElf && string.IsNullOrWhiteSpace(ElfPathBox.Text))
-        {
-            ShowFieldError(ElfErrorText, "Bare-metal ELF is required for this workload type.");
-            return false;
-        }
+        HideFieldError(CpuErrorText);
         HideFieldError(ElfErrorText);
-
-        if (kind == WorkloadKind.LinuxKernel && !isQemu && string.IsNullOrWhiteSpace(KernelPathBox.Text))
-        {
-            ShowFieldError(KernelErrorText, "Kernel Image is required for riscv-emu.");
-            return false;
-        }
         HideFieldError(KernelErrorText);
-
-        if (kind == WorkloadKind.LinuxKernel && !isQemu && string.IsNullOrWhiteSpace(ShutdownCommandBox.Text))
-        {
-            ShowFieldError(ShutdownCommandErrorText, "Shutdown command is required.");
-            return false;
-        }
         HideFieldError(ShutdownCommandErrorText);
-
-        var diskPath = DiskPathBox.Text.Trim();
-        if (!isQemu && !string.IsNullOrWhiteSpace(diskPath))
-        {
-            var riscvDiskField = _vmService.GetConfigSchema("RiscvEmu").First(f => f.Key == "Workload.DiskPath");
-            var diskError = riscvDiskField.Validate?.Invoke(diskPath);
-            if (diskError != null) { ShowFieldError(DiskErrorText, diskError); return false; }
-        }
         HideFieldError(DiskErrorText);
-
-        string? uefiCodeError = null, uefiVarsError = null;
-        if (isQemu && FirmwareOverridePanel.Visibility == Visibility.Visible)
-        {
-            var profile = (UefiProfileCombo.SelectedItem as ComboBoxItem)?.Content as string ?? "";
-            if (!string.IsNullOrWhiteSpace(profile))
-            {
-                if (string.IsNullOrWhiteSpace(UefiCodePathBox.Text)) uefiCodeError = "UEFI code is required when a UEFI profile is set.";
-                if (string.IsNullOrWhiteSpace(UefiVarsPathBox.Text)) uefiVarsError = "UEFI vars template is required when a UEFI profile is set.";
-            }
-        }
-        if (uefiCodeError != null) { ShowFieldError(UefiCodeErrorText, uefiCodeError); return false; }
         HideFieldError(UefiCodeErrorText);
-        if (uefiVarsError != null) { ShowFieldError(UefiVarsErrorText, uefiVarsError); return false; }
         HideFieldError(UefiVarsErrorText);
-
-        _env.Name = name;
-        _env.Description = DescriptionBox.Text.Trim();
-        _env.EngineId = isQemu ? "Qemu" : "RiscvEmu";
-        _env.Workload.Kind = kind;
-        _env.Platform.Architecture = ArchitectureCombo.SelectedItem as string ?? _env.Platform.Architecture;
-        _env.Platform.MemoryMB = memory;
-        if (isQemu)
-        {
-            _env.Platform.CpuCores = cpu;
-            _env.Platform.MachineType = MachineTypeBox.Text.Trim();
-            _env.Platform.Accelerator = (AcceleratorCombo.SelectedItem as ComboBoxItem)?.Content as string ?? _env.Platform.Accelerator;
-            _env.Workload.CdromPath = CdromPathBox.Text.Trim();
-            _env.Workload.BootOrder = BootOrderBox.Text.Trim();
-            _env.Workload.ExtraArgs = ExtraArgsBox.Text.Trim();
-        }
-
-        _env.Workload.ElfPath = kind == WorkloadKind.BareMetalElf ? ElfPathBox.Text.Trim() : _env.Workload.ElfPath;
-        if (kind == WorkloadKind.UefiApplication && isQemu) _env.Workload.EfiAppPath = EfiPathBox.Text.Trim();
-        if (kind == WorkloadKind.LinuxKernel)
-        {
-            _env.Workload.KernelPath = KernelPathBox.Text.Trim();
-            _env.Workload.InitrdPath = InitrdPathBox.Text.Trim();
-            _env.Workload.KernelCmdline = KernelCmdlineBox.Text.Trim();
-            if (!isQemu) _env.Workload.ShutdownCommand = ShutdownCommandBox.Text.Trim();
-        }
-        _env.Workload.DiskPath = diskPath;
-
-        if (isQemu)
-        {
-            if (FirmwareOverridePanel.Visibility == Visibility.Visible)
-            {
-                _env.Firmware.FirmwarePath = FirmwarePathBox.Text.Trim();
-                _env.Firmware.UefiProfile = (UefiProfileCombo.SelectedItem as ComboBoxItem)?.Content as string ?? "";
-                _env.Firmware.UefiCodePath = UefiCodePathBox.Text.Trim();
-                _env.Firmware.UefiVarsTemplatePath = UefiVarsPathBox.Text.Trim();
-                if (!string.IsNullOrWhiteSpace(_env.Firmware.UefiProfile))
-                {
-                    _env.Platform.Architecture = "x86_64";
-                    if (string.IsNullOrWhiteSpace(_env.Platform.MachineType)) _env.Platform.MachineType = "q35";
-                }
-            }
-            else if (kind == WorkloadKind.UefiApplication)
-            {
-                // Automatic (the "Automatic" badge's own promise) - same
-                // OVMF-requires-x86_64/q35 rule and auto-locate-or-leave-
-                // empty behavior as ApplyUefiTemplateDefaults/ClassicEditor.
-                _env.Firmware.UefiProfile = "OVMF";
-                _env.Platform.Architecture = "x86_64";
-                if (string.IsNullOrWhiteSpace(_env.Platform.MachineType)) _env.Platform.MachineType = "q35";
-                if (OvmfLocator.FindDefault(_settings.QemuDir, "OVMF") is { } found)
-                {
-                    _env.Firmware.UefiCodePath = found.CodePath;
-                    _env.Firmware.UefiVarsTemplatePath = found.VarsPath;
-                }
-            }
-            // Else (Bare-metal ELF or Linux kernel, Override never
-            // opened): Firmware fields are left exactly as they already
-            // were - never force-cleared, per this file's own class
-            // remarks.
-        }
-
-        _env.Debug.Display = isQemu ? (DisplayCombo.SelectedItem as ComboBoxItem)?.Content as string ?? _env.Debug.Display : "console";
-        _env.Debug.GdbEnabled = GdbEnabledCheckBox.IsChecked == true;
-        _env.Debug.GdbWaitForDebugger = GdbWaitCheckBox.IsChecked == true;
-        if (int.TryParse(GdbPortBox.Text.Trim(), out var gdbPort)) _env.Debug.GdbPort = gdbPort;
 
         // A field just typed into already refreshed this live (see the
         // constructor's own TextChanged bubbling remarks), but a value
-        // this method itself just derived rather than read verbatim - the
-        // "automatic" OVMF code/vars paths just above, MachineType forced
-        // to "q35" - would otherwise only show up the next time some
-        // field actually changes, not immediately on Save.
+        // TryApplyTo just derived rather than read verbatim - the
+        // "automatic" OVMF code/vars paths, MachineType forced to "q35" -
+        // would otherwise only show up the next time some field actually
+        // changes, not immediately on Save.
         UpdateCommandPreview();
         return true;
     }

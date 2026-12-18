@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using UHP.Core.Editors;
 using UHP.Core.Models;
 using UHP.Core.Services;
 using OpenFileDialog = Microsoft.Win32.OpenFileDialog;
@@ -43,35 +44,35 @@ public partial class ClassicEditor : UserControl
         _settings = settings;
         _vmService = vmService;
 
-        NameBox.Text = env.Name;
-        DescriptionBox.Text = env.Description;
-        IsoBox.Text = env.Workload.CdromPath;
-        MemoryBox.Text = env.Platform.MemoryMB.ToString();
-        CpuBox.Text = env.Platform.CpuCores.ToString();
-        MachineTypeBox.Text = env.Platform.MachineType;
-        BootOrderBox.Text = env.Workload.BootOrder;
-        ExtraArgsBox.Text = env.Workload.ExtraArgs;
-        SelectComboItem(AcceleratorCombo, env.Platform.Accelerator);
-        SelectComboItem(DisplayCombo, env.Debug.Display);
-        NetworkCheckBox.IsChecked = env.Platform.NetworkMode != "none";
+        // Load mapping lives in ClassicEditorModel (UHP.Core.Editors, no
+        // WPF dependency - UHP.SelfTest's own backward-compatibility
+        // test exercises the exact same FromConfig/TryApplyTo this
+        // control just binds to) - this constructor only ever reads from
+        // the model below, never from env directly, so the two can never
+        // drift apart.
+        var model = ClassicEditorModel.FromConfig(env);
+
+        NameBox.Text = model.Name;
+        DescriptionBox.Text = model.Description;
+        IsoBox.Text = model.IsoPath;
+        MemoryBox.Text = model.MemoryMB.ToString();
+        CpuBox.Text = model.CpuCores.ToString();
+        MachineTypeBox.Text = model.MachineType;
+        BootOrderBox.Text = model.BootOrder;
+        ExtraArgsBox.Text = model.ExtraArgs;
+        SelectComboItem(AcceleratorCombo, model.Accelerator);
+        SelectComboItem(DisplayCombo, model.Display);
+        NetworkCheckBox.IsChecked = model.NetworkEnabled;
 
         // Checked below fires DiskModeRadio_Checked/FirmwareRadio_Checked
         // (wired in XAML) immediately, which is exactly what sets the
         // matching panel's visibility/hint - no separate call needed here.
-        if (!string.IsNullOrWhiteSpace(env.Workload.DiskPath))
-        {
-            DiskPathBox.Text = env.Workload.DiskPath;
-            DiskExistingRadio.IsChecked = true;
-        }
-        else
-        {
-            DiskNewRadio.IsChecked = true;
-        }
+        DiskPathBox.Text = model.DiskPath;
+        if (model.UseExistingDisk) DiskExistingRadio.IsChecked = true;
+        else DiskNewRadio.IsChecked = true;
 
-        if (!string.IsNullOrWhiteSpace(env.Firmware.UefiProfile))
-            UefiRadio.IsChecked = true;
-        else
-            BiosRadio.IsChecked = true;
+        if (model.UseUefi) UefiRadio.IsChecked = true;
+        else BiosRadio.IsChecked = true;
 
         AcceleratorCombo.SelectionChanged += (_, _) => UpdateAutoSummary();
         DisplayCombo.SelectionChanged += (_, _) => UpdateAutoSummary();
@@ -162,76 +163,53 @@ public partial class ClassicEditor : UserControl
     /// end with no control to fix them from.</summary>
     public bool TryApply()
     {
-        var name = NameBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(name))
+        var model = new ClassicEditorModel
         {
-            ShowFieldError(NameErrorText, "Name is required.");
-            return false;
-        }
-        if (_vmService.IsNameTaken(name, _env.Id))
-        {
-            ShowFieldError(NameErrorText, $"An Environment named \"{name}\" already exists - choose a different name.");
-            return false;
-        }
-        HideFieldError(NameErrorText);
+            Name = NameBox.Text,
+            Description = DescriptionBox.Text,
+            IsoPath = IsoBox.Text,
+            DiskPath = DiskPathBox.Text,
+            UseExistingDisk = DiskExistingRadio.IsChecked == true,
+            Accelerator = (AcceleratorCombo.SelectedItem as ComboBoxItem)?.Content as string ?? _env.Platform.Accelerator,
+            Display = (DisplayCombo.SelectedItem as ComboBoxItem)?.Content as string ?? _env.Debug.Display,
+            MachineType = MachineTypeBox.Text,
+            BootOrder = BootOrderBox.Text,
+            ExtraArgs = ExtraArgsBox.Text,
+            NetworkEnabled = NetworkCheckBox.IsChecked == true,
+            UseUefi = UefiRadio.IsChecked == true,
+        };
 
         if (!int.TryParse(MemoryBox.Text.Trim(), out var memory) || memory < 16)
         {
             ShowFieldError(MemoryErrorText, "Memory must be a number of MB, at least 16.");
             return false;
         }
-        HideFieldError(MemoryErrorText);
+        model.MemoryMB = memory;
 
         if (!int.TryParse(CpuBox.Text.Trim(), out var cpu) || cpu < 1)
         {
             ShowFieldError(CpuErrorText, "CPU cores must be a positive whole number.");
             return false;
         }
-        HideFieldError(CpuErrorText);
+        model.CpuCores = cpu;
 
-        var diskPath = DiskPathBox.Text.Trim();
-        if (DiskNewRadio.IsChecked == true && string.IsNullOrWhiteSpace(diskPath))
+        if (!model.TryApplyTo(_env, _vmService, _settings.QemuDir, out var errorField, out var errorMessage))
         {
-            ShowFieldError(GeneralErrorText, "Create a disk, or switch to \"Use existing disk\".");
+            var block = errorField switch
+            {
+                ClassicEditorField.Name => NameErrorText,
+                ClassicEditorField.Memory => MemoryErrorText,
+                ClassicEditorField.Cpu => CpuErrorText,
+                _ => GeneralErrorText,
+            };
+            ShowFieldError(block, errorMessage);
             return false;
         }
+
+        HideFieldError(NameErrorText);
+        HideFieldError(MemoryErrorText);
+        HideFieldError(CpuErrorText);
         HideFieldError(GeneralErrorText);
-
-        _env.Name = name;
-        _env.Description = DescriptionBox.Text.Trim();
-        _env.Workload.CdromPath = IsoBox.Text.Trim();
-        _env.Workload.DiskPath = diskPath;
-        _env.Platform.MemoryMB = memory;
-        _env.Platform.CpuCores = cpu;
-        _env.Platform.NetworkMode = NetworkCheckBox.IsChecked == true ? "user" : "none";
-        _env.Platform.MachineType = MachineTypeBox.Text.Trim();
-        _env.Platform.Accelerator = (AcceleratorCombo.SelectedItem as ComboBoxItem)?.Content as string ?? _env.Platform.Accelerator;
-        _env.Debug.Display = (DisplayCombo.SelectedItem as ComboBoxItem)?.Content as string ?? _env.Debug.Display;
-        _env.Workload.BootOrder = BootOrderBox.Text.Trim();
-        _env.Workload.ExtraArgs = ExtraArgsBox.Text.Trim();
-
-        // Same OVMF-requires-x86_64/q35 rule GetConfigSchema's own
-        // Firmware.UefiProfile Hint documents, and the same
-        // auto-locate-or-leave-empty behavior as
-        // VmProcessManager.ApplyUefiTemplateDefaults - Classic has no
-        // control of its own for UefiCodePath/UefiVarsTemplatePath (see
-        // this method's own remarks), only ever auto-fills them.
-        if (UefiRadio.IsChecked == true)
-        {
-            _env.Firmware.UefiProfile = "OVMF";
-            _env.Platform.Architecture = "x86_64";
-            if (string.IsNullOrWhiteSpace(_env.Platform.MachineType)) _env.Platform.MachineType = "q35";
-            if (OvmfLocator.FindDefault(_settings.QemuDir, "OVMF") is { } found)
-            {
-                _env.Firmware.UefiCodePath = found.CodePath;
-                _env.Firmware.UefiVarsTemplatePath = found.VarsPath;
-            }
-        }
-        else
-        {
-            _env.Firmware.UefiProfile = "";
-        }
-
         return true;
     }
 
