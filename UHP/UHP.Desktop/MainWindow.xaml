@@ -241,7 +241,8 @@
                         <DataGrid x:Name="VmList" Margin="0" SelectionChanged="VmList_SelectionChanged"
                                   MouseDoubleClick="VmList_MouseDoubleClick"
                                   PreviewMouseRightButtonDown="VmList_PreviewMouseRightButtonDown"
-                                  ContextMenuOpening="VmList_ContextMenuOpening" AutomationProperties.Name="Environment list">
+                                  ContextMenuOpening="VmList_ContextMenuOpening"
+                                  AutomationProperties.Name="Environment list">
                             <DataGrid.ContextMenu>
                                 <!-- Right-clicking a row selects it first (PreviewMouseRightButtonDown)
                                      and right-clicking empty space below the rows hides every item
@@ -263,7 +264,7 @@
                                          click handler (ResetUefiVariablesButton_Click already reads
                                          SelectedItem, not sender, so it works unchanged from either
                                          place). -->
-                                    <MenuItem x:Name="CtxResetUefiItem" Header="Reset UEFI variables" Click="ResetUefiVariablesButton_Click"/>
+                                    <MenuItem x:Name="CtxResetUefiItem" Header="Reset UEFI variables" Click="ResetUefiVariablesButton_Click" ToolTipService.ShowOnDisabled="True"/>
                                 </ContextMenu>
                             </DataGrid.ContextMenu>
                             <DataGrid.Columns>
@@ -283,8 +284,16 @@
                                      Environment's own full detail page
                                      (Phase 3) - a long Name's own tooltip
                                      is the quick, in-place way to read it
-                                     without leaving the grid at all. -->
-                                <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="2*">
+                                     without leaving the grid at all.
+                                     Not editable in place - an inline F2
+                                     rename was tried for #37 and removed
+                                     again (DataGrid.BeginEdit() never
+                                     actually entered edit mode in the
+                                     real running app, only in reasoning
+                                     about the code - see vision/NEXT.md).
+                                     Renaming is EnvironmentEditWindow's
+                                     Name field for now. -->
+                                <DataGridTextColumn x:Name="NameColumn" Header="Name" Binding="{Binding Name}" Width="2*" IsReadOnly="True">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="ToolTip" Value="{Binding Name}"/>
@@ -496,7 +505,7 @@
                                                     <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
                                                     <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
                                                     <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
-                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
                                                 </Grid.RowDefinitions>
                                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="Engine" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
                                                 <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Hardware.EngineDisplayName}" Margin="0,0,0,8"/>
@@ -506,24 +515,32 @@
                                                 <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,8"/>
                                                 <TextBlock Grid.Row="3" Grid.Column="0" Text="Config file" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
                                                 <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding ConfigFilePath}" Margin="0,0,0,8" TextWrapping="Wrap"/>
-                                                <TextBlock Grid.Row="4" Grid.Column="0" Text="Guest state (QMP)" Foreground="{StaticResource TextDim}"
+                                                <!-- Only shows up once an Environment actually has one -
+                                                     EnvironmentConfig.Description defaults to "" for every
+                                                     pre-existing Environment (see VmListItem.HasDescription). -->
+                                                <TextBlock Grid.Row="4" Grid.Column="0" Text="Description" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"
+                                                           Visibility="{Binding HasDescription, Converter={StaticResource BoolToVis}}"/>
+                                                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding Config.Description}" Margin="0,0,0,8" TextWrapping="Wrap"
+                                                           Visibility="{Binding HasDescription, Converter={StaticResource BoolToVis}}"/>
+                                                <TextBlock Grid.Row="5" Grid.Column="0" Text="Guest state (QMP)" Foreground="{StaticResource TextDim}"
                                                            Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}"/>
-                                                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding GuestDetail}"
+                                                <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding GuestDetail}"
                                                            Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}"/>
                                                 <!-- "Firmware / UEFI" template, roadmap item 4 - only ever
                                                      visible for an Environment with Firmware.UefiProfile set
                                                      (see VmListItem.HasUefiProfile). -->
-                                                <TextBlock Grid.Row="5" Grid.Column="0" Text="UEFI profile" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"
+                                                <TextBlock Grid.Row="6" Grid.Column="0" Text="UEFI profile" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"
                                                            Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
-                                                <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding Config.Firmware.UefiProfile}" Margin="0,0,0,8"
+                                                <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding Config.Firmware.UefiProfile}" Margin="0,0,0,8"
                                                            Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
-                                                <TextBlock Grid.Row="6" Grid.Column="0" Text="UEFI NVRAM file" Foreground="{StaticResource TextDim}"
+                                                <TextBlock Grid.Row="7" Grid.Column="0" Text="UEFI NVRAM file" Foreground="{StaticResource TextDim}"
                                                            Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
-                                                <StackPanel Grid.Row="6" Grid.Column="1" Orientation="Horizontal"
+                                                <StackPanel Grid.Row="7" Grid.Column="1" Orientation="Horizontal"
                                                             Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}">
                                                     <TextBlock Text="{Binding NvramFilePath}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
                                                     <Button x:Name="ResetUefiVariablesButton" Content="Reset UEFI variables" Click="ResetUefiVariablesButton_Click"
-                                                            AutomationProperties.Name="Reset UEFI variables" Padding="8,2" FontSize="11"/>
+                                                            AutomationProperties.Name="Reset UEFI variables" Padding="8,2" FontSize="11"
+                                                            ToolTipService.ShowOnDisabled="True"/>
                                                 </StackPanel>
                                             </Grid>
                                         </Border>

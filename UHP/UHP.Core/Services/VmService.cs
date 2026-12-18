@@ -501,6 +501,30 @@ public class VmService : IVmService, IDisposable
 
     public bool IsReadOnlyNewerSchema(EnvironmentConfig vm) => EnvironmentMigration.IsFromNewerSchema(vm);
 
+    /// <summary>Case-insensitive - two Environments named "Alpine" and
+    /// "alpine" would be indistinguishable in every list/tree/title bar
+    /// this app has. excludeId lets a rename/edit check against every
+    /// *other* Environment's name without tripping over its own.</summary>
+    public bool IsNameTaken(string name, string? excludeId = null)
+    {
+        lock (_configsLock)
+            return _configs.Any(c => c.Id != excludeId && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>baseName itself if free, else "baseName 2", "baseName 3", ...
+    /// - the first free one, so New Environment's own template buttons can
+    /// suggest "Operating system 3" straight away when two already exist,
+    /// without the user ever seeing "Operating system 1".</summary>
+    public string SuggestEnvironmentName(string baseName)
+    {
+        if (!IsNameTaken(baseName)) return baseName;
+        for (var i = 2; ; i++)
+        {
+            var candidate = $"{baseName} {i}";
+            if (!IsNameTaken(candidate)) return candidate;
+        }
+    }
+
     public void Delete(EnvironmentConfig vm)
     {
         _store.Delete(vm);

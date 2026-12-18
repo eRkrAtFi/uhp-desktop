@@ -14,6 +14,7 @@ using UHP.Desktop.Models;
 using UHP.Core.Services;
 using Color = System.Windows.Media.Color;
 using Point = System.Windows.Point;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace UHP.Desktop;
 
@@ -537,6 +538,12 @@ public partial class MainWindow : Window
         if (kindDialog.ShowDialog() != true) return;
 
         var vm = _vmService.CreateDraft(kindDialog.SelectedEngineId);
+        // Avoids every new draft defaulting to the same already-taken
+        // "New Environment" (EnvironmentConfig's own class default) the
+        // moment a second one is ever created - EnvironmentEditWindow's
+        // own Save would otherwise just reject it with no useful
+        // suggestion of its own.
+        vm.Name = _vmService.SuggestEnvironmentName(vm.Name);
         if (kindDialog.IsBareMetal)
         {
             // The "Bare-metal / Embedded" template's own defaults - every
@@ -887,6 +894,18 @@ public partial class MainWindow : Window
         ConsoleButton.IsEnabled = CtxConsoleItem.IsEnabled = selected && running;
         EditButton.IsEnabled = CtxEditItem.IsEnabled = DetailEditButton.IsEnabled = selected && !running && !busy;
         DeleteButton.IsEnabled = CtxDeleteItem.IsEnabled = DetailDeleteButton.IsEnabled = selected && !running && !busy;
+        // ResetUefiVariablesButton_Click already refuses while running
+        // (records a failed task instead) - this is the same "disable,
+        // don't just silently no-op" treatment every other action here
+        // already gets, now on both the General card's own button and
+        // the context-menu item (ResetUefiVariablesButton_Click reads
+        // SelectedItem, not sender, so it works unchanged from either).
+        ResetUefiVariablesButton.IsEnabled = CtxResetUefiItem.IsEnabled = selected && !running && !busy;
+        // Same "explain the disabled state" treatment Shut Down's own
+        // ToolTip already got (#38) - both controls already have
+        // ToolTipService.ShowOnDisabled="True" set in XAML.
+        var resetUefiTip = selected && running ? "Stop the Environment before resetting its UEFI variables." : null;
+        ResetUefiVariablesButton.ToolTip = CtxResetUefiItem.ToolTip = resetUefiTip;
     }
 
     /// <summary>Applies one VmService.StatsReceived push to the matching

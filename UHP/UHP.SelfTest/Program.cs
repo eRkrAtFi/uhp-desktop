@@ -848,6 +848,38 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
         Check(afterDelete.Any(v => v.Id == draft.Id), false, "LoadAll count after Delete contains the deleted VM");
     }
 
+    Console.WriteLine("\n--- Environment naming: IsNameTaken/SuggestEnvironmentName, Description round-trip (UX-2 item 5) ---");
+    {
+        var first = service.CreateDraft("RiscvEmu");
+        first.Name = "selftest-naming-unique";
+        first.Description = "Written by UHP.SelfTest - should round-trip through Save/LoadAll unchanged.";
+        service.Save(first);
+        try
+        {
+            Check(service.IsNameTaken(first.Name), true, "IsNameTaken is true for a name that is actually in use");
+            Check(service.IsNameTaken(first.Name, excludeId: first.Id), false, "IsNameTaken excludes the Environment's own Id from the check");
+            Check(service.IsNameTaken(first.Name.ToUpperInvariant()), true, "IsNameTaken is case-insensitive");
+            Check(service.IsNameTaken("selftest-naming-definitely-not-taken"), false, "IsNameTaken is false for a name nothing uses");
+
+            var suggested = service.SuggestEnvironmentName(first.Name);
+            Check(suggested == $"{first.Name} 2", true, "SuggestEnvironmentName suggests \"<name> 2\" for the first collision", $", actual: \"{suggested}\"");
+
+            var second = service.CreateDraft("RiscvEmu");
+            second.Name = suggested;
+            service.Save(second);
+            try
+            {
+                var suggestedAgain = service.SuggestEnvironmentName(first.Name);
+                Check(suggestedAgain == $"{first.Name} 3", true, "SuggestEnvironmentName skips to \"<name> 3\" once \"<name> 2\" is also taken", $", actual: \"{suggestedAgain}\"");
+            }
+            finally { service.Delete(second); }
+
+            var reloaded = service.LoadAll().Single(v => v.Id == first.Id);
+            Check(reloaded.Description == first.Description, true, "Description round-trips through Save/LoadAll unchanged", $", actual: \"{reloaded.Description}\"");
+        }
+        finally { service.Delete(first); }
+    }
+
     var facadeKernelPath = Path.Combine(riscvEmuDir, "boot", "KernelImage");
     if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir) && File.Exists(facadeKernelPath))
     {

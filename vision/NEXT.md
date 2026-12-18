@@ -905,3 +905,36 @@ Would need a small P/Invoke call per `Window` (`MainWindow`,
 `ConsoleWindow`, every dialog) once its `HWND` exists
 (`SourceInitialized` or right after `Show`/`ShowDialog`), consistently
 across the whole app rather than one window at a time.
+
+## Open item: F2 inline rename in the Environment list - tried and reverted
+
+Attempted for #37 (`feature/environment-naming`): `Window.PreviewKeyDown`
+selected the "Virtual Machines" node, then called `VmList.ScrollIntoView`
++ `VmList.BeginEdit()` on the Name column's cell, with
+`VmList_CellEditEnding` validating (non-empty, not already taken) before
+`VmListItem.Name`'s own setter - and therefore `VmService.Save` - ever
+ran. Manual testing found the cell only gets selected (a dashed
+highlight) - `BeginEdit()` never actually started an editable TextBox,
+so there was no way to type a new name at all.
+
+A first fix attempt (commit `535aa39`: calling `VmList.UpdateLayout()`
+between `ScrollIntoView` and `BeginEdit()`, reasoning that the row's own
+container might not exist yet) did not fix it either - confirmed
+directly in the real running app, not just by re-reading the code.
+Removed entirely rather than left half-working: `Window_PreviewKeyDown`
+and `VmList_CellEditEnding` deleted, `VmListItem.Name` reverted to a
+plain getter, the Name column's `DataGridTextColumn` reverted to
+`IsReadOnly="True"` with a one-way binding - so no rename path (F2,
+or a stray double-click into the cell) is reachable at all, correct
+or not. `VmService.IsNameTaken`/`SuggestEnvironmentName` and their own
+`UHP.SelfTest` coverage are unaffected - `EnvironmentEditWindow`'s own
+Name field (unrelated code path, a plain `TextBox` in a modal dialog,
+not a `DataGrid` cell edit) is still the one way to rename an
+Environment for now.
+
+Next attempt should verify directly in the running app before judging
+anything "fixed" from reading the code alone - the same lesson this
+session's `finish.ps1` flakes already drove home for test failures,
+now confirmed to apply to UI behavior too. The Navigator tree's own
+VM nodes never got their own rename UI either, since the table's own
+inline edit never worked to begin with.
