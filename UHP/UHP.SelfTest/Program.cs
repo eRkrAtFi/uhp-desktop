@@ -3982,6 +3982,36 @@ Console.WriteLine("\n--- Manual test feedback (2026-12-18): a brand-new Classic 
     Check(freshClassicDraft.Description == "test popisu", true, "...and the Description actually took effect");
 }
 
+Console.WriteLine("\n--- Manual test feedback (2026-12-18, follow-up): picking a template card writes nothing under vms\\ until Save is actually called ---");
+// Reported scenario, second round: a brand-new Environment was being
+// persisted to disk the instant its template card was clicked, before
+// Save - MainWindow.NewButton_Click itself was the fix (VmListItem.
+// IsNewUnsaved; not something UHP.SelfTest can exercise directly, since
+// it is deliberately UHP.Core-only, no WPF reference at all - see this
+// project's own .csproj comment). What this CAN prove directly: the
+// service/model-level operations that same button click performs
+// before ever opening the Settings tab - CreateDraft, SuggestEnvironmentName,
+// setting EditorKind/Name/Workload.Kind on the in-memory object - never
+// by themselves write anything under vms\, with or without IVmService.
+// LoadAll() having been called first.
+{
+    IVmService pickTypeService = new VmService();
+    pickTypeService.LoadAll();
+    var vmsDirBefore = Directory.Exists(AppPaths.VmsDir) ? Directory.GetFiles(AppPaths.VmsDir).Length : 0;
+
+    var pickedDraft = pickTypeService.CreateDraft("RiscvEmu");
+    pickedDraft.EditorKind = EditorKind.Developer;
+    pickedDraft.Name = pickTypeService.SuggestEnvironmentName("Bare-metal / embedded");
+    pickedDraft.Workload.Kind = WorkloadKind.BareMetalElf;
+    pickedDraft.Platform.NetworkMode = "none";
+    pickedDraft.Debug.GdbEnabled = true;
+    pickedDraft.Debug.EnterSends = "LF";
+
+    var vmsDirAfter = Directory.Exists(AppPaths.VmsDir) ? Directory.GetFiles(AppPaths.VmsDir).Length : 0;
+    Check(vmsDirAfter == vmsDirBefore, true, "Picking a template type (CreateDraft + SuggestEnvironmentName + setting its own fields, no Save call) writes no new file under vms\\");
+    Check(pickTypeService.LoadAll().Any(v => v.Id == pickedDraft.Id), false, "...and a fresh LoadAll() does not see this never-saved draft either");
+}
+
 Console.WriteLine("\n--- Phase 6: Networking page data gathering (IVmService.GetNetworkInventory) ---");
 {
     IVmService networkService = new VmService();

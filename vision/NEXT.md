@@ -1078,3 +1078,24 @@ Engine-switch-away-and-back check, both with no Save on the
 intermediate engine and with a real Save on it, proving QEMU-only
 fields (`MachineType`, `Accelerator`, `Firmware`) are kept, not
 cleared, either way.
+
+## Open item: let a Claude-driven UI test instance run alongside the user's own real instance
+
+CLAUDE.md's own "Manual UI verification before reporting a UI change
+done" rule (added 2026-12-18) currently has Claude wait for the user to
+close their own real UHP instance before launching a test one, rather
+than running both at once - simplest, safest default for now, at the
+user's own explicit request.
+
+`SingleInstanceGuard.MutexNameFor` already names its Mutex from a hash
+of the data directory's own path, not a fixed app-wide name, and
+`AppPaths.ResolveAppDataDir` resolves `UHP_DATA_DIR` before any
+portable/roaming fallback (short-circuiting the legacy-data-dir check
+too). So a test instance launched with its own fresh `UHP_DATA_DIR`
+already gets a completely different Mutex identity than whatever data
+dir the user's real instance uses - in principle nothing stops the two
+running concurrently today, with no code change at all. Revisit
+relying on this (rather than just waiting) if the "always wait" rule
+turns out to be too disruptive in practice - confirm it holds for the
+portable/roaming case too (not just two different `UHP_DATA_DIR`
+overrides) before actually changing CLAUDE.md's own rule to allow it.

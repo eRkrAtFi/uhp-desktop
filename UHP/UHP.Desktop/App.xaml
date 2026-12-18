@@ -53,6 +53,7 @@
              lives in Core, not as a Kind check in this XAML. -->
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
         <local:InverseBooleanToVisibilityConverter x:Key="InverseBoolToVis"/>
+        <local:TaskTimestampConverter x:Key="TaskTimestamp"/>
 
         <!-- WPF's default ComboBoxItem/Popup chrome, and several other
              built-in controls, pull some of their own brushes from these

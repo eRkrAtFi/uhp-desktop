@@ -1172,6 +1172,11 @@ public partial class MainWindow : Window
             RecentTasksList.Visibility = Visibility.Collapsed;
             RecentTasksSplitter.IsEnabled = false;
             RecentTasksSplitter.Visibility = Visibility.Collapsed;
+            // MinHeight only bounds a splitter drag (MainWindow.xaml's own
+            // remarks on RecentTasksRow) - this is the one deliberate way
+            // to go all the way down to just the header, so it is lifted
+            // only for exactly as long as the panel is actually collapsed.
+            RecentTasksRow.MinHeight = 0;
             RecentTasksRow.Height = GridLength.Auto;
         }
         else
@@ -1179,6 +1184,7 @@ public partial class MainWindow : Window
             RecentTasksList.Visibility = Visibility.Visible;
             RecentTasksSplitter.IsEnabled = true;
             RecentTasksSplitter.Visibility = Visibility.Visible;
+            RecentTasksRow.MinHeight = 90;
             RecentTasksRow.Height = new GridLength(_recentTasksExpandedHeight);
         }
         RecentTasksToggleButton.Content = collapsing ? "Show" : "Hide";

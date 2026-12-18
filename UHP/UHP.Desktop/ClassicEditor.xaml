@@ -82,21 +82,24 @@
 
         <StackPanel Margin="0,0,0,14">
             <TextBlock Text="Installation media (ISO)" Style="{StaticResource FieldLabel2}"/>
-            <!-- VerticalAlignment="Center" on both (here and every other
-                 path TextBox+Browse pair in this file/DeveloperEditor.xaml)
-                 - without it, TextBox's own implicit style's 10px bottom
-                 margin (App.xaml) stretches it shorter than the Button
-                 next to it, leaving the Button visibly lower/taller
-                 (user-reported 2026-12-18). Centering both within the row
-                 at their own natural height aligns them regardless of
-                 that margin difference. -->
+            <!-- VerticalAlignment="Center" + an identical explicit
+                 Height="30" on both (here and every other path TextBox+
+                 Browse pair in this file/DeveloperEditor.xaml) - without
+                 them, Button's implicit style's own Padding (12,7) gives
+                 it a visibly taller natural height than TextBox's own
+                 (Padding 4), so the Button still looked taller/lower even
+                 once centered (user-reported twice, 2026-12-18 - a first
+                 VerticalAlignment-only fix centered the mismatched sizes'
+                 midpoints but did not make the two the same size). An
+                 explicit, shared Height makes both identical regardless
+                 of their own implicit styles' padding. -->
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="IsoBox" Grid.Column="0" VerticalAlignment="Center"/>
-                <Button x:Name="IsoBrowseButton" Grid.Column="1" Content="Browse..." Click="IsoBrowseButton_Click" VerticalAlignment="Center"/>
+                <TextBox x:Name="IsoBox" Grid.Column="0" VerticalAlignment="Center" Height="30" Margin="0"/>
+                <Button x:Name="IsoBrowseButton" Grid.Column="1" Content="Browse..." Click="IsoBrowseButton_Click" VerticalAlignment="Center" Height="30"/>
             </Grid>
         </StackPanel>
 
@@ -115,8 +118,8 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="DiskPathBox" Grid.Column="0" VerticalAlignment="Center"/>
-                <Button x:Name="DiskBrowseButton" Grid.Column="1" Content="Browse..." Click="DiskBrowseButton_Click" VerticalAlignment="Center"/>
+                <TextBox x:Name="DiskPathBox" Grid.Column="0" VerticalAlignment="Center" Height="30" Margin="0"/>
+                <Button x:Name="DiskBrowseButton" Grid.Column="1" Content="Browse..." Click="DiskBrowseButton_Click" VerticalAlignment="Center" Height="30"/>
             </Grid>
         </StackPanel>
 

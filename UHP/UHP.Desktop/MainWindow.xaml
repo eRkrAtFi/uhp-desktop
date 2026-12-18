@@ -85,7 +85,19 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition x:Name="RecentTasksRow" Height="104"/>
+                <!-- MinHeight keeps the title bar + Hide button and at
+                     least one task row always visible while dragging the
+                     splitter down - previously unbounded, so the panel
+                     could be dragged to the very bottom edge and
+                     effectively disappear with no easy way back short of
+                     the Hide/Show button itself not being visible either
+                     (user-reported 2026-12-18). MaxHeight keeps it from
+                     being dragged up far enough to cover the main
+                     content area. Hiding it outright is still only ever
+                     done through RecentTasksToggleButton (which switches
+                     to GridLength.Auto, bypassing these two) - this only
+                     bounds a drag of the splitter itself. -->
+                <RowDefinition x:Name="RecentTasksRow" Height="104" MinHeight="90" MaxHeight="480"/>
             </Grid.RowDefinitions>
 
             <Grid Grid.Row="0">
@@ -763,7 +775,29 @@
                                     </ScrollViewer>
                                     <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
                                         <Button x:Name="SettingsCancelButton" Content="Cancel" Click="SettingsCancelButton_Click" Margin="0,0,8,0"/>
-                                        <Button x:Name="SettingsSaveButton" Content="Save" Click="SettingsSaveButton_Click" IsDefault="True"/>
+                                        <!-- No IsDefault="True" here (there
+                                             used to be one) - with ~10
+                                             plain TextBoxes above (Name,
+                                             Description, paths, Memory,
+                                             CPU, ...), Enter in any one of
+                                             them bubbled all the way up to
+                                             this button and Saved
+                                             immediately, with no further
+                                             confirmation - for a brand-new,
+                                             never-reviewed draft this
+                                             silently created and persisted
+                                             the Environment the instant a
+                                             stray Enter landed right after
+                                             picking its template card
+                                             (reproduced directly,
+                                             2026-12-18: focusing the Name
+                                             field and sending one Enter
+                                             wrote the file and recorded
+                                             "Create Environment" before
+                                             anything was ever clicked).
+                                             Save now always needs an
+                                             explicit click. -->
+                                        <Button x:Name="SettingsSaveButton" Content="Save" Click="SettingsSaveButton_Click"/>
                                     </StackPanel>
                                 </Grid>
                             </TabItem>
@@ -1064,8 +1098,8 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Started" Binding="{Binding Started, StringFormat='HH:mm:ss'}" Width="0.9*"/>
-                            <DataGridTextColumn Header="Completed" Binding="{Binding Completed, StringFormat='HH:mm:ss'}" Width="0.9*"/>
+                            <DataGridTextColumn Header="Started" Binding="{Binding Started, Converter={StaticResource TaskTimestamp}}" Width="0.9*"/>
+                            <DataGridTextColumn Header="Completed" Binding="{Binding Completed, Converter={StaticResource TaskTimestamp}}" Width="0.9*"/>
                             <DataGridTextColumn Header="Result" Binding="{Binding Result}" Width="1.6*">
                                 <DataGridTextColumn.ElementStyle>
                                     <Style TargetType="TextBlock">
