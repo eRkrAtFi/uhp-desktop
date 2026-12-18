@@ -865,6 +865,71 @@ specific new value** - the instrumentation above is now in place to
 capture real numbers the next time this reproduces, which is the data
 this decision actually needs.
 
+## Known issue: "stop during Power On" SelfTest check failed twice in one day - likely a real bug, not just test timing
+
+Failed twice on 2026-12-18, independently: once on a local `finish.ps1`
+run on `feature/environment-editor` (310 PASS/1 FAIL), once in CI on
+PR #39's `app` job (307 PASS/1 FAIL, rerun separately). Exact failing
+line both times:
+
+```
+A separate "Ran to completion" row also appears - the stop-during-Power-On case is no longer silently dropped: False (expected: True)
+```
+
+**Read the actual mechanism (`VmService.DetectUnexpectedStop`,
+`VmProcessManager.StartAsync`'s `RanToCompletion` path) rather than
+assuming this is only test timing - it is very likely a real, user-
+visible gap in the fix this check is supposed to guard, not (only) a
+slow CI runner:**
+
+- `DetectUnexpectedStop` decides whether to record a row from
+  `_lastKnownState` - a `vmId -> VmState` map it alone reads and writes
+  (confirmed by grep: no other write site exists). A `vmId` never seen
+  before reads back the enum's default, `VmState.Stopped`
+  (`TryGetValue`'s own out-parameter default) - intentional for "a VM
+  reattached already-Running at startup" (its own comment), but it also
+  means a `vmId` whose *first-ever* `StateChanged` firing is the one
+  for its real exit looks identical to "already stopped, nothing
+  changed" and is skipped by `if (oldState == VmState.Stopped || ...)
+  continue;` - **before** the `inProgress == "Power On"` allowance
+  further down ever runs.
+- For the exact scenario this check exercises - a bare-metal ELF that
+  finishes inside `StartAsync`'s own `cont` await -
+  `VmProcessManager.StartAsync`'s own `RanToCompletion` branch
+  (`if (process.HasExited) { return ...; }`) returns *before* reaching
+  `running.State = VmRunState.Running; StateChanged?.Invoke();` a few
+  lines below it - so `StateChanged` is never raised for the "now
+  running" transition at all, only once, later, for the real exit (via
+  `OnProcessExited`). That exit-time firing is this `vmId`'s first ever
+  entry in `_lastKnownState` - defaults to `Stopped` - row dropped.
+- The only way the row *does* get recorded is if `DetectUnexpectedStop`
+  happens to run for this same `vmId` at least once beforehand while it
+  is transiently non-`Stopped` - which only happens by luck, from some
+  *unrelated* VM's `StateChanged` firing in between (the handler
+  snapshots and checks every known VM on every firing, not just the one
+  that changed). More concurrent engine activity happening to interleave
+  at the right moment makes this more likely to pass, not less - which
+  fits "usually passes, fails under load" exactly backwards from a pure
+  CI-is-slow explanation, and fits a busy test day (many consecutive
+  `finish.ps1`/CI runs) changing the odds either way.
+
+**Likely real-world consequence**: a user who powers on a bare-metal
+ELF or UEFI workload that finishes near-instantly, with nothing else
+happening to any other VM in that same narrow window, could see no
+"Ran to completion" row in Recent Tasks for that run at all - the exact
+silent-drop bug this check exists to catch, via a gap the existing fix
+(the `inProgress` allowance) does not close.
+
+**Priority for the future SelfTest-stability PR (user's own explicit
+instruction, 2026-12-18): fix this one first**, ahead of the UART
+interleaving flake and the eth0/DHCP timing flake documented elsewhere
+in this file - unlike those two, this one is not "the test is
+timing-sensitive," it is "the thing under test can legitimately still
+drop the row." A real fix needs `_lastKnownState` seeded to something
+other than the default the moment `StartAsync` begins (e.g. `Starting`,
+written right where `_running[vm.Id]` itself is first set), not a
+change to this check.
+
 ## Incident (2026-12-13): two real Recycle Bin items found with $I but no $R - not caused by this app
 
 While manually verifying `fix/recycle-bin-verify` (#34), two of the
