@@ -603,10 +603,16 @@ public partial class MainWindow : Window
         VirtualMachinesNode.UpdateLayout();
         OpenDetailPageFor(newItem);
         SettingsTabItem.IsSelected = true;
-        // Starts dirty unconditionally - an unsaved draft is itself the
-        // thing that needs an explicit Save/Discard decision, even before
-        // any field is actually edited from its own defaults.
-        _settingsDirty = true;
+        // Deliberately NOT forced dirty here (an earlier version of this
+        // fix did exactly that) - WireSettingsDirtyTracking's own real
+        // TextChanged/SelectionChanged/Checked handlers are what mark it,
+        // same as for an existing Environment, so a draft nobody has
+        // actually touched yet stays "not dirty." That matters: leaving
+        // (or Cancelling) an untouched new draft is supposed to discard it
+        // silently, with no Save/Discard/Cancel prompt at all - only a
+        // draft someone has actually typed into needs that decision (see
+        // NavigatorTree_SelectedItemChanged's and SettingsCancelButton_
+        // Click's own remarks).
     }
 
     /// <summary>Opens this VM's Settings tab (the same Classic/Developer
@@ -1232,7 +1238,8 @@ public partial class MainWindow : Window
         // second time and the method runs its normal body for it, leaving
         // SettingsEditorHost's actual control instance (and whatever the
         // user had typed into it) completely untouched throughout.
-        if (_settingsDirty && _settingsHostedVmId != null && selectedVm?.Config.Id != _settingsHostedVmId)
+        var leavingHostedVm = _settingsHostedVmId != null && selectedVm?.Config.Id != _settingsHostedVmId;
+        if (leavingHostedVm && _settingsDirty)
         {
             if (!ConfirmLeavingDirtySettings())
             {
@@ -1241,6 +1248,25 @@ public partial class MainWindow : Window
                     revert.IsSelected = true;
                 return;
             }
+        }
+        else if (leavingHostedVm)
+        {
+            // Not dirty - but if the hosted item is a new draft that was
+            // never saved and never even edited, leaving it is exactly
+            // the "unchanged draft" case the user's own 2026-12-18
+            // follow-up spells out: discard silently, no prompt at all
+            // (nothing was ever typed, so there is nothing to ask about).
+            // An existing Environment with no edits needs no such cleanup
+            // - BuildSettingsTab further below already handles picking up
+            // whatever is selected next.
+            var leftoverDraft = _items.FirstOrDefault(i => i.Config.Id == _settingsHostedVmId);
+            if (leftoverDraft is { IsNewUnsaved: true })
+            {
+                _items.Remove(leftoverDraft);
+                RefreshSummary();
+            }
+            _settingsHostedVmId = null;
+            _settingsEditor = null;
         }
 
         VirtualMachinesPage.Visibility = tag == "VirtualMachines" ? Visibility.Visible : Visibility.Collapsed;
@@ -1430,14 +1456,32 @@ public partial class MainWindow : Window
         TryApplySettingsEditor(item);
     }
 
-    /// <summary>The Settings tab's own Cancel button - discards whatever
-    /// is currently typed into it by rebuilding fresh from the untouched
-    /// live config (see BuildSettingsTab's own remarks on why there is
-    /// nothing else to "restore"), without leaving the tab at all.</summary>
+    /// <summary>The Settings tab's own Cancel button. For an existing
+    /// Environment: discards whatever is currently typed into it by
+    /// rebuilding fresh from the untouched live config (see
+    /// BuildSettingsTab's own remarks on why there is nothing else to
+    /// "restore"), without leaving the tab at all. For a draft that has
+    /// never been saved (VmListItem.IsNewUnsaved): there is no "saved
+    /// config" to rebuild from at all, so Cancel here means the same
+    /// thing Discard means everywhere else for such a draft - abandon it
+    /// outright and return to the list (user's own explicit requirement,
+    /// 2026-12-18 follow-up: rebuilding the still-default form just made
+    /// Cancel look like it silently did nothing, while the draft itself
+    /// stayed behind, unsaved, until the app restarted).</summary>
     private void SettingsCancelButton_Click(object sender, RoutedEventArgs e)
     {
         var item = SelectedItem;
         if (item == null) return;
+        if (item.IsNewUnsaved)
+        {
+            _items.Remove(item);
+            RefreshSummary();
+            _settingsHostedVmId = null;
+            _settingsEditor = null;
+            _settingsDirty = false;
+            VirtualMachinesNode.IsSelected = true;
+            return;
+        }
         BuildSettingsTab(item);
     }
 
