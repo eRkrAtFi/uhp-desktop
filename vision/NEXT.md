@@ -865,6 +865,52 @@ specific new value** - the instrumentation above is now in place to
 capture real numbers the next time this reproduces, which is the data
 this decision actually needs.
 
+**Update, 2026-12-19: reproduced twice more (two consecutive
+`finish.ps1` runs on `fix/gdb-attach-while-running`), both under
+confirmed heavy host load (the user's own machine busy with an
+unrelated game at the time) - now with the numbers this section asked
+for, and a fix (`fix/selftest-dhcp`):**
+
+- Both failures hit the full 20000 ms limit, every one of 25 attempts
+  reporting "got a reply, no 'inet ' yet" - a real DHCP delay on every
+  attempt, not the "no reply at all" stall pattern this section
+  originally worried about.
+- The FAIL diagnostics' own `ip addr` dump, captured immediately after
+  each 20s timeout, showed `eth0` already holding a valid lease
+  (`inet 10.0.2.15/24`) - DHCP had in fact completed, just later than
+  the old window allowed for.
+- Root cause, read directly in the guest image rather than guessed:
+  `/etc/network/if-pre-up.d/wait_iface` (Buildroot's own stock script,
+  not anything this repo wrote) polls `/sys/class/net/eth0` for up to
+  `wait-delay 15` **real wall-clock seconds** before `ifup` even starts
+  DHCP - entirely in guest real time, which stretches with host CPU
+  contention exactly like everything else the guest does. `net.c`'s own
+  `net_handle_dhcp` is fully synchronous and lossless once a packet
+  reaches it - confirmed not a NAT/protocol bug.
+- Fix: raised `WaitForEth0Ipv4Async`'s own limit from 20s to 90s (data-
+  justified now, not a guess) and added a WARN (not a FAIL) line
+  whenever a *successful* wait still took more than 5000 ms, so this
+  keeps being visible without making the test flaky again.
+- Also fixed, same PR: the FAIL-diagnostics block itself used
+  `WaitForNewText`, which returns the instant *any* new byte appears -
+  under load, a later diagnostic command's own echo could land before
+  an earlier one's real output had finished printing, producing
+  visibly interleaved/out-of-order diagnostic text (this is what made
+  the `ip addr` dump above look garbled at first read). Switched to
+  `WaitForText` waiting for the guest prompt (`riscv-emu#`) to
+  reappear between each diagnostic command, the same pattern already
+  used for the ping check just below it.
+
+**Follow-up for a future guest-image revision, not fixed here**:
+`wait_iface`'s own 15-real-second deadline has no retry if missed - no
+`/etc/mdev.conf` hotplug rule exists in this image to bring eth0 up
+again later. Under heavy enough host load, a boot could miss this
+window entirely and get **no further automatic attempt** to configure
+eth0 for the rest of that session - not just "DHCP finishes a bit
+late." Worth a longer `wait-delay`, or (better) a retry from the
+guest's own init on this specific failure, independent of this test's
+own limit.
+
 ## Known issue: "stop during Power On" SelfTest check failed twice in one day - likely a real bug, not just test timing
 
 Failed twice on 2026-12-18, independently: once on a local `finish.ps1`
