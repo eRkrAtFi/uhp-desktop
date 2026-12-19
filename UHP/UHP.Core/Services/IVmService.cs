@@ -155,6 +155,12 @@ public interface IVmService : IConsoleSource, IDisposable
     /// is listening on, or null if that was not set or it is not running.</summary>
     string? GetGdbEndpoint(EnvironmentConfig vm);
 
+    /// <summary>See IEngine.IsWaitingForDebugger's own remarks - also
+    /// pushed on every VmStats tick (StatsReceived) for the UI's own live
+    /// binding; exposed here too so a caller (UHP.SelfTest included) can
+    /// read it directly without waiting on that ~2s tick.</summary>
+    bool IsWaitingForDebugger(EnvironmentConfig vm);
+
     /// <summary>"Reset UEFI variables" (EnvironmentDetail, roadmap item 4) -
     /// deletes this Environment's own NVRAM file so the next Start copies
     /// a fresh one from Firmware.UefiVarsTemplatePath again. Refuses while

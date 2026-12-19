@@ -1010,6 +1010,7 @@ public partial class MainWindow : Window
         item.GuestDetail = stats.GuestDetail;
         item.Mips = stats.Mips;
         item.Instructions = stats.Instructions;
+        item.IsWaitingForDebugger = stats.IsWaitingForDebugger;
 
         // Live update for the detail page's own Performance graph, but
         // only while it is actually showing this specific VM - redrawing

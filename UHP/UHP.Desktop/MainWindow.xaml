@@ -696,6 +696,14 @@
                                                 </StackPanel>
                                                 <TextBlock Text="{Binding GdbAttachCommand}" FontFamily="Consolas" FontSize="12" Foreground="{StaticResource TextDim}" VerticalAlignment="Center" Margin="0,0,16,0"/>
                                                 <Button x:Name="DetailGdbCopyButton" Content="Copy lldb command" Click="GdbCopyButton_Click" VerticalAlignment="Center"/>
+                                                <!-- Regression fix (2026-12-19): the guest sits Running with
+                                                     an empty Console while riscv-emu's own GDB stub blocks
+                                                     waiting for a debugger to attach, with no other visible
+                                                     reason why - this explains it right where the attach
+                                                     command already is. Refreshed on the same ~2s stats tick
+                                                     as the rest of this card (VmListItem.IsWaitingForDebugger). -->
+                                                <TextBlock Text="Waiting for debugger to connect..." FontSize="12" Foreground="#E0A530" VerticalAlignment="Center" Margin="16,0,0,0"
+                                                           Visibility="{Binding IsWaitingForDebugger, Converter={StaticResource BoolToVis}}"/>
                                             </StackPanel>
                                         </Border>
 

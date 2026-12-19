@@ -153,6 +153,19 @@ public interface IEngine : IConsoleSource
     /// engine does not support it, or it is not running at all.</summary>
     string? GetGdbEndpoint(string vmId);
 
+    /// <summary>True while this run's own GDB stub is blocking guest
+    /// execution until a debugger actually connects to GetGdbEndpoint -
+    /// the UI's own way to explain an otherwise-silent "Running, nothing
+    /// happens" Environment (confirmed directly as a real, reported
+    /// regression: before this existed, a bare-metal riscv-emu Environment
+    /// with "GDB stub" on sat Running with an empty Console and no visible
+    /// reason why). Always false for QEMU here - when Debug.GdbWaitForDebugger
+    /// pauses it the same way, that state is already visible through
+    /// GetGuestDetailAsync's own QMP "paused" report, so this exists only
+    /// for riscv-emu's own stderr-only equivalent, which has no such
+    /// channel.</summary>
+    bool IsWaitingForDebugger(string vmId);
+
     /// <summary>This engine's own install status - path, found/not-found/
     /// error, version, architectures - the Engines page's own status
     /// column (Phase 6). Each engine knows which AppSettings field and

@@ -729,6 +729,8 @@ public class VmService : IVmService, IDisposable
 
     public string? GetGdbEndpoint(EnvironmentConfig vm) => _engines.GetFor(vm).GetGdbEndpoint(vm.Id);
 
+    public bool IsWaitingForDebugger(EnvironmentConfig vm) => _engines.GetFor(vm).IsWaitingForDebugger(vm.Id);
+
     public bool TryReattach(EnvironmentConfig vm) => _engines.GetFor(vm).TryReattach(vm);
 
     private async Task PollStatsAsync()
@@ -757,7 +759,7 @@ public class VmService : IVmService, IDisposable
 
                 StatsReceived?.Invoke(vm.Id, new VmStats(
                     snap.State, snap.CpuPercent, snap.MemoryBytes, snap.Uptime, detail,
-                    riscv?.Item1, riscv?.Item2));
+                    riscv?.Item1, riscv?.Item2, IsWaitingForDebugger(vm)));
             }
         }
         finally

@@ -2336,6 +2336,43 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
         bareMetalService.Delete(riscvVm);
         Check(bareMetalService.GetLastRunInfo(riscvVm) == null, true, "GetLastRunInfo is null again once the Environment itself is deleted");
 
+        // Regression test (2026-12-19): a bare-metal riscv-emu Environment
+        // with Debug.GdbEnabled used to leave the Console tab completely
+        // empty while riscv-emu's own GDB stub blocked waiting for a
+        // connection - the one line that explained why ("riscv-emu:
+        // waiting for a GDB/lldb connection...") had just been moved to
+        // the engine log only by this same PR's own UART-interleaving fix,
+        // with nothing else replacing it (caught by the repo owner's own
+        // manual test of #41, not by SelfTest - this closes that gap).
+        // GdbWaitForDebugger is deliberately false here: riscv-emu's own
+        // --gdb currently blocks unconditionally regardless of that flag
+        // (a separate, already-tracked riscv-emu engine bug - vision/NEXT.md),
+        // so this reproduces the exact scenario reported, not a contrived one.
+        Console.WriteLine("\n--- GDB wait-state visibility regression (2026-12-19) ---");
+        var gdbVm = new EnvironmentConfig
+        {
+            EngineId = "RiscvEmu",
+            Name = "selftest-gdb-wait-visibility",
+            Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
+            Debug = new DebugConfiguration { GdbEnabled = true, GdbWaitForDebugger = false },
+        };
+        Console.WriteLine(await bareMetalService.StartAsync(gdbVm, bareMetalSettings));
+        var sawWaiting = false;
+        for (var i = 0; i < 25 && !sawWaiting; i++)
+        {
+            await Task.Delay(200);
+            sawWaiting = bareMetalService.IsWaitingForDebugger(gdbVm);
+        }
+        Check(sawWaiting, true, "IEngine.IsWaitingForDebugger reports true while riscv-emu's own GDB stub blocks guest execution", $" (actual: {sawWaiting})");
+        var gdbConsole = bareMetalService.GetConsoleBuffer(gdbVm.Id);
+        Check(gdbConsole.Contains("riscv-emu: waiting for a GDB/lldb connection"), true, "The GDB-wait line is still visible in the Console tab - not moved to the log only like the other informational lines", $" (actual console: {gdbConsole.Replace("\n", "\\n")})");
+        var gdbLogPath = bareMetalService.GetEngineLogPath(gdbVm.Id);
+        var gdbLog = File.Exists(gdbLogPath) ? File.ReadAllText(gdbLogPath) : "";
+        Check(gdbLog.Contains("riscv-emu: waiting for a GDB/lldb connection"), true, "...and ALSO in the engine log, not either/or");
+        Console.WriteLine(bareMetalService.ForceStop(gdbVm));
+        Check(bareMetalService.IsWaitingForDebugger(gdbVm), false, "IsWaitingForDebugger clears once the VM is stopped", $" (actual: {bareMetalService.IsWaitingForDebugger(gdbVm)})");
+        bareMetalService.Delete(gdbVm);
+
         if (QemuLocator.LooksLikeQemuDir(qemuDir))
         {
             var qemuVm = new EnvironmentConfig

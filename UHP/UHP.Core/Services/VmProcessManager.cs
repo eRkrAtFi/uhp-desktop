@@ -603,6 +603,13 @@ public class VmProcessManager : IEngine
     public string? GetGdbEndpoint(string vmId) =>
         _running.TryGetValue(vmId, out var running) && running.GdbPort is { } port ? $"127.0.0.1:{port}" : null;
 
+    /// <summary>See IEngine.IsWaitingForDebugger's own remarks for why this
+    /// is always false here - QEMU's own equivalent wait (Debug.
+    /// GdbWaitForDebugger's "-S") already surfaces as "paused" through
+    /// GetGuestDetailAsync's QMP query-status, so there is nothing this
+    /// needs to add.</summary>
+    public bool IsWaitingForDebugger(string vmId) => false;
+
     /// <summary>Graceful shutdown: asks the guest OS to power down over QMP,
     /// the same signal a real power button sends. May be ignored by the
     /// guest or simply take a while - this call only waits briefly before
