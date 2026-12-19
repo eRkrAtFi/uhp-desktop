@@ -439,28 +439,29 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
         // which would stop this from ever actually exercising BR2_SYSTEM_DHCP.
         async Task<bool> WaitForEth0Ipv4Async(StringBuilder console, string vmId, RiscvEmuProcessManager mgr, int timeoutMs)
         {
-            // Logs the real elapsed time either way (2026-12-17: a FAIL
-            // here under this session's own heavy back-to-back build/test
-            // load, with no code change anywhere near this - see
-            // vision/NEXT.md's own "eth0/DHCP timing" note) - the 20s
-            // limit itself is not touched without actual numbers to
-            // justify a new one.
+            // Logs the real elapsed time either way, and warns (without
+            // failing) whenever a successful wait still took more than
+            // 5000 ms - see vision/NEXT.md's own "eth0/DHCP timing" note
+            // for the full history.
             //
-            // fix/selftest-stability: per-attempt logging added on top of
-            // the outer elapsed-time logging above - three successful
-            // direct runs measured ~300ms (a ~65x margin below this 20s
-            // limit), while the two actual failures both hit the FULL
-            // timeout with no partial number at all (this instrumentation
-            // did not exist yet). That gap does not distinguish a genuine
-            // DHCP delay (every attempt gets a prompt "no inet yet" reply)
-            // from a global stall affecting this process's own ability to
-            // talk to the guest at all (every attempt's own WaitForNewText
-            // call times out with NO reply, unrelated to DHCP specifically -
-            // e.g. CPU/disk contention from finish.ps1's own immediately
-            // preceding Release build, or antivirus scanning freshly
-            // published binaries). The next reproduction, whichever it is,
-            // now has the data needed to tell those apart - still not a
-            // reason to raise the limit on its own.
+            // 2026-12-19: raised from 20000 to this value with real numbers
+            // in hand, not a guess - two separate finish.ps1 runs, both
+            // under confirmed heavy host load (an unrelated game running on
+            // the same machine), failed at the old 20s limit with every
+            // attempt reporting "got a reply, no 'inet ' yet" (a real DHCP
+            // delay, not a stall), and the FAIL-diagnostics `ip addr` dump
+            // captured right after each timeout showed eth0 already holding
+            // a valid lease - DHCP had completed, just later than the old
+            // window allowed. Root cause (read directly in the guest image,
+            // not guessed): `/etc/network/if-pre-up.d/wait_iface` (Buildroot's
+            // own stock script) polls for up to `wait-delay 15` *real*
+            // wall-clock seconds before `ifup` even starts DHCP, entirely in
+            // guest real time, which stretches with host CPU contention like
+            // everything else the guest does - not a riscv-emu or udhcpc bug
+            // (`net.c`'s own DHCP handling is synchronous and lossless once a
+            // packet reaches it). Three idle-machine runs measured ~300ms, so
+            // the WARN threshold below stays at 5000ms as an early-warning
+            // line even with this much larger ceiling.
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
             var attempt = 0;
@@ -473,6 +474,8 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
                 if (reply.Contains("inet "))
                 {
                     Console.WriteLine($"eth0 got an IPv4 address after {sw.ElapsedMilliseconds} ms of waiting (limit {timeoutMs} ms), attempt {attempt}.");
+                    if (sw.ElapsedMilliseconds > 5000)
+                        Console.WriteLine($"WARN: that took {sw.ElapsedMilliseconds} ms - over the ~300 ms idle-machine baseline (see vision/NEXT.md's \"eth0/DHCP timing\" note), likely host load rather than a regression; not failing the test over it.");
                     return true;
                 }
                 Console.WriteLine(reply.Length == 0
@@ -554,7 +557,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
                 // (not run udhcpc ourselves - that would prove nothing about
                 // boot-time DHCP) before pinging at all; ping run with no
                 // address yet is this test's own race, not a network bug.
-                var gotIpv4 = await WaitForEth0Ipv4Async(console, vmId, mgr, 20000);
+                var gotIpv4 = await WaitForEth0Ipv4Async(console, vmId, mgr, 90000);
                 // Was quarantined (CheckKnownFail): root-caused to the
                 // guest image's own /etc/inittab missing the sysinit mount
                 // lines for /proc and /sys - confirmed directly (manually
@@ -565,19 +568,27 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
                 // release (inittab restores Buildroot's own default
                 // sysinit mount lines - see PR #22/issue #13) - a plain
                 // Check now, no quarantine.
-                Check(gotIpv4, true, "eth0 has an IPv4 address within 20s of reaching the shell (BR2_SYSTEM_DHCP finished on its own)");
+                Check(gotIpv4, true, "eth0 has an IPv4 address within 90s of reaching the shell (BR2_SYSTEM_DHCP finished on its own)");
 
                 if (!gotIpv4)
                 {
+                    // Each diagnostic command below waits for the guest
+                    // prompt to reappear (WaitForText), not just for the
+                    // first new byte (WaitForNewText) - under host load, the
+                    // latter let a later command's own echo land before an
+                    // earlier command's real output had finished printing,
+                    // producing visibly interleaved/out-of-order diagnostic
+                    // text (confirmed directly, 2026-12-19: an `ip addr` dump
+                    // with "ip route:"'s own label appearing mid-reply).
                     Console.WriteLine("FAIL diagnostics (eth0 never got an address):");
                     before = console.Length; SendLine(mgr, vmId, "ip addr");
-                    Console.WriteLine("  ip addr:\n" + (await WaitForNewText(console, before, "ip addr", 2000)).Trim());
+                    Console.WriteLine("  ip addr:\n" + (await WaitForText(console, before, "ip addr", 3000, t => t.Contains(GuestPrompt))).Trim());
                     before = console.Length; SendLine(mgr, vmId, "ip route");
-                    Console.WriteLine("  ip route:\n" + (await WaitForNewText(console, before, "ip route", 2000)).Trim());
+                    Console.WriteLine("  ip route:\n" + (await WaitForText(console, before, "ip route", 3000, t => t.Contains(GuestPrompt))).Trim());
                     before = console.Length; SendLine(mgr, vmId, "ps | grep udhcpc");
-                    Console.WriteLine("  ps | grep udhcpc:\n" + (await WaitForNewText(console, before, "ps | grep udhcpc", 2000)).Trim());
+                    Console.WriteLine("  ps | grep udhcpc:\n" + (await WaitForText(console, before, "ps | grep udhcpc", 3000, t => t.Contains(GuestPrompt))).Trim());
                     before = console.Length; SendLine(mgr, vmId, "dmesg | grep -i virtio");
-                    Console.WriteLine("  dmesg | grep -i virtio:\n" + (await WaitForNewText(console, before, "dmesg | grep -i virtio", 2000)).Trim());
+                    Console.WriteLine("  dmesg | grep -i virtio:\n" + (await WaitForText(console, before, "dmesg | grep -i virtio", 3000, t => t.Contains(GuestPrompt))).Trim());
                 }
                 else
                 {
