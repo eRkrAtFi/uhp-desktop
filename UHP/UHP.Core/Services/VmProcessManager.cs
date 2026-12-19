@@ -438,6 +438,24 @@ public class VmProcessManager : IEngine
         process.Exited += (_, _) => OnProcessExited(vm.Id);
         process.EnableRaisingEvents = true;
 
+        // fix/selftest-stability: this vmId's own GetState() just became
+        // non-default (Stopped -> Starting) - notify now, not only once
+        // Running (below) or Stopped (OnProcessExited) is reached. Without
+        // this, a guest that runs to completion well inside this method's
+        // own QMP/cont dance (the bare-metal-ELF "short-lived VM" case)
+        // never had ANY StateChanged firing for this vmId before
+        // OnProcessExited's own, which is also the first time
+        // VmService.DetectUnexpectedStop ever saw this vmId at all - its
+        // own _lastKnownState.TryGetValue defaults an unseen vmId to
+        // Stopped, so that first (and only) observation looked like
+        // "already stopped, nothing changed" and the "Ran to completion"
+        // row was silently dropped - see vision/NEXT.md's own "stop during
+        // Power On" entry for the full trace. RiscvEmuProcessManager.StartAsync
+        // already fires StateChanged at the equivalent point (right after
+        // its own _running[vm.Id] = running) - this mirrors that, closing
+        // the one real gap between the two engines' own event wiring.
+        StateChanged?.Invoke();
+
         // So a later app restart can tell this VM is still running instead
         // of reporting it Stopped just because this app's own in-memory
         // _running dictionary was lost - see ARCHITECTURE_AUDIT.md's
@@ -486,7 +504,7 @@ public class VmProcessManager : IEngine
             // Start; TryReattach does the same thing again later for a VM
             // this app instance did not itself start.
             running.ConsoleClient = await ConnectConsoleSocketWithRetryAsync(consolePort.Value, process);
-            Console.Error.WriteLine($"VmProcessManager.StartAsync({vm.Id}): console {(running.ConsoleClient != null ? "connected" : "failed to connect")} {startupSw.ElapsedMilliseconds} ms after Process.Start.");
+            EngineLogService.AppendLine(vm.Id, $"VmProcessManager.StartAsync: console {(running.ConsoleClient != null ? "connected" : "failed to connect")} {startupSw.ElapsedMilliseconds} ms after Process.Start.");
             if (running.ConsoleClient != null)
                 // Guest serial bytes - not necessarily valid UTF-8 - read
                 // as a byte stream rather than through a text StreamReader,
@@ -532,7 +550,7 @@ public class VmProcessManager : IEngine
                 if (await qmp.IsChardevConnectedAsync("consolesock")) { consoleAccepted = true; break; }
                 await Task.Delay(200);
             }
-            Console.Error.WriteLine($"VmProcessManager.StartAsync({vm.Id}): QEMU {(consoleAccepted ? "accepted" : "never accepted")} console {startupSw.ElapsedMilliseconds} ms after Process.Start.");
+            EngineLogService.AppendLine(vm.Id, $"VmProcessManager.StartAsync: QEMU {(consoleAccepted ? "accepted" : "never accepted")} console {startupSw.ElapsedMilliseconds} ms after Process.Start.");
             if (!consoleAccepted)
             {
                 await qmp.DisposeAsync();
@@ -543,7 +561,7 @@ public class VmProcessManager : IEngine
 
         try
         {
-            Console.Error.WriteLine($"VmProcessManager.StartAsync({vm.Id}): sending cont {startupSw.ElapsedMilliseconds} ms after Process.Start.");
+            EngineLogService.AppendLine(vm.Id, $"VmProcessManager.StartAsync: sending cont {startupSw.ElapsedMilliseconds} ms after Process.Start.");
             await qmp.ContAsync();
         }
         catch (Exception ex)
@@ -584,6 +602,13 @@ public class VmProcessManager : IEngine
     /// not running at all). Same role as GetVncEndpoint above.</summary>
     public string? GetGdbEndpoint(string vmId) =>
         _running.TryGetValue(vmId, out var running) && running.GdbPort is { } port ? $"127.0.0.1:{port}" : null;
+
+    /// <summary>See IEngine.IsWaitingForDebugger's own remarks for why this
+    /// is always false here - QEMU's own equivalent wait (Debug.
+    /// GdbWaitForDebugger's "-S") already surfaces as "paused" through
+    /// GetGuestDetailAsync's QMP query-status, so there is nothing this
+    /// needs to add.</summary>
+    public bool IsWaitingForDebugger(string vmId) => false;
 
     /// <summary>Graceful shutdown: asks the guest OS to power down over QMP,
     /// the same signal a real power button sends. May be ignored by the
@@ -919,9 +944,9 @@ public class VmProcessManager : IEngine
                 var winner = await Task.WhenAny(running.ConsolePumpTask, Task.Delay(TimeSpan.FromSeconds(10)));
                 sw.Stop();
                 if (winner != running.ConsolePumpTask)
-                    Console.Error.WriteLine($"VmProcessManager.OnProcessExited({vmId}): console pump did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
+                    EngineLogService.AppendLine(vmId, $"VmProcessManager.OnProcessExited: console pump did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
                 else
-                    Console.Error.WriteLine($"VmProcessManager.OnProcessExited({vmId}): console pump finished {sw.ElapsedMilliseconds} ms after the process exited.");
+                    EngineLogService.AppendLine(vmId, $"VmProcessManager.OnProcessExited: console pump finished {sw.ElapsedMilliseconds} ms after the process exited.");
             }
 
             // SafeEventInvoke, not a plain ?.Invoke - this is the exact

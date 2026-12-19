@@ -339,6 +339,29 @@ public class RiscvEmuProcessManager : IEngine
     public string? GetGdbEndpoint(string vmId) =>
         _running.TryGetValue(vmId, out var running) && running.GdbPort is { } port ? $"127.0.0.1:{port}" : null;
 
+    /// <summary>Set by ReadStderrAsync on "riscv-emu: waiting for a GDB/lldb
+    /// connection..." and cleared on "riscv-emu: debugger connected", by
+    /// ForceStop/ShutdownGracefullyAsync synchronously (see their own
+    /// remarks), and by OnProcessExited's own identical clear as a safety
+    /// net for any stop path that is not one of those two. Absent key
+    /// means false, same convention as _lastExitCode.</summary>
+    private readonly Dictionary<string, bool> _waitingForDebugger = new();
+
+    /// <summary>False whenever this VM is not in RiscvEmuRunState.Running -
+    /// derived from state, not just the dictionary above, so a caller can
+    /// never observe a stale "true" for a VM that has already started
+    /// stopping (Stopping) or is gone from _running entirely, even if
+    /// _waitingForDebugger itself has not been updated yet for some other
+    /// reason. Confirmed directly as a real gap (2026-12-19 CI failure):
+    /// right after ForceStop returns, _running still had this VM with
+    /// State == Running (ForceStop does not flip it - only the async
+    /// OnProcessExited tail does, later), so a dictionary-only check could
+    /// still read back the pre-stop "true" for a brief window a caller
+    /// right after ForceStop/ShutdownGracefullyAsync must never see.</summary>
+    public bool IsWaitingForDebugger(string vmId) =>
+        _running.TryGetValue(vmId, out var running) && running.State == RiscvEmuRunState.Running &&
+        _waitingForDebugger.TryGetValue(vmId, out var w) && w;
+
     /// <summary>Sends raw bytes to the guest's console input (riscv-emu's
     /// UART now has a real receive side - see riscv-emu/README.md's
     /// "Console input" section). One plain write, not byte-paced like
@@ -447,6 +470,14 @@ public class RiscvEmuProcessManager : IEngine
             return new ShutdownResult("Not running.", false);
 
         running.State = RiscvEmuRunState.Stopping;
+        // Synchronous, not left to OnProcessExited's own later async
+        // clear - see IsWaitingForDebugger's own remarks on why a caller
+        // right after this call must never still read back "true" (the
+        // State flip above already makes IsWaitingForDebugger false on
+        // its own, since it is no longer Running, but clearing this too
+        // keeps _waitingForDebugger itself from momentarily disagreeing
+        // with reality for any other reader of the raw dictionary).
+        _waitingForDebugger.Remove(vm.Id);
         StateChanged?.Invoke();
 
         SendInput(vm.Id, Encoding.UTF8.GetBytes(vm.Workload.ShutdownCommand + "\n"));
@@ -488,6 +519,11 @@ public class RiscvEmuProcessManager : IEngine
         try
         {
             if (!running.Process.HasExited) running.Process.Kill(entireProcessTree: true);
+            // Synchronous - see IsWaitingForDebugger's own remarks. Kill()
+            // does not flip running.State itself (only the async
+            // OnProcessExited tail does, later), so without this a caller
+            // right after ForceStop returns could still read back "true".
+            _waitingForDebugger.Remove(vm.Id);
             return "Terminated.";
         }
         catch (Exception ex)
@@ -530,9 +566,9 @@ public class RiscvEmuProcessManager : IEngine
                 var winner = await Task.WhenAny(allPumps, Task.Delay(TimeSpan.FromSeconds(10)));
                 sw.Stop();
                 if (winner == allPumps)
-                    Console.Error.WriteLine($"RiscvEmuProcessManager.OnProcessExited({vmId}): stdout/stderr pumps finished {sw.ElapsedMilliseconds} ms after the process exited.");
+                    EngineLogService.AppendLine(vmId, $"RiscvEmuProcessManager.OnProcessExited: stdout/stderr pumps finished {sw.ElapsedMilliseconds} ms after the process exited.");
                 else
-                    Console.Error.WriteLine($"RiscvEmuProcessManager.OnProcessExited({vmId}): stdout/stderr pumps did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
+                    EngineLogService.AppendLine(vmId, $"RiscvEmuProcessManager.OnProcessExited: stdout/stderr pumps did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
             }
 
             // See VmProcessManager.OnProcessExited's own identical remarks
@@ -541,6 +577,7 @@ public class RiscvEmuProcessManager : IEngine
             running.State = RiscvEmuRunState.Stopped;
             _running.Remove(vmId);
         }
+        _waitingForDebugger.Remove(vmId);
         RuntimeStateStore.Delete(vmId);
         // See VmProcessManager.OnProcessExited's own identical remarks on
         // SafeEventInvoke - same async-void-with-nothing-awaiting risk.
@@ -647,20 +684,43 @@ public class RiscvEmuProcessManager : IEngine
 
     /// <summary>stderr carries only riscv-emu's own text (never guest UART
     /// bytes - see Start's own remarks), so this reads it as text, not raw
-    /// bytes. Three kinds of line come through here: the machine-readable
+    /// bytes. Five kinds of line come through here: the machine-readable
     /// "riscv-emu: stats ..." sample (src/main.c), which is parsed and
     /// raised as StatsReceived, not shown; the older, purely human-
     /// readable "riscv-emu: NNN insns, ... pc=..." progress line printed
     /// right next to it (same numbers, different format - see src/main.c's
     /// own comment on why both exist), which is redundant with the one
-    /// above and is dropped; and everything else - "loaded ... at 0x...",
+    /// above and is dropped; a short, fixed allowlist of known-safe,
+    /// always-informational lines (IsKnownInformationalLine - "loaded ...",
+    /// "generated dtb...", "attached disk...", "virtio-net attached"),
+    /// which go to EngineLogService instead of OutputReceived (see
+    /// vision/NEXT.md's "UART interleaving" entry - this stream and the
+    /// guest's own real UART (PumpAsync, stdout) are two independent,
+    /// unsynchronized pumps feeding the same OutputReceived event with no
+    /// ordering between them at all; confirmed directly, twice, splicing
+    /// one of these exact lines mid-word into the guest's own banner text
+    /// in the Console tab's own buffer - a real, user-visible bug, not
+    /// just a SelfTest artifact); gdbstub's own two connect-lifecycle lines
+    /// (IsGdbWaitLine/IsGdbConnectedLine), which go to EngineLogService
+    /// AND still reach OutputReceived, unlike every other line in the
+    /// first allowlist - they represent an ongoing wait state the Console
+    /// tab must keep explaining, not a one-off fact already redundant with
+    /// "visibly Running" (see IsGdbWaitLine's own remarks for the
+    /// regression this fixes); and everything else NOT on either allowlist -
     /// "unknown option", a bad --kernel/--disk path's bare perror() line,
-    /// the instruction-limit-reached notice - which is a genuine diagnostic
-    /// nothing else currently surfaces, so it is forwarded to OutputReceived
-    /// like any other console text rather than silently dropped. A guest
-    /// that never produces any of its own stdout (a kernel Image that
-    /// fails to even start) would otherwise leave the person looking at a
-    /// blank console with no explanation at all.</summary>
+    /// the instruction-limit-reached notice, and any future/unrecognized
+    /// stderr text - which keeps going to OutputReceived exactly as before.
+    /// That last category is deliberately allowlist-based the other way
+    /// around from the known-safe one: anything NOT explicitly recognized
+    /// as safe-to-hide stays visible by default, so a genuine error (or
+    /// anything this file's own author never anticipated) can never
+    /// silently disappear into the log only - a guest that never produces
+    /// any of its own stdout (a kernel Image that fails to even start)
+    /// still has its own real diagnostic text in the Console tab, same as
+    /// before this change; only the handful of lines proven to always be
+    /// redundant with "the guest is now visibly running" (which Recent
+    /// Tasks/the main list's own Running state already shows regardless of
+    /// Console tab content) move to the log alone.</summary>
     private async Task ReadStderrAsync(string vmId, StreamReader reader)
     {
         try
@@ -670,6 +730,9 @@ public class RiscvEmuProcessManager : IEngine
                 var stats = TryParseStats(line);
                 if (stats is { } s) { StatsReceived?.Invoke(vmId, s); continue; }
                 if (IsNoisyProgressLine(line)) continue;
+                if (IsKnownInformationalLine(line)) { EngineLogService.AppendLine(vmId, line); continue; }
+                if (IsGdbWaitLine(line)) { EngineLogService.AppendLine(vmId, line); _waitingForDebugger[vmId] = true; }
+                else if (IsGdbConnectedLine(line)) { EngineLogService.AppendLine(vmId, line); _waitingForDebugger[vmId] = false; }
                 OutputReceived?.Invoke(vmId, Encoding.UTF8.GetBytes(line + "\n"));
             }
         }
@@ -682,6 +745,51 @@ public class RiscvEmuProcessManager : IEngine
 
     private static bool IsNoisyProgressLine(string line) =>
         line.StartsWith("riscv-emu: ", StringComparison.Ordinal) && line.Contains(" insns, ", StringComparison.Ordinal);
+
+    /// <summary>The exact, fixed set of riscv-emu stderr lines confirmed
+    /// (by reading src/main.c, src/net.c, src/gdbstub.c directly) to be
+    /// unconditional - never behind a debug/trace flag - and purely
+    /// informational on a successful path, never an error: ELF/raw-binary
+    /// segment loads, generated DTB, disk/network attach, and the gdbstub's
+    /// own connect notices. Every other riscv-emu C source's own
+    /// fprintf(stderr line not covered here is either an actual error path
+    /// (bad file, unknown option, out of memory, ...) or gated behind
+    /// RISCV_EMU_SBIDBG (never set by this app) - both correctly fall
+    /// through to ReadStderrAsync's own default (OutputReceived) instead of
+    /// matching here. Deliberately prefix-based, not an exact string match -
+    /// several of these carry a variable path/address/size - but each
+    /// prefix is specific enough that it cannot also match any of this
+    /// file's own genuine error lines (checked directly against every
+    /// fprintf(stderr call site in riscv-emu's own source).</summary>
+    private static bool IsKnownInformationalLine(string line) =>
+        line.StartsWith("riscv-emu: loaded ", StringComparison.Ordinal) ||
+        line.StartsWith("riscv-emu: generated dtb at ", StringComparison.Ordinal) ||
+        line.StartsWith("riscv-emu: attached disk ", StringComparison.Ordinal) ||
+        line.StartsWith("riscv-emu: virtio-net attached", StringComparison.Ordinal);
+
+    /// <summary>NOT part of IsKnownInformationalLine above - unlike those
+    /// four, a GDB wait is an ongoing state the Console tab must keep
+    /// explaining, not a one-off fact already redundant with "visibly
+    /// Running" (see IsKnownInformationalLine's own remarks on that
+    /// distinction). Confirmed directly as a real regression (2026-12-19):
+    /// moving this line to the log only, same as the other four, left a
+    /// bare-metal Environment with "GDB stub" on sitting Running with an
+    /// empty Console and no visible reason why - the only trace was this
+    /// exact line, now only in a log file nobody was told to check. Stays
+    /// visible in the Console tab AND goes to the log (unlike the default
+    /// OutputReceived-only path every other unrecognized line takes) so it
+    /// survives a "Open engine log" look too. See IEngine.IsWaitingForDebugger
+    /// for the further, structured status this line also now drives.</summary>
+    private static bool IsGdbWaitLine(string line) =>
+        line.StartsWith("riscv-emu: waiting for a GDB/lldb connection", StringComparison.Ordinal);
+
+    /// <summary>The GDB-wait line's own counterpart - clears
+    /// IsWaitingForDebugger and, same reasoning as IsGdbWaitLine, stays
+    /// visible in the Console tab (confirms to whoever was staring at that
+    /// "nothing is happening" Console that it just started happening)
+    /// as well as the log.</summary>
+    private static bool IsGdbConnectedLine(string line) =>
+        line == "riscv-emu: debugger connected";
 
     private static RiscvEmuStats? TryParseStats(string line)
     {

@@ -155,6 +155,12 @@ public interface IVmService : IConsoleSource, IDisposable
     /// is listening on, or null if that was not set or it is not running.</summary>
     string? GetGdbEndpoint(EnvironmentConfig vm);
 
+    /// <summary>See IEngine.IsWaitingForDebugger's own remarks - also
+    /// pushed on every VmStats tick (StatsReceived) for the UI's own live
+    /// binding; exposed here too so a caller (UHP.SelfTest included) can
+    /// read it directly without waiting on that ~2s tick.</summary>
+    bool IsWaitingForDebugger(EnvironmentConfig vm);
+
     /// <summary>"Reset UEFI variables" (EnvironmentDetail, roadmap item 4) -
     /// deletes this Environment's own NVRAM file so the next Start copies
     /// a fresh one from Firmware.UefiVarsTemplatePath again. Refuses while
@@ -232,6 +238,13 @@ public interface IVmService : IConsoleSource, IDisposable
 
     /// <summary>The last few lines of <see cref="GetConsoleBuffer"/>.</summary>
     string GetConsolePreview(string vmId, int lines = 15);
+
+    /// <summary>Where this VM's own engine diagnostic log file lives (see
+    /// EngineLogService) - not guaranteed to exist yet (a VM that has never
+    /// started has no log, and a fresh file is only created on its first
+    /// actual write), just the path, for the UI's own "Open engine log"
+    /// affordance to point at.</summary>
+    string GetEngineLogPath(string vmId);
 
     // --- Recent Tasks (Phase 4) - a real, persisted history of actions,
     // not the old free-text line-per-action feed. StartAsync/ShutdownAsync/

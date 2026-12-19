@@ -112,6 +112,18 @@ public static class AppPaths
     /// derived, disposable state, not a user asset of its own.</summary>
     public static string LastRunDir { get; } = Path.Combine(AppDataDir, "last-run");
 
+    /// <summary>Per-Environment engine diagnostic log (see EngineLogService) -
+    /// where VmProcessManager/RiscvEmuProcessManager's own startup/shutdown
+    /// timing lines and riscv-emu's known-safe informational stderr lines
+    /// (segment loads, virtio-net attach, ...) actually end up. These used
+    /// to go through Console.Error.WriteLine alone, which - confirmed
+    /// directly - writes nowhere retrievable at all in the real shipped
+    /// UHP.Desktop.exe (OutputType WinExe, no console ever attached when
+    /// launched normally): the process does not crash, the call just has no
+    /// destination. Deliberately not copied by MigrateLegacyBrandDataIfNeeded/
+    /// ImportLegacyConfigs - diagnostic, not state, same reasoning as disks/.</summary>
+    public static string LogsDir { get; } = Path.Combine(AppDataDir, "logs");
+
     /// <summary>App-trash root for anything RecycleBin.Delete falls back
     /// to for a file/folder this app itself manages inside AppDataDir
     /// (vms/*.json, nvram/*.fd, uefi-boot/&lt;id&gt;, last-run/*.json) - see
@@ -139,6 +151,7 @@ public static class AppPaths
         Directory.CreateDirectory(NvramDir);
         Directory.CreateDirectory(UefiBootDir);
         Directory.CreateDirectory(LastRunDir);
+        Directory.CreateDirectory(LogsDir);
     }
 
     private static string ResolveAppDataDir() => ResolveAppDataDir(
