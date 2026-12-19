@@ -689,20 +689,53 @@
                                              retype from the bare host:port. -->
                                         <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,0,20"
                                                 Visibility="{Binding HasGdbEndpoint, Converter={StaticResource BoolToVis}}">
-                                            <StackPanel Orientation="Horizontal">
-                                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                                    <TextBlock Text="GDB" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                    <TextBlock Text="{Binding GdbEndpoint, StringFormat='GDB: {0}'}" FontSize="16" FontWeight="Bold"/>
-                                                </StackPanel>
-                                                <TextBlock Text="{Binding GdbAttachCommand}" FontFamily="Consolas" FontSize="12" Foreground="{StaticResource TextDim}" VerticalAlignment="Center" Margin="0,0,16,0"/>
-                                                <Button x:Name="DetailGdbCopyButton" Content="Copy lldb command" Click="GdbCopyButton_Click" VerticalAlignment="Center"/>
+                                            <!-- Layout bug (2026-12-19, caught by the repo owner's own
+                                                 manual test, not by any automated check - Windows UI
+                                                 Automation reads a control's Name/text regardless of
+                                                 whether it is actually within the visible window, so this
+                                                 was invisible to that kind of check too): the old single
+                                                 Horizontal StackPanel never wraps, and this ScrollViewer
+                                                 only scrolls vertically - a long GdbAttachCommand (a real
+                                                 checkout path with spaces routinely runs well past 100
+                                                 characters) pushed the Copy button AND the "Waiting for
+                                                 debugger..." status line both completely past the right
+                                                 edge of the window, with no horizontal scrollbar to ever
+                                                 reach them - confirmed directly by comparing each
+                                                 element's own BoundingRectangle against the window's own,
+                                                 not just reading the XAML. Fixed with a Grid whose middle
+                                                 column is the one that actually absorbs the variable
+                                                 width (TextTrimming + a ToolTip for the full text, same
+                                                 "truncate the label, keep the real value one click away"
+                                                 pattern DiskList's own Path tooltip already uses) - Grid's
+                                                 Auto columns on both sides (the GDB endpoint block, the
+                                                 Copy button) always get their own real width first and
+                                                 are never squeezed out by how long the command happens to
+                                                 be. The status line is now this Border's own second,
+                                                 independent child - on its own row unconditionally, not
+                                                 appended after however wide the row above turned out. -->
+                                            <StackPanel>
+                                                <Grid Margin="0,0,0,8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="GDB" FontSize="11" Foreground="{StaticResource TextDim}"/>
+                                                        <TextBlock Text="{Binding GdbEndpoint, StringFormat='GDB: {0}'}" FontSize="16" FontWeight="Bold"/>
+                                                    </StackPanel>
+                                                    <TextBlock Grid.Column="1" Text="{Binding GdbAttachCommand}" ToolTip="{Binding GdbAttachCommand}"
+                                                               FontFamily="Consolas" FontSize="12" Foreground="{StaticResource TextDim}" VerticalAlignment="Center" Margin="0,0,16,0"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <Button Grid.Column="2" x:Name="DetailGdbCopyButton" Content="Copy lldb command" Click="GdbCopyButton_Click" VerticalAlignment="Center"/>
+                                                </Grid>
                                                 <!-- Regression fix (2026-12-19): the guest sits Running with
                                                      an empty Console while riscv-emu's own GDB stub blocks
                                                      waiting for a debugger to attach, with no other visible
                                                      reason why - this explains it right where the attach
                                                      command already is. Refreshed on the same ~2s stats tick
                                                      as the rest of this card (VmListItem.IsWaitingForDebugger). -->
-                                                <TextBlock Text="Waiting for debugger to connect..." FontSize="12" Foreground="#E0A530" VerticalAlignment="Center" Margin="16,0,0,0"
+                                                <TextBlock Text="Waiting for debugger to connect..." FontSize="12" Foreground="#E0A530"
                                                            Visibility="{Binding IsWaitingForDebugger, Converter={StaticResource BoolToVis}}"/>
                                             </StackPanel>
                                         </Border>
