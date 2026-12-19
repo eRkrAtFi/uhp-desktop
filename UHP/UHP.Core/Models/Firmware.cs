@@ -49,4 +49,18 @@ public class Firmware
     /// itself after that first copy. See VmProcessManager.ResetUefiVariables
     /// to force a fresh copy. Only meaningful when UefiProfile is set.</summary>
     public string UefiVarsTemplatePath { get; set; } = "";
+
+    /// <summary>True only when the user explicitly opened Developer
+    /// editor's own "Override..." panel - not derivable from the fields
+    /// above being non-empty, which for UefiApplication workloads they
+    /// always are even when fully automatic (DeveloperEditorModel's own
+    /// TryApplyTo writes UefiProfile="OVMF" itself for that workload
+    /// type). Manual test feedback, 2026-12-19: inferring "manual" from
+    /// "non-empty" made every UEFI-application Environment look
+    /// permanently overridden, so switching its workload type away from
+    /// UEFI application never actually fell back to automatic firmware -
+    /// Command preview kept showing pflash/edk2 lines indefinitely. See
+    /// EnvironmentMigration.MigrateV4ToV5 for what a pre-existing
+    /// Environment gets instead of this field's own default.</summary>
+    public bool ManualOverride { get; set; }
 }

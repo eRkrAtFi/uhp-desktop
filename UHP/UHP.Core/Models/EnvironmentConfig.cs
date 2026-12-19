@@ -2,6 +2,31 @@ using System;
 
 namespace UHP.Core.Models;
 
+/// <summary>Which hand-built editor UserControl a Settings tab (and New
+/// Environment) shows for this Environment - set once, by whichever New
+/// Environment card created it (Classic for "Operating system", Developer
+/// for "Kernel / bootloader" and "Bare-metal / embedded"), and never
+/// re-derived from Workload.Kind afterward. Workload.Kind alone cannot
+/// tell "Operating system" apart from "Kernel / bootloader" - both are
+/// WorkloadKind.LinuxKernel - only the template chosen at creation time
+/// knows which; EditorKind is what remembers that choice.</summary>
+public enum EditorKind
+{
+    /// <summary>The "Operating system" template's own editor - only what
+    /// a classic hypervisor asks for (name, media, disk, memory, CPU,
+    /// network), nothing engine- or workload-internals-specific.</summary>
+    Classic,
+
+    /// <summary>The "Kernel / bootloader" and "Bare-metal / embedded"
+    /// templates' own editor - the full schema, including Engine,
+    /// Workload.Kind, Firmware, and Debug (GDB) fields Classic never
+    /// shows. Also the default for any Environment saved before this
+    /// field existed (see EnvironmentMigration.MigrateV3ToV4) - the
+    /// superset editor has nothing that would be wrong to show for an
+    /// Environment that used to only have the one generic dialog.</summary>
+    Developer,
+}
+
 /// <summary>
 /// The whole runnable setup the user creates, opens, and runs - see
 /// vision/VISION.md's own data-model table. Replaces the single flat
@@ -39,6 +64,14 @@ public class EnvironmentConfig
     public Firmware Firmware { get; set; } = new();
     public Workload Workload { get; set; } = new();
     public DebugConfiguration Debug { get; set; } = new();
+
+    /// <summary>See <see cref="EditorKind"/>'s own remarks. Defaults to
+    /// Developer here too (not just via EnvironmentMigration.MigrateV3ToV4)
+    /// since that is also the right value for a brand-new EnvironmentConfig
+    /// nothing has set this on yet - EditorKind is normally overwritten
+    /// immediately after construction by whichever New Environment card
+    /// the caller actually picked (see NewEnvironmentTypeWindow).</summary>
+    public EditorKind EditorKind { get; set; } = EditorKind.Developer;
 
     public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
 

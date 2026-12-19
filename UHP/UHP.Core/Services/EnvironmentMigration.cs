@@ -63,8 +63,19 @@ public static class EnvironmentMigration
     /// simply has none of these yet, and their own C# defaults already
     /// cover that), only the version number itself moves forward - the
     /// whole reason this bump exists at all is IsFromNewerSchema below,
-    /// not any migration step actually doing something.</summary>
-    public const int CurrentSchemaVersion = 3;
+    /// not any migration step actually doing something.
+    /// 4 (UX-2 PR 4, New Environment type picker): EnvironmentConfig.EditorKind
+    /// added - see MigrateV3ToV4. Same shape as the v2-to-v3 bump: every
+    /// pre-v4 Environment gets EditorKind.Developer explicitly (the
+    /// superset editor), via a visible/auditable migration step rather
+    /// than relying on EditorKind's own C# property default to quietly
+    /// produce the same value.
+    /// 5 (UX-2 PR 4 follow-up, manual test feedback 2026-12-19):
+    /// Firmware.ManualOverride added - see MigrateV4ToV5 for why a v4
+    /// UEFI-application Environment does NOT just get this field's own
+    /// C# default (false for every other workload type, but not safe to
+    /// assume blindly for this one - see that method's own remarks).</summary>
+    public const int CurrentSchemaVersion = 5;
 
     /// <summary>True if the raw JSON for one config file predates this
     /// schema version and needs converting before use - checked directly
@@ -93,9 +104,14 @@ public static class EnvironmentMigration
     /// <summary>The actual field-by-field conversion - every
     /// LegacyVmConfig field lands in exactly one place in the v1 shape,
     /// nothing dropped, nothing invented - then immediately brought up to
-    /// CurrentSchemaVersion via MigrateV1ToV2, same as a v1 file loaded
-    /// directly would be.</summary>
-    public static EnvironmentConfig Migrate(LegacyVmConfig legacy) => MigrateV1ToV2(new EnvironmentConfig
+    /// CurrentSchemaVersion via MigrateV1ToV2/MigrateV2ToV3/MigrateV3ToV4,
+    /// same as a v1 file loaded directly would be. (Fixed as part of
+    /// adding MigrateV3ToV4: this previously called only MigrateV1ToV2,
+    /// leaving a from-scratch legacy file one version behind
+    /// CurrentSchemaVersion until its *second* load - EnvironmentStore's
+    /// own "migration genuinely only ever happens once per file" doc
+    /// comment was not actually true for this one path.)</summary>
+    public static EnvironmentConfig Migrate(LegacyVmConfig legacy) => MigrateV4ToV5(MigrateV3ToV4(MigrateV2ToV3(MigrateV1ToV2(new EnvironmentConfig
     {
         Id = legacy.Id,
         Name = legacy.Name,
@@ -130,7 +146,7 @@ public static class EnvironmentMigration
         },
         CreatedUtc = legacy.CreatedUtc,
         SchemaVersion = 1,
-    });
+    }))));
 
     /// <summary>Parses raw JSON as the old flat shape and migrates it all
     /// the way to CurrentSchemaVersion - what EnvironmentStore.LoadAll
@@ -212,6 +228,53 @@ public static class EnvironmentMigration
     {
         if (env.SchemaVersion >= 3) return env;
         env.SchemaVersion = 3;
+        return env;
+    }
+
+    /// <summary>UX-2 PR 4 (New Environment type picker):
+    /// EnvironmentConfig.EditorKind is new - a v3 file simply never had
+    /// it. EditorKind.Developer (the superset editor - nothing it can
+    /// show is wrong for an Environment that used to only have the one
+    /// generic EnvironmentEditWindow dialog) is the right value for every
+    /// pre-v4 Environment, same as EditorKind's own C# property default
+    /// already is - this step exists so that choice is a visible,
+    /// auditable migration step instead of only ever being implied by the
+    /// property declaration, same reasoning as MigrateV2ToV3 above.</summary>
+    public static EnvironmentConfig MigrateV3ToV4(EnvironmentConfig env)
+    {
+        if (env.SchemaVersion >= 4) return env;
+        env.EditorKind = EditorKind.Developer;
+        env.SchemaVersion = 4;
+        return env;
+    }
+
+    /// <summary>UX-2 PR 4 follow-up (manual test feedback, 2026-12-19):
+    /// Firmware.ManualOverride is new - before it existed, Developer
+    /// editor's own "is Firmware manually overridden" check was "are any
+    /// of these fields non-empty", which cannot tell a UEFI-application
+    /// workload's own automatic UefiProfile="OVMF" apart from someone
+    /// having actually opened Override and chosen it by hand - both look
+    /// identical in the saved data. For Bare-metal ELF/Linux kernel,
+    /// where automatic firmware has always meant "nothing set at all",
+    /// that old check was never ambiguous - true is kept, so nothing
+    /// about those Environments changes. For UEFI application, every
+    /// pre-v5 Environment in this project's own history only ever got
+    /// its Firmware fields from that same automatic branch (the
+    /// Developer editor - the only place that ever wrote them for this
+    /// workload type - did not exist before this PR), so defaulting to
+    /// "automatic" (false) here is not a guess, it is what already
+    /// happened to be true for all of them; a real manual choice only
+    /// becomes possible, and gets recorded accurately, from here on via
+    /// DeveloperEditorModel.TryApplyTo.</summary>
+    public static EnvironmentConfig MigrateV4ToV5(EnvironmentConfig env)
+    {
+        if (env.SchemaVersion >= 5) return env;
+        var hasFirmwareSet = !string.IsNullOrWhiteSpace(env.Firmware.FirmwarePath)
+            || !string.IsNullOrWhiteSpace(env.Firmware.UefiProfile)
+            || !string.IsNullOrWhiteSpace(env.Firmware.UefiCodePath)
+            || !string.IsNullOrWhiteSpace(env.Firmware.UefiVarsTemplatePath);
+        env.Firmware.ManualOverride = hasFirmwareSet && env.Workload.Kind != WorkloadKind.UefiApplication;
+        env.SchemaVersion = 5;
         return env;
     }
 }

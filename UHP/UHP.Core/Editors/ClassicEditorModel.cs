@@ -1,0 +1,151 @@
+using UHP.Core.Models;
+using UHP.Core.Services;
+
+namespace UHP.Core.Editors;
+
+/// <summary>Which field a ClassicEditorModel.TryApplyTo failure belongs
+/// to - lets a WPF caller route the message to the matching inline
+/// error TextBlock (ClassicEditor.xaml's own NameErrorText/
+/// MemoryErrorText/CpuErrorText/GeneralErrorText) without this class
+/// knowing anything about WPF.</summary>
+public enum ClassicEditorField
+{
+    Name,
+    Memory,
+    Cpu,
+    General,
+}
+
+/// <summary>The "Operating system" editor's (ClassicEditor.xaml.cs, UX-2
+/// PR 4 item 2) own load/validate/save mapping between EnvironmentConfig
+/// and the curated field subset that editor shows, pulled out into a
+/// class with no WPF dependency at all (UHP.SelfTest deliberately only
+/// references UHP.Core - see its own .csproj remarks - so it needs this
+/// to exist here to exercise the real mapping logic, not a second copy
+/// of it). ClassicEditor itself now just reads/writes this model's
+/// properties instead of EnvironmentConfig directly; its own controls
+/// hold no logic beyond that.</summary>
+public sealed class ClassicEditorModel
+{
+    public string Name = "";
+    public string Description = "";
+    public string IsoPath = "";
+    public string DiskPath = "";
+
+    /// <summary>True = "Use existing disk" radio; false = "Create a new
+    /// disk" radio. FromConfig infers this from whether DiskPath is
+    /// already set - matches ClassicEditor's own constructor logic
+    /// exactly (a loaded Environment with a disk already attached always
+    /// opens on "existing", never "new").</summary>
+    public bool UseExistingDisk;
+
+    public int MemoryMB;
+    public int CpuCores;
+    public string MachineType = "";
+    public string BootOrder = "";
+    public string ExtraArgs = "";
+    public string Accelerator = "";
+    public string Display = "";
+    public bool NetworkEnabled;
+
+    /// <summary>True = UEFI radio; false = BIOS (legacy SeaBIOS) radio.</summary>
+    public bool UseUefi;
+
+    public static ClassicEditorModel FromConfig(EnvironmentConfig env) => new()
+    {
+        Name = env.Name,
+        Description = env.Description,
+        IsoPath = env.Workload.CdromPath,
+        DiskPath = env.Workload.DiskPath,
+        UseExistingDisk = !string.IsNullOrWhiteSpace(env.Workload.DiskPath),
+        MemoryMB = env.Platform.MemoryMB,
+        CpuCores = env.Platform.CpuCores,
+        MachineType = env.Platform.MachineType,
+        BootOrder = env.Workload.BootOrder,
+        ExtraArgs = env.Workload.ExtraArgs,
+        Accelerator = env.Platform.Accelerator,
+        Display = env.Debug.Display,
+        NetworkEnabled = env.Platform.NetworkMode != "none",
+        UseUefi = !string.IsNullOrWhiteSpace(env.Firmware.UefiProfile),
+    };
+
+    /// <summary>Validates, then writes every field this editor shows
+    /// back into <paramref name="env"/> - mirrors ClassicEditor.TryApply's
+    /// own write order exactly, including the OVMF-requires-x86_64/q35
+    /// rule and the auto-locate-or-leave-empty UEFI code/vars behavior
+    /// (same as VmProcessManager.ApplyUefiTemplateDefaults). Returns
+    /// false, with the failing field and message, on the first
+    /// validation error - nothing is written to <paramref name="env"/>
+    /// in that case.</summary>
+    public bool TryApplyTo(EnvironmentConfig env, IVmService vmService, string qemuDir, out ClassicEditorField errorField, out string errorMessage)
+    {
+        var name = Name.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            errorField = ClassicEditorField.Name;
+            errorMessage = "Name is required.";
+            return false;
+        }
+        if (vmService.IsNameTaken(name, env.Id))
+        {
+            errorField = ClassicEditorField.Name;
+            errorMessage = $"An Environment named \"{name}\" already exists - choose a different name.";
+            return false;
+        }
+
+        if (MemoryMB < 16)
+        {
+            errorField = ClassicEditorField.Memory;
+            errorMessage = "Memory must be a number of MB, at least 16.";
+            return false;
+        }
+
+        if (CpuCores < 1)
+        {
+            errorField = ClassicEditorField.Cpu;
+            errorMessage = "CPU cores must be a positive whole number.";
+            return false;
+        }
+
+        // No disk/ISO required to Save (repo owner's decision, 2026-12-18:
+        // Name/Description alone should be saveable) - an Environment
+        // with neither set still Saves; Power On is where a genuinely
+        // unbootable configuration gets refused, with QEMU's own clear
+        // "no bootable device" message, not a silent block here before
+        // the user has even had a chance to attach media.
+        var diskPath = DiskPath.Trim();
+
+        env.Name = name;
+        env.Description = Description.Trim();
+        env.Workload.CdromPath = IsoPath.Trim();
+        env.Workload.DiskPath = diskPath;
+        env.Platform.MemoryMB = MemoryMB;
+        env.Platform.CpuCores = CpuCores;
+        env.Platform.NetworkMode = NetworkEnabled ? "user" : "none";
+        env.Platform.MachineType = MachineType.Trim();
+        env.Platform.Accelerator = Accelerator;
+        env.Debug.Display = Display;
+        env.Workload.BootOrder = BootOrder.Trim();
+        env.Workload.ExtraArgs = ExtraArgs.Trim();
+
+        if (UseUefi)
+        {
+            env.Firmware.UefiProfile = "OVMF";
+            env.Platform.Architecture = "x86_64";
+            if (string.IsNullOrWhiteSpace(env.Platform.MachineType)) env.Platform.MachineType = "q35";
+            if (OvmfLocator.FindDefault(qemuDir, "OVMF") is { } found)
+            {
+                env.Firmware.UefiCodePath = found.CodePath;
+                env.Firmware.UefiVarsTemplatePath = found.VarsPath;
+            }
+        }
+        else
+        {
+            env.Firmware.UefiProfile = "";
+        }
+
+        errorField = default;
+        errorMessage = "";
+        return true;
+    }
+}

@@ -132,6 +132,52 @@ locale) - quote it as it actually is, do not translate the fact away.
   fallback can never permanently erase the only copy of whatever the
   corruption actually was.
 
+## Manual UI verification before reporting a UI change done
+
+- Before reporting any UHP.Desktop UI change as done (a fix, a new
+  control, a layout tweak), actually run the app and drive the real
+  control through Windows UI Automation (e.g. `System.Windows.
+  Automation` from the `PowerShell` tool - no extra tool needed) rather
+  than concluding from reading the code alone. This caught a real bug a
+  pure code read missed entirely (2026-12-18: `SettingsSaveButton`'s own
+  `IsDefault="True"` let a stray Enter keystroke silently Save a
+  brand-new, never-reviewed Environment the instant one landed in the
+  Settings tab - reading `NewButton_Click` and everything it calls
+  showed no Save call anywhere, because the actual trigger was a
+  routed keyboard event, not a code path at all). A screenshot is a
+  separate, later step (see "Screenshots and other images" below) -
+  this is about actually exercising the control, not about looking at
+  it.
+- Tell the user before launching a test instance - do not just do it
+  silently mid-turn.
+- Always point the test run at a throwaway `UHP_DATA_DIR` (a temp
+  folder, deleted after) - never `publish\data`, `%APPDATA%\UHP`, or
+  either one's pre-rename `QemuManager` equivalent, same as every other
+  rule in "Real user data" above.
+- Check whether the user's own real instance of UHP is already running
+  (e.g. a `UHP.Desktop` process already present) before launching a
+  test instance. If it is, do not close it, and do not launch a test
+  instance alongside it either - wait for the user to close their own
+  instance first. (A single-instance Mutex scoped to the data directory
+  would in principle let an isolated-`UHP_DATA_DIR` test instance run
+  concurrently without touching the user's own instance at all - see
+  `vision/NEXT.md`'s own note on this - but that is a later idea, not
+  something to rely on now.)
+- Afterward, stop only the process(es) the test itself started, by
+  their own PID (`taskkill /PID ... /F` or equivalent) - never a
+  process found by name alone, which could just as easily be the user's
+  own real instance - and delete the temp `UHP_DATA_DIR` itself.
+- Any screenshot taken for this still needs the user's own explicit
+  "screenshot approved"/"screenshot schválený" before it is ever
+  committed - this rule does not relax that one.
+- The "done" report says what was actually exercised in the running
+  app (which control, which click/keystroke sequence, what was checked
+  afterward - e.g. "no file appeared under `vms\` until Save was
+  clicked"), not just "fixed" or "tested." The user's own manual test
+  of the real build remains the last step before a merge either way -
+  this does not replace it, it is what should already have caught the
+  bug before asking for that manual test in the first place.
+
 ## Personal data in committed content
 
 - Nothing committed to this repository - code, tests, documentation,

@@ -4,7 +4,7 @@ namespace UHP.Core.Models;
 /// item 1 ("capabilities"). Distinct from VmHardwareDescription's own
 /// SupportsGuestDetail/SupportsSpeedMetric (display-ready facts about one
 /// particular running Environment) - this is static, per-engine, and
-/// read by EnvironmentEditWindow/NewEnvironmentWindow to decide which
+/// read by EnvironmentEditWindow/NewEnvironmentTypeWindow to decide which
 /// templates and config-schema groups make sense for a given engine,
 /// before any Environment exists yet to ask GetHardwareDescription about.</summary>
 public record EngineCapabilities(

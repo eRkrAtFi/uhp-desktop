@@ -85,7 +85,19 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition x:Name="RecentTasksRow" Height="104"/>
+                <!-- MinHeight keeps the title bar + Hide button and at
+                     least one task row always visible while dragging the
+                     splitter down - previously unbounded, so the panel
+                     could be dragged to the very bottom edge and
+                     effectively disappear with no easy way back short of
+                     the Hide/Show button itself not being visible either
+                     (user-reported 2026-12-18). MaxHeight keeps it from
+                     being dragged up far enough to cover the main
+                     content area. Hiding it outright is still only ever
+                     done through RecentTasksToggleButton (which switches
+                     to GridLength.Auto, bypassing these two) - this only
+                     bounds a drag of the splitter itself. -->
+                <RowDefinition x:Name="RecentTasksRow" Height="104" MinHeight="90" MaxHeight="480"/>
             </Grid.RowDefinitions>
 
             <Grid Grid.Row="0">
@@ -162,6 +174,23 @@
                             <TreeViewItem.ItemContainerStyle>
                                 <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
                                     <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+                                    <!-- Same Description tooltip as VmList's
+                                         own RowStyle (user request,
+                                         2026-12-18) - the DataTrigger, not a
+                                         plain Binding, is what makes "no
+                                         tooltip at all" different from "an
+                                         empty one" when Description is
+                                         blank. -->
+                                    <Setter Property="ToolTip">
+                                        <Setter.Value>
+                                            <TextBlock Text="{Binding Config.Description}" TextWrapping="Wrap" MaxWidth="320"/>
+                                        </Setter.Value>
+                                    </Setter>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasDescription}" Value="False">
+                                            <Setter Property="ToolTip" Value="{x:Null}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
                                 </Style>
                             </TreeViewItem.ItemContainerStyle>
                         </TreeViewItem>
@@ -243,6 +272,33 @@
                                   PreviewMouseRightButtonDown="VmList_PreviewMouseRightButtonDown"
                                   ContextMenuOpening="VmList_ContextMenuOpening"
                                   AutomationProperties.Name="Environment list">
+                            <!-- Hovering anywhere on a row shows its own
+                                 Description (user request, 2026-12-18) -
+                                 BasedOn the shared DataGridRow style
+                                 (App.xaml) for the same reason the
+                                 Navigator tree's own VM ItemContainerStyle
+                                 already needs it (see that style's own
+                                 remarks): without it this would replace,
+                                 not extend, the stock row look. No
+                                 tooltip at all (not an empty one) when
+                                 Description is blank - the DataTrigger
+                                 below, not a plain Binding, is what makes
+                                 "no tooltip" and "empty-string tooltip"
+                                 different outcomes. -->
+                            <DataGrid.RowStyle>
+                                <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+                                    <Setter Property="ToolTip">
+                                        <Setter.Value>
+                                            <TextBlock Text="{Binding Config.Description}" TextWrapping="Wrap" MaxWidth="320"/>
+                                        </Setter.Value>
+                                    </Setter>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasDescription}" Value="False">
+                                            <Setter Property="ToolTip" Value="{x:Null}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGrid.RowStyle>
                             <DataGrid.ContextMenu>
                                 <!-- Right-clicking a row selects it first (PreviewMouseRightButtonDown)
                                      and right-clicking empty space below the rows hides every item
@@ -291,15 +347,20 @@
                                      actually entered edit mode in the
                                      real running app, only in reasoning
                                      about the code - see vision/NEXT.md).
-                                     Renaming is EnvironmentEditWindow's
-                                     Name field for now. -->
-                                <DataGridTextColumn x:Name="NameColumn" Header="Name" Binding="{Binding Name}" Width="2*" IsReadOnly="True">
-                                    <DataGridTextColumn.ElementStyle>
-                                        <Style TargetType="TextBlock">
-                                            <Setter Property="ToolTip" Value="{Binding Name}"/>
-                                        </Style>
-                                    </DataGridTextColumn.ElementStyle>
-                                </DataGridTextColumn>
+                                     Renaming is the Settings tab's own
+                                     Name field for now (UX-2 PR 4). -->
+                                <!-- No cell-level ToolTip here (there used
+                                     to be one, showing Name) - that
+                                     overrode the row's own Description
+                                     tooltip (DataGrid.RowStyle above)
+                                     whenever the mouse was over this
+                                     specific cell, so every row's tooltip
+                                     silently showed Name instead
+                                     (user-reported 2026-12-18). The row's
+                                     own tooltip now applies uniformly
+                                     across every cell, same as the
+                                     Navigator tree. -->
+                                <DataGridTextColumn x:Name="NameColumn" Header="Name" Binding="{Binding Name}" Width="2*" IsReadOnly="True"/>
                                 <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="110"/>
                                 <DataGridTextColumn Header="Engine" Binding="{Binding Engine}" Width="90"/>
                                 <DataGridTextColumn Header="Architecture" Binding="{Binding Architecture}" Width="110"/>
@@ -686,6 +747,60 @@
                                     </StackPanel>
                                 </ScrollViewer>
                             </TabItem>
+
+                            <!-- Settings tab (UX-2 PR 4 item 4) - replaces the
+                                 old EnvironmentEditWindow modal with the same
+                                 Classic/Developer editor used by New
+                                 Environment, hosted inline. SettingsEditorHost
+                                 is populated in code-behind (BuildSettingsTab)
+                                 with whichever UserControl this Environment's
+                                 own EditorKind calls for - never both, and
+                                 never a third, separate layout. Read-only
+                                 (grayed out, not hidden, so current settings
+                                 stay visible) while running or saved by a
+                                 newer schema version - RefreshSettingsReadOnlyState. -->
+                            <TabItem x:Name="SettingsTabItem" Header="Settings">
+                                <Grid Margin="28,14,28,16">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <Border Grid.Row="0" x:Name="SettingsReadOnlyBanner" Background="#1E2A38" BorderBrush="#2B4A6A"
+                                            BorderThickness="1" CornerRadius="4" Padding="10,7" Margin="0,0,0,10" Visibility="Collapsed">
+                                        <TextBlock x:Name="SettingsReadOnlyBannerText" FontSize="12.5" Foreground="#CFE6FA" TextWrapping="Wrap"/>
+                                    </Border>
+                                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                        <ContentControl x:Name="SettingsEditorHost" Focusable="False"/>
+                                    </ScrollViewer>
+                                    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                                        <Button x:Name="SettingsCancelButton" Content="Cancel" Click="SettingsCancelButton_Click" Margin="0,0,8,0"/>
+                                        <!-- No IsDefault="True" here (there
+                                             used to be one) - with ~10
+                                             plain TextBoxes above (Name,
+                                             Description, paths, Memory,
+                                             CPU, ...), Enter in any one of
+                                             them bubbled all the way up to
+                                             this button and Saved
+                                             immediately, with no further
+                                             confirmation - for a brand-new,
+                                             never-reviewed draft this
+                                             silently created and persisted
+                                             the Environment the instant a
+                                             stray Enter landed right after
+                                             picking its template card
+                                             (reproduced directly,
+                                             2026-12-18: focusing the Name
+                                             field and sending one Enter
+                                             wrote the file and recorded
+                                             "Create Environment" before
+                                             anything was ever clicked).
+                                             Save now always needs an
+                                             explicit click. -->
+                                        <Button x:Name="SettingsSaveButton" Content="Save" Click="SettingsSaveButton_Click"/>
+                                    </StackPanel>
+                                </Grid>
+                            </TabItem>
                         </TabControl>
                     </DockPanel>
 
@@ -983,8 +1098,8 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Started" Binding="{Binding Started, StringFormat='HH:mm:ss'}" Width="0.9*"/>
-                            <DataGridTextColumn Header="Completed" Binding="{Binding Completed, StringFormat='HH:mm:ss'}" Width="0.9*"/>
+                            <DataGridTextColumn Header="Started" Binding="{Binding Started, Converter={StaticResource TaskTimestamp}}" Width="0.9*"/>
+                            <DataGridTextColumn Header="Completed" Binding="{Binding Completed, Converter={StaticResource TaskTimestamp}}" Width="0.9*"/>
                             <DataGridTextColumn Header="Result" Binding="{Binding Result}" Width="1.6*">
                                 <DataGridTextColumn.ElementStyle>
                                     <Style TargetType="TextBlock">

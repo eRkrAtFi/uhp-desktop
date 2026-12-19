@@ -112,6 +112,22 @@ fix (add the missing `mount` lines to `/etc/inittab`) needs a new guest image
 release and is tracked for a future `fix/guest-network` branch targeting
 `guest-images-v2`, not done here.
 
+**Update, 2026-12-17: this section is stale - the fix already landed**
+(`guest-images-v2`, PR #22) - the `eth0 has an IPv4 address within 20s...`
+check's own comment in `Program.cs` confirms it: "a plain Check now, no
+quarantine." A `finish.ps1` run on `feature/environment-editor` (after
+UX-2 PR 4 items 1-3, none of which touch riscv-emu/guest images/
+networking at all) still hit this one `False` once - 309 PASS/1 FAIL/
+0 SKIP. Read as a timing margin issue (many consecutive QEMU/riscv-emu
+SelfTest runs against this same host today, at least 6 full runs
+including this one - plausible CPU contention pushing a guest
+boot+DHCP sequence past the hard-coded 20s wait once), not a reversion
+of the #13 fix or anything caused by the UI work in this PR - a single
+retry (same build, same commit, no code change in between) confirmed
+this: see this PR's own `finish.ps1` version report for the result.
+Worth tightening the margin or retrying inside the check itself in a
+future pass, not investigated further here.
+
 ## Known issue: short-lived VM UX (Recent Tasks color, missed stop log, Console on Stopped)
 
 **Since 2026-12-11 (UX-1, `feature/console-tab`): fixed, except the
@@ -849,6 +865,71 @@ specific new value** - the instrumentation above is now in place to
 capture real numbers the next time this reproduces, which is the data
 this decision actually needs.
 
+## Known issue: "stop during Power On" SelfTest check failed twice in one day - likely a real bug, not just test timing
+
+Failed twice on 2026-12-18, independently: once on a local `finish.ps1`
+run on `feature/environment-editor` (310 PASS/1 FAIL), once in CI on
+PR #39's `app` job (307 PASS/1 FAIL, rerun separately). Exact failing
+line both times:
+
+```
+A separate "Ran to completion" row also appears - the stop-during-Power-On case is no longer silently dropped: False (expected: True)
+```
+
+**Read the actual mechanism (`VmService.DetectUnexpectedStop`,
+`VmProcessManager.StartAsync`'s `RanToCompletion` path) rather than
+assuming this is only test timing - it is very likely a real, user-
+visible gap in the fix this check is supposed to guard, not (only) a
+slow CI runner:**
+
+- `DetectUnexpectedStop` decides whether to record a row from
+  `_lastKnownState` - a `vmId -> VmState` map it alone reads and writes
+  (confirmed by grep: no other write site exists). A `vmId` never seen
+  before reads back the enum's default, `VmState.Stopped`
+  (`TryGetValue`'s own out-parameter default) - intentional for "a VM
+  reattached already-Running at startup" (its own comment), but it also
+  means a `vmId` whose *first-ever* `StateChanged` firing is the one
+  for its real exit looks identical to "already stopped, nothing
+  changed" and is skipped by `if (oldState == VmState.Stopped || ...)
+  continue;` - **before** the `inProgress == "Power On"` allowance
+  further down ever runs.
+- For the exact scenario this check exercises - a bare-metal ELF that
+  finishes inside `StartAsync`'s own `cont` await -
+  `VmProcessManager.StartAsync`'s own `RanToCompletion` branch
+  (`if (process.HasExited) { return ...; }`) returns *before* reaching
+  `running.State = VmRunState.Running; StateChanged?.Invoke();` a few
+  lines below it - so `StateChanged` is never raised for the "now
+  running" transition at all, only once, later, for the real exit (via
+  `OnProcessExited`). That exit-time firing is this `vmId`'s first ever
+  entry in `_lastKnownState` - defaults to `Stopped` - row dropped.
+- The only way the row *does* get recorded is if `DetectUnexpectedStop`
+  happens to run for this same `vmId` at least once beforehand while it
+  is transiently non-`Stopped` - which only happens by luck, from some
+  *unrelated* VM's `StateChanged` firing in between (the handler
+  snapshots and checks every known VM on every firing, not just the one
+  that changed). More concurrent engine activity happening to interleave
+  at the right moment makes this more likely to pass, not less - which
+  fits "usually passes, fails under load" exactly backwards from a pure
+  CI-is-slow explanation, and fits a busy test day (many consecutive
+  `finish.ps1`/CI runs) changing the odds either way.
+
+**Likely real-world consequence**: a user who powers on a bare-metal
+ELF or UEFI workload that finishes near-instantly, with nothing else
+happening to any other VM in that same narrow window, could see no
+"Ran to completion" row in Recent Tasks for that run at all - the exact
+silent-drop bug this check exists to catch, via a gap the existing fix
+(the `inProgress` allowance) does not close.
+
+**Priority for the future SelfTest-stability PR (user's own explicit
+instruction, 2026-12-18): fix this one first**, ahead of the UART
+interleaving flake and the eth0/DHCP timing flake documented elsewhere
+in this file - unlike those two, this one is not "the test is
+timing-sensitive," it is "the thing under test can legitimately still
+drop the row." A real fix needs `_lastKnownState` seeded to something
+other than the default the moment `StartAsync` begins (e.g. `Starting`,
+written right where `_running[vm.Id]` itself is first set), not a
+change to this check.
+
 ## Incident (2026-12-13): two real Recycle Bin items found with $I but no $R - not caused by this app
 
 While manually verifying `fix/recycle-bin-verify` (#34), two of the
@@ -938,3 +1019,83 @@ session's `finish.ps1` flakes already drove home for test failures,
 now confirmed to apply to UI behavior too. The Navigator tree's own
 VM nodes never got their own rename UI either, since the table's own
 inline edit never worked to begin with.
+
+## Open item: DeveloperEditor's command preview is a second, simplified implementation
+
+`DeveloperEditor.xaml.cs`'s `UpdateCommandPreview` (UX-2 PR 4, item 3)
+reconstructs the engine's command line by hand, directly from the
+controls' own current values, rather than calling
+`VmProcessManager.BuildArguments`/`RiscvEmuProcessManager`'s
+equivalent. Deliberate for now, not an oversight: both real builders
+need values only a running process ever has (allocated QMP/VNC/GDB/
+console ports; for UEFI, `PrepareUefiState` actively copies the vars
+template into this Environment's own NVRAM file and stages its FAT
+boot folder as a side effect) - neither is safe to call from a preview
+that re-runs on every keystroke, before the user has even saved
+anything.
+
+This is exactly the "second implementation that can silently go
+stale" risk the UX-2 plan itself warned about for this feature. A real
+fix needs `BuildArguments`'s own argument-construction logic split
+from `PrepareUefiState`'s side-effecting file I/O, with the former
+exposed as something a preview can call directly with placeholder
+ports (the mockup's own `<auto>` convention) and precomputed,
+deterministic NVRAM/FAT paths (both are already pure functions of
+`vm.Id` - see `DeleteUefiState`) - not attempted here, given the size
+of the rest of this PR. Any future change to a real flag
+`BuildArguments` emits must be checked against `UpdateCommandPreview`
+by hand until this is unified.
+
+## Open item: DeveloperEditor has no "Guides" panel / "?" links
+
+`Developer.dc.html`'s own aside panel (links to short guides - bare-
+metal workloads, kernel/bootloader workloads, UEFI applications,
+debugging with GDB/LLDB - plus "? Choosing an engine"/"? Bare-metal
+workloads"/"? Debugging with GDB / LLDB" inline links) was not built.
+The UX-2 plan's own item 3 explicitly allows hiding these rather than
+shipping them pointing at empty files if they slip past this PR's time
+budget - that is what happened. `docs/*.md` content for these topics
+still needs writing before the panel/links can be added back.
+
+## Resolved (2026-12-18): UX-2 PR 4's own backward-compatibility test
+
+Decided against a second, WPF-aware test project. Instead,
+`ClassicEditor`/`DeveloperEditor`'s own load/validate/save mapping was
+pulled out of `UHP.Desktop` entirely into `ClassicEditorModel`/
+`DeveloperEditorModel` (`UHP.Core.Editors`, no WPF dependency at all) -
+the two `UserControl`s now just read/write these models' properties
+from their own controls; all the actual field logic (including the
+"never clear a field the other engine doesn't use" rule) lives in the
+model classes, so `UHP.SelfTest` (still `UHP.Core`-only, per its own
+`.csproj` comment) can exercise the exact real mapping directly, not a
+second copy of it. New `UHP.SelfTest` coverage: one representative
+`EnvironmentConfig` per `WorkloadKind` x engine combination (QEMU OS/
+disk+ISO, QEMU kernel-direct-boot, QEMU bare-metal ELF, QEMU UEFI app,
+riscv-emu kernel+initrd, riscv-emu bare-metal ELF) round-tripped
+through `FromConfig`/`TryApplyTo` with no changes, deep-equality
+(JSON-serialized) against the original; plus a Developer-editor
+Engine-switch-away-and-back check, both with no Save on the
+intermediate engine and with a real Save on it, proving QEMU-only
+fields (`MachineType`, `Accelerator`, `Firmware`) are kept, not
+cleared, either way.
+
+## Open item: let a Claude-driven UI test instance run alongside the user's own real instance
+
+CLAUDE.md's own "Manual UI verification before reporting a UI change
+done" rule (added 2026-12-18) currently has Claude wait for the user to
+close their own real UHP instance before launching a test one, rather
+than running both at once - simplest, safest default for now, at the
+user's own explicit request.
+
+`SingleInstanceGuard.MutexNameFor` already names its Mutex from a hash
+of the data directory's own path, not a fixed app-wide name, and
+`AppPaths.ResolveAppDataDir` resolves `UHP_DATA_DIR` before any
+portable/roaming fallback (short-circuiting the legacy-data-dir check
+too). So a test instance launched with its own fresh `UHP_DATA_DIR`
+already gets a completely different Mutex identity than whatever data
+dir the user's real instance uses - in principle nothing stops the two
+running concurrently today, with no code change at all. Revisit
+relying on this (rather than just waiting) if the "always wait" rule
+turns out to be too disruptive in practice - confirm it holds for the
+portable/roaming case too (not just two different `UHP_DATA_DIR`
+overrides) before actually changing CLAUDE.md's own rule to allow it.
