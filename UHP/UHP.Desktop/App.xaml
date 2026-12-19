@@ -273,6 +273,24 @@
                                 </Border>
                             </Popup>
                         </Grid>
+                        <ControlTemplate.Triggers>
+                            <!-- Manual test feedback, 2026-12-19:
+                                 DeveloperEditor.xaml.cs sets
+                                 EngineCombo.IsEnabled=false for the UEFI
+                                 application workload type - that already
+                                 blocked clicks (IsEnabled propagates
+                                 through the whole visual tree), but
+                                 looked identical to an active combo,
+                                 since this template replaces the whole
+                                 ControlTemplate and never had a Disabled
+                                 trigger of its own. Same Opacity="0.4" as
+                                 every other disabled control in this app
+                                 (see the plain Button/ToggleButton styles
+                                 above). -->
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>

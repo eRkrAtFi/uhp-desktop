@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using UHP.Core.Editors;
@@ -41,6 +42,17 @@ public partial class DeveloperEditor : UserControl
     private readonly IVmService _vmService;
     private bool _initialized;
 
+    // Remembers each engine's own last-used Architecture across a
+    // live EngineCombo switch - DeveloperEditorModel.ArchitectureForEngine
+    // reads these (see its own remarks for the exact bug this fixes):
+    // without them, switching QEMU -> riscv-emu -> QEMU left Architecture
+    // on "riscv64" forever, since QEMU also ships qemu-system-riscv64.exe
+    // and "whatever the combo already shows" looked like a perfectly
+    // valid QEMU choice too.
+    private string _lastQemuArchitecture = "x86_64";
+    private string _lastRiscvArchitecture = "riscv64";
+    private string _priorEngineId = "Qemu";
+
     public DeveloperEditor(EnvironmentConfig env, AppSettings settings, IVmService vmService)
     {
         InitializeComponent();
@@ -72,8 +84,10 @@ public partial class DeveloperEditor : UserControl
         DescriptionBox.Text = model.Description;
 
         EngineCombo.SelectedIndex = model.EngineId == "RiscvEmu" ? 1 : 0;
-        RefreshArchitectureChoices(model.EngineId);
-        SelectComboString(ArchitectureCombo, model.Architecture);
+        _priorEngineId = model.EngineId;
+        if (model.EngineId == "RiscvEmu") _lastRiscvArchitecture = model.Architecture;
+        else _lastQemuArchitecture = model.Architecture;
+        RefreshArchitectureChoices(model.EngineId, model.Architecture);
         MachineTypeBox.Text = model.MachineType;
         MemoryBox.Text = model.MemoryMB.ToString();
         CpuBox.Text = model.CpuCores.ToString();
@@ -94,8 +108,9 @@ public partial class DeveloperEditor : UserControl
         SelectComboItem(UefiProfileCombo, model.UefiProfile);
         UefiCodePathBox.Text = model.UefiCodePath;
         UefiVarsPathBox.Text = model.UefiVarsTemplatePath;
-        // FirmwareOverrideEnabled (model.FromConfig's own
-        // hasManualFirmware check): opened by default so TryApply's own
+        // FirmwareOverrideEnabled (model.FromConfig's own direct read of
+        // Firmware.ManualOverride, not an inferred heuristic - see that
+        // field's own remarks): opened by default so TryApply's own
         // Override-enabled branch (below) sees and preserves it, rather
         // than this editor's own "automatic" default silently
         // overwriting it the moment Save is clicked.
@@ -142,9 +157,20 @@ public partial class DeveloperEditor : UserControl
         if (combo.Items.Count > 0) combo.SelectedIndex = 0;
     }
 
-    private void RefreshArchitectureChoices(string engineId)
+    /// <summary><paramref name="preferredArchitecture"/> - when given -
+    /// is what gets selected once the list is repopulated, instead of
+    /// whatever the combo already happened to show (the live bug this
+    /// replaced: QEMU also lists "riscv64" as one of its own
+    /// architectures, so "whatever is currently selected" could survive
+    /// an engine switch completely unchanged even though it came from a
+    /// different engine - see ArchitectureForEngine's own remarks).
+    /// Omitted only by the one caller that intentionally wants the old
+    /// "keep whatever's already there, falling back to index 0"
+    /// behavior (none currently do; kept for callers outside an engine
+    /// switch, where there is nothing more specific to prefer).</summary>
+    private void RefreshArchitectureChoices(string engineId, string? preferredArchitecture = null)
     {
-        var current = ArchitectureCombo.SelectedItem as string;
+        var current = preferredArchitecture ?? ArchitectureCombo.SelectedItem as string;
         ArchitectureCombo.Items.Clear();
         foreach (var arch in _vmService.ListArchitectures(engineId, _settings)) ArchitectureCombo.Items.Add(arch);
         ArchitectureCombo.IsEnabled = ArchitectureCombo.Items.Count > 1;
@@ -199,9 +225,21 @@ public partial class DeveloperEditor : UserControl
     {
         if (!_initialized) { RefreshArchitectureChoices(SelectedEngineId()); return; }
 
+        // Remember the architecture this control is leaving behind -
+        // restored if the user switches back (see RefreshArchitectureChoices'
+        // and DeveloperEditorModel.ArchitectureForEngine's own remarks
+        // for the live bug this fixes).
+        var leavingArchitecture = ArchitectureCombo.SelectedItem as string;
+        if (leavingArchitecture != null)
+        {
+            if (_priorEngineId == "RiscvEmu") _lastRiscvArchitecture = leavingArchitecture;
+            else _lastQemuArchitecture = leavingArchitecture;
+        }
+
         var engineId = SelectedEngineId();
-        RefreshArchitectureChoices(engineId);
+        RefreshArchitectureChoices(engineId, DeveloperEditorModel.ArchitectureForEngine(engineId, _lastQemuArchitecture, _lastRiscvArchitecture));
         ShowEngineWarning(BuildModelFromControls().UnusedFieldsFor(engineId));
+        _priorEngineId = engineId;
 
         UpdateSectionVisibility();
         UpdateCommandPreview();
@@ -220,10 +258,21 @@ public partial class DeveloperEditor : UserControl
         {
             EngineCombo.SelectedIndex = 0;
             EngineCombo.IsEnabled = false;
+            // IsEnabled=false alone blocked clicks correctly but, per
+            // manual test feedback (2026-12-19), still looked exactly
+            // like an active combo - App.xaml's own ComboBox style
+            // replaces the whole ControlTemplate and never had a
+            // Disabled visual trigger at all (every other disabled
+            // control in this app dims via the same Opacity="0.4"
+            // trigger - see its own remarks for why that one needed
+            // adding explicitly). The tooltip explains why, rather than
+            // leaving a disabled control with no reason given.
+            EngineCombo.ToolTip = "UEFI apps run only on QEMU - riscv-emu has no UEFI firmware.";
         }
         else
         {
             EngineCombo.IsEnabled = true;
+            EngineCombo.ToolTip = null;
         }
         if (!_initialized) return;
         UpdateSectionVisibility();
@@ -264,11 +313,30 @@ public partial class DeveloperEditor : UserControl
             _ => "Default BIOS (SeaBIOS) unless overridden below.",
         };
 
-        var uefiSelected = !string.IsNullOrWhiteSpace((UefiProfileCombo.SelectedItem as ComboBoxItem)?.Content as string);
+        var uefiSelected = IsEffectivelyUefi(kind);
         FirmwarePathPanel.Visibility = uefiSelected ? Visibility.Collapsed : Visibility.Visible;
         UefiCodePanel.Visibility = uefiSelected ? Visibility.Visible : Visibility.Collapsed;
         UefiVarsPanel.Visibility = uefiSelected ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    /// <summary>Whether this Environment is actually configured for
+    /// UEFI (pflash/OVMF) firmware right now - gated on whether the
+    /// Override panel is even open, not just on whatever
+    /// UefiProfileCombo happens to still show. Manual test feedback,
+    /// 2026-12-19: without this gate, switching workload type away from
+    /// UEFI application left UefiProfileCombo's own stale "OVMF"
+    /// selection driving this section's visibility and Command preview
+    /// indefinitely, even though Override was never actually opened for
+    /// the new workload type - automatic firmware is supposed to follow
+    /// kind (see FirmwareAutoText just above, and DeveloperEditorModel.
+    /// TryApplyTo's own matching "else" branch on the Save side), not a
+    /// leftover combo value nothing ever clears. Shared by
+    /// UpdateSectionVisibility and UpdateCommandPreview so the two can
+    /// never drift apart on what "is this UEFI" means.</summary>
+    private bool IsEffectivelyUefi(WorkloadKind kind) =>
+        FirmwareOverridePanel.Visibility == Visibility.Visible
+            ? !string.IsNullOrWhiteSpace((UefiProfileCombo.SelectedItem as ComboBoxItem)?.Content as string)
+            : kind == WorkloadKind.UefiApplication;
 
     private void FirmwareOverrideToggle_Click(object sender, RoutedEventArgs e)
     {
@@ -321,6 +389,16 @@ public partial class DeveloperEditor : UserControl
     /// this with the real argument builder (the plan's own suggested
     /// fallback when no side-effect-free version of it exists) is left
     /// as a follow-up, noted in vision/NEXT.md, not attempted here.</summary>
+    /// <summary>Quotes <paramref name="value"/> for display/Copy if it
+    /// contains a space - manual test feedback, 2026-12-19: a path like
+    /// "C:\Program Files\qemu\OVMF_CODE.fd" shown bare is not a command
+    /// that can actually be pasted and run, since the shell would read
+    /// it as two separate arguments. Values that can never plausibly be
+    /// a path/free-text field (machine type, accelerator, display
+    /// backend) are left unquoted on purpose - those are always one of a
+    /// handful of fixed, space-free tokens.</summary>
+    private static string Q(string value) => value.Contains(' ') ? $"\"{value}\"" : value;
+
     private void UpdateCommandPreview()
     {
         var isQemu = SelectedEngineId() == "Qemu";
@@ -331,29 +409,29 @@ public partial class DeveloperEditor : UserControl
         {
             var arch = ArchitectureCombo.SelectedItem as string ?? "x86_64";
             lines.Add($"qemu-system-{arch}.exe");
-            lines.Add($"  -name {NameBox.Text}");
+            lines.Add($"  -name {Q(NameBox.Text)}");
             var machine = MachineTypeBox.Text.Trim();
             if (!string.IsNullOrWhiteSpace(machine)) lines.Add($"  -M {machine}");
             var accel = (AcceleratorCombo.SelectedItem as ComboBoxItem)?.Content as string ?? "tcg";
             lines.Add($"  -m {MemoryBox.Text.Trim()} -smp {CpuBox.Text.Trim()} -accel {accel}");
-            var uefiSelected = !string.IsNullOrWhiteSpace((UefiProfileCombo.SelectedItem as ComboBoxItem)?.Content as string);
+            var uefiSelected = IsEffectivelyUefi(kind);
             if (kind == WorkloadKind.BareMetalElf)
                 lines.Add("  -bios none");
             else if (uefiSelected)
-                lines.Add($"  -drive if=pflash,readonly=on,file={UefiCodePathBox.Text}\n  -drive if=pflash,file=<this Environment's own NVRAM>");
+                lines.Add($"  -drive if=pflash,readonly=on,file={Q(UefiCodePathBox.Text)}\n  -drive if=pflash,file=<this Environment's own NVRAM>");
             else if (!string.IsNullOrWhiteSpace(FirmwarePathBox.Text))
-                lines.Add($"  -bios {FirmwarePathBox.Text}");
+                lines.Add($"  -bios {Q(FirmwarePathBox.Text)}");
 
             if (kind == WorkloadKind.BareMetalElf && !string.IsNullOrWhiteSpace(ElfPathBox.Text))
-                lines.Add($"  -kernel {ElfPathBox.Text}");
+                lines.Add($"  -kernel {Q(ElfPathBox.Text)}");
             if (kind == WorkloadKind.LinuxKernel)
             {
-                if (!string.IsNullOrWhiteSpace(KernelPathBox.Text)) lines.Add($"  -kernel {KernelPathBox.Text}");
-                if (!string.IsNullOrWhiteSpace(InitrdPathBox.Text)) lines.Add($"  -initrd {InitrdPathBox.Text}");
+                if (!string.IsNullOrWhiteSpace(KernelPathBox.Text)) lines.Add($"  -kernel {Q(KernelPathBox.Text)}");
+                if (!string.IsNullOrWhiteSpace(InitrdPathBox.Text)) lines.Add($"  -initrd {Q(InitrdPathBox.Text)}");
                 if (!string.IsNullOrWhiteSpace(KernelCmdlineBox.Text)) lines.Add($"  -append \"{KernelCmdlineBox.Text}\"");
             }
-            if (!string.IsNullOrWhiteSpace(DiskPathBox.Text)) lines.Add($"  -drive file={DiskPathBox.Text}");
-            if (!string.IsNullOrWhiteSpace(CdromPathBox.Text)) lines.Add($"  -cdrom {CdromPathBox.Text}");
+            if (!string.IsNullOrWhiteSpace(DiskPathBox.Text)) lines.Add($"  -drive file={Q(DiskPathBox.Text)}");
+            if (!string.IsNullOrWhiteSpace(CdromPathBox.Text)) lines.Add($"  -cdrom {Q(CdromPathBox.Text)}");
             if (!string.IsNullOrWhiteSpace(BootOrderBox.Text)) lines.Add($"  -boot order={BootOrderBox.Text}");
             var display = (DisplayCombo.SelectedItem as ComboBoxItem)?.Content as string ?? "gtk";
             lines.Add(display == "console" ? "  -display none" : $"  -display {display}");
@@ -365,15 +443,15 @@ public partial class DeveloperEditor : UserControl
         else
         {
             lines.Add("riscv-emu.exe");
-            if (kind == WorkloadKind.BareMetalElf && !string.IsNullOrWhiteSpace(ElfPathBox.Text)) lines.Add($"  --elf {ElfPathBox.Text}");
+            if (kind == WorkloadKind.BareMetalElf && !string.IsNullOrWhiteSpace(ElfPathBox.Text)) lines.Add($"  --elf {Q(ElfPathBox.Text)}");
             if (kind == WorkloadKind.LinuxKernel)
             {
-                if (!string.IsNullOrWhiteSpace(KernelPathBox.Text)) lines.Add($"  --kernel {KernelPathBox.Text}");
-                if (!string.IsNullOrWhiteSpace(InitrdPathBox.Text)) lines.Add($"  --initrd {InitrdPathBox.Text}");
+                if (!string.IsNullOrWhiteSpace(KernelPathBox.Text)) lines.Add($"  --kernel {Q(KernelPathBox.Text)}");
+                if (!string.IsNullOrWhiteSpace(InitrdPathBox.Text)) lines.Add($"  --initrd {Q(InitrdPathBox.Text)}");
                 lines.Add($"  --append \"console=ttyS0 earlycon=sbi {KernelCmdlineBox.Text.Trim()}\"".TrimEnd());
             }
             lines.Add($"  --mem {MemoryBox.Text.Trim()}M");
-            if (!string.IsNullOrWhiteSpace(DiskPathBox.Text)) lines.Add($"  --disk {DiskPathBox.Text}");
+            if (!string.IsNullOrWhiteSpace(DiskPathBox.Text)) lines.Add($"  --disk {Q(DiskPathBox.Text)}");
             if (GdbEnabledCheckBox.IsChecked == true) lines.Add("  --gdb tcp:127.0.0.1:<auto>");
             if (GdbWaitCheckBox.IsChecked == true) lines.Add("  --gdb-wait              # managed by UHP");
         }
@@ -381,7 +459,28 @@ public partial class DeveloperEditor : UserControl
         CommandPreviewText.Text = string.Join("\n", lines);
     }
 
-    private void CopyPreviewButton_Click(object sender, RoutedEventArgs e) => Clipboard.SetText(CommandPreviewText.Text);
+    /// <summary>The displayed text is deliberately multi-line (one flag
+    /// per line, matching the mockup), but a straight line-for-line
+    /// copy of that is not a command a shell can actually run -
+    /// continuation lines ("  -kernel ...") have no way to tell a shell
+    /// they belong to the previous line, and the "# managed by UHP"
+    /// comments are only meant for this on-screen display. Manual test
+    /// feedback, 2026-12-19 (the other half of the same "Copy must give
+    /// a command that can be run directly" complaint - Q() above fixes
+    /// the missing quoting): collapsing every line into one, stripping
+    /// the "# ..." comments, is what actually makes Copy paste-and-run.</summary>
+    private void CopyPreviewButton_Click(object sender, RoutedEventArgs e)
+    {
+        var singleLine = string.Join(" ", CommandPreviewText.Text
+            .Split('\n')
+            .Select(line =>
+            {
+                var hashIndex = line.IndexOf('#');
+                return (hashIndex >= 0 ? line[..hashIndex] : line).Trim();
+            })
+            .Where(line => line.Length > 0));
+        Clipboard.SetText(singleLine);
+    }
 
     public bool TryApply()
     {
@@ -414,6 +513,7 @@ public partial class DeveloperEditor : UserControl
                 DeveloperEditorField.Disk => DiskErrorText,
                 DeveloperEditorField.UefiCode => UefiCodeErrorText,
                 DeveloperEditorField.UefiVars => UefiVarsErrorText,
+                DeveloperEditorField.Architecture => ArchitectureErrorText,
                 _ => NameErrorText,
             };
             ShowFieldError(block, errorMessage);
@@ -429,6 +529,7 @@ public partial class DeveloperEditor : UserControl
         HideFieldError(DiskErrorText);
         HideFieldError(UefiCodeErrorText);
         HideFieldError(UefiVarsErrorText);
+        HideFieldError(ArchitectureErrorText);
 
         // A field just typed into already refreshed this live (see the
         // constructor's own TextChanged bubbling remarks), but a value

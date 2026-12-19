@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using UHP.Core.Models;
 using UHP.Core.Services;
@@ -18,6 +19,7 @@ public enum DeveloperEditorField
     Disk,
     UefiCode,
     UefiVars,
+    Architecture,
     General,
 }
 
@@ -79,13 +81,24 @@ public sealed class DeveloperEditorModel
 
     public bool IsQemu => EngineId != "RiscvEmu";
 
+    /// <summary>Which architecture ArchitectureCombo should show after
+    /// switching to <paramref name="engineId"/>, given each engine's own
+    /// last-used architecture - the actual fix for a live bug (manual
+    /// test feedback, 2026-12-19): QEMU -&gt; riscv-emu -&gt; QEMU left
+    /// Architecture on "riscv64". QEMU also ships qemu-system-riscv64.exe,
+    /// so riscv64 is a perfectly valid QEMU architecture too - "whatever
+    /// the combo already shows" kept it instead of restoring the
+    /// original x86_64, and the resulting config (qemu-system-riscv64
+    /// with an x86 OVMF/q35 machine type) was not even a combination
+    /// QEMU can run. A tiny static, WPF-free function so UHP.SelfTest
+    /// can exercise the exact decision DeveloperEditor's own
+    /// EngineCombo_SelectionChanged makes, not a UI-only copy of
+    /// it.</summary>
+    public static string ArchitectureForEngine(string engineId, string lastQemuArchitecture, string lastRiscvArchitecture) =>
+        engineId == "RiscvEmu" ? lastRiscvArchitecture : lastQemuArchitecture;
+
     public static DeveloperEditorModel FromConfig(EnvironmentConfig env)
     {
-        var hasManualFirmware = !string.IsNullOrWhiteSpace(env.Firmware.FirmwarePath)
-            || !string.IsNullOrWhiteSpace(env.Firmware.UefiProfile)
-            || !string.IsNullOrWhiteSpace(env.Firmware.UefiCodePath)
-            || !string.IsNullOrWhiteSpace(env.Firmware.UefiVarsTemplatePath);
-
         return new DeveloperEditorModel
         {
             Name = env.Name,
@@ -107,7 +120,7 @@ public sealed class DeveloperEditorModel
             CdromPath = env.Workload.CdromPath,
             BootOrder = env.Workload.BootOrder,
             ExtraArgs = env.Workload.ExtraArgs,
-            FirmwareOverrideEnabled = hasManualFirmware,
+            FirmwareOverrideEnabled = env.Firmware.ManualOverride,
             FirmwarePath = env.Firmware.FirmwarePath,
             UefiProfile = env.Firmware.UefiProfile,
             UefiCodePath = env.Firmware.UefiCodePath,
@@ -173,6 +186,30 @@ public sealed class DeveloperEditorModel
             errorField = DeveloperEditorField.Cpu;
             errorMessage = "CPU cores must be a positive whole number.";
             return false;
+        }
+
+        // Manual test feedback, 2026-12-19: switching Engine QEMU ->
+        // riscv-emu -> QEMU could leave Architecture on "riscv64" (see
+        // ArchitectureForEngine's own remarks on why) with MachineType
+        // still "q35" - qemu-system-riscv64 with a q35 machine type and
+        // an x86 OVMF is not a combination QEMU can run at all
+        // (VmProcessManager.StartAsync's own UEFI compatibility check
+        // already refuses this for OVMF specifically; q35/pc are x86_64-
+        // only machine types regardless of firmware). Caught here too,
+        // at Save, rather than only once Power On fails.
+        if (isQemu)
+        {
+            var machineLower = MachineType.Trim().ToLowerInvariant();
+            var isX86OnlyMachine = machineLower == "q35" || machineLower == "pc";
+            var wantsUefi = FirmwareOverrideEnabled && !string.IsNullOrWhiteSpace(UefiProfile);
+            if ((isX86OnlyMachine || wantsUefi) && !string.Equals(Architecture, "x86_64", StringComparison.OrdinalIgnoreCase))
+            {
+                errorField = DeveloperEditorField.Architecture;
+                errorMessage = wantsUefi
+                    ? "OVMF (UEFI) firmware only exists for x86_64 - pick x86_64, or turn off the UEFI firmware override."
+                    : $"Machine type \"{MachineType.Trim()}\" only exists for x86_64 - pick x86_64, or clear Machine type.";
+                return false;
+            }
         }
 
         if (kind == WorkloadKind.BareMetalElf && string.IsNullOrWhiteSpace(ElfPath))
@@ -254,6 +291,7 @@ public sealed class DeveloperEditorModel
 
         if (isQemu)
         {
+            env.Firmware.ManualOverride = FirmwareOverrideEnabled;
             if (FirmwareOverrideEnabled)
             {
                 env.Firmware.FirmwarePath = FirmwarePath.Trim();
@@ -269,6 +307,7 @@ public sealed class DeveloperEditorModel
             else if (kind == WorkloadKind.UefiApplication)
             {
                 env.Firmware.UefiProfile = "OVMF";
+                env.Firmware.FirmwarePath = "";
                 env.Platform.Architecture = "x86_64";
                 if (string.IsNullOrWhiteSpace(env.Platform.MachineType)) env.Platform.MachineType = "q35";
                 if (OvmfLocator.FindDefault(qemuDir, "OVMF") is { } found)
@@ -277,10 +316,31 @@ public sealed class DeveloperEditorModel
                     env.Firmware.UefiVarsTemplatePath = found.VarsPath;
                 }
             }
-            // Else (Bare-metal ELF or Linux kernel, Override never
-            // enabled): Firmware fields are left exactly as they already
-            // were - never force-cleared, per DeveloperEditor's own class
-            // remarks.
+            else
+            {
+                // Automatic for Bare-metal ELF/Linux kernel, Override
+                // off: no firmware override at all (bare-metal gets
+                // -bios none straight from WorkloadKind, Linux kernel
+                // just boots the default SeaBIOS) - manual test
+                // feedback, 2026-12-19: the previous "leave Firmware
+                // fields exactly as they already were" rule only ever
+                // made sense for an EngineId switch (preserving a QEMU-
+                // only field while riscv-emu is selected, in case the
+                // user switches back), not for a workload-kind switch
+                // within QEMU - applied here too, it let a UEFI
+                // application's own auto-derived OVMF linger forever
+                // once the workload type changed to something else,
+                // with Command preview still showing pflash/edk2 lines
+                // for a kind that no longer has any UEFI firmware at
+                // all. Clearing here is what makes Firmware actually
+                // follow kind automatically, the same way it already
+                // did going the other way (into UEFI application,
+                // just above).
+                env.Firmware.FirmwarePath = "";
+                env.Firmware.UefiProfile = "";
+                env.Firmware.UefiCodePath = "";
+                env.Firmware.UefiVarsTemplatePath = "";
+            }
         }
 
         env.Debug.Display = isQemu ? Display : "console";

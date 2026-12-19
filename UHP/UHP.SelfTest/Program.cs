@@ -1871,11 +1871,37 @@ Console.WriteLine("\n--- EnvironmentMigration.MigrateV2ToV3/MigrateV3ToV4 / IsFr
     // any Environment that predates it, via a visible migration step,
     // not just EditorKind's own C# property default.
     var v4Env = EnvironmentMigration.MigrateV3ToV4(v3Env);
-    Check(v4Env.SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, "MigrateV3ToV4 bumps SchemaVersion to current", $" (actual: {v4Env.SchemaVersion})");
+    Check(v4Env.SchemaVersion == 4, true, "MigrateV3ToV4 bumps SchemaVersion to 4", $" (actual: {v4Env.SchemaVersion})");
     Check(v4Env.EditorKind == EditorKind.Developer, true, "MigrateV3ToV4 sets EditorKind to Developer for a pre-v4 Environment");
-    Check(ReferenceEquals(EnvironmentMigration.MigrateV3ToV4(v4Env), v4Env) && EnvironmentMigration.MigrateV3ToV4(v4Env).SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, "MigrateV3ToV4 on an already-current Environment is a no-op");
+    Check(ReferenceEquals(EnvironmentMigration.MigrateV3ToV4(v4Env), v4Env) && EnvironmentMigration.MigrateV3ToV4(v4Env).SchemaVersion == 4, true, "MigrateV3ToV4 on an already-v4-or-later Environment is a no-op");
 
-    Check(EnvironmentMigration.IsFromNewerSchema(v4Env), false, "IsFromNewerSchema is False for a config at exactly the current schema");
+    // UX-2 PR 4 follow-up (manual test feedback 2026-12-19):
+    // Firmware.ManualOverride is new at v5 - MigrateV4ToV5 infers it
+    // from the same non-empty-firmware check used before this field
+    // existed, EXCEPT for UEFI application, where that check could
+    // never actually tell "automatic" and "manual" apart (see its own
+    // remarks) and defaults to automatic (false) instead.
+    var v4EnvWithManualBareMetalFirmware = EnvironmentMigration.MigrateV3ToV4(new EnvironmentConfig
+    {
+        EngineId = "Qemu", Name = "selftest-migrate-v4-bare-metal-firmware", SchemaVersion = 3,
+        Workload = new Workload { Kind = WorkloadKind.BareMetalElf },
+        Firmware = new Firmware { FirmwarePath = @"C:\firmware\custom.rom" },
+    });
+    var v4EnvWithAutomaticUefiFirmware = EnvironmentMigration.MigrateV3ToV4(new EnvironmentConfig
+    {
+        EngineId = "Qemu", Name = "selftest-migrate-v4-uefi-firmware", SchemaVersion = 3,
+        Workload = new Workload { Kind = WorkloadKind.UefiApplication },
+        Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = @"C:\qemu\OVMF_CODE.fd", UefiVarsTemplatePath = @"C:\qemu\OVMF_VARS.fd" },
+    });
+    var v5EnvBareMetal = EnvironmentMigration.MigrateV4ToV5(v4EnvWithManualBareMetalFirmware);
+    var v5EnvUefi = EnvironmentMigration.MigrateV4ToV5(v4EnvWithAutomaticUefiFirmware);
+    Check(v5EnvBareMetal.SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, "MigrateV4ToV5 bumps SchemaVersion to current", $" (actual: {v5EnvBareMetal.SchemaVersion})");
+    Check(v5EnvBareMetal.Firmware.ManualOverride, true, "A pre-v5 Bare-metal ELF Environment with a non-empty FirmwarePath migrates as manually overridden (non-empty was never ambiguous for this workload type)");
+    Check(v5EnvUefi.Firmware.ManualOverride, false, "A pre-v5 UEFI application Environment with just UefiProfile=\"OVMF\" migrates as automatic, not manual (the only way that field was ever set before this PR)");
+    Check(ReferenceEquals(EnvironmentMigration.MigrateV4ToV5(v5EnvBareMetal), v5EnvBareMetal) && EnvironmentMigration.MigrateV4ToV5(v5EnvBareMetal).SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, "MigrateV4ToV5 on an already-current Environment is a no-op");
+
+    var v5Env = v5EnvBareMetal;
+    Check(EnvironmentMigration.IsFromNewerSchema(v5Env), false, "IsFromNewerSchema is False for a config at exactly the current schema");
     var newerEnv = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-newer-schema", SchemaVersion = EnvironmentMigration.CurrentSchemaVersion + 1 };
     Check(EnvironmentMigration.IsFromNewerSchema(newerEnv), true, "IsFromNewerSchema is True for a config one version ahead of what this build understands");
 
@@ -1897,7 +1923,7 @@ Console.WriteLine("\n--- EnvironmentMigration.MigrateV2ToV3/MigrateV3ToV4 / IsFr
     // RecordTask message rather than this exception.
     IVmService newerSchemaSvc = new VmService();
     Check(newerSchemaSvc.IsReadOnlyNewerSchema(newerEnv), true, "VmService.IsReadOnlyNewerSchema flags a newer-than-understood-schema config");
-    Check(newerSchemaSvc.IsReadOnlyNewerSchema(v4Env), false, "VmService.IsReadOnlyNewerSchema is False for an ordinary, current-schema config");
+    Check(newerSchemaSvc.IsReadOnlyNewerSchema(v5Env), false, "VmService.IsReadOnlyNewerSchema is False for an ordinary, current-schema config");
 }
 
 Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md roadmap item 2's own schema-driven editor needs each field's Validate/Required to actually work) ---");
@@ -3885,7 +3911,13 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         Name = "selftest-roundtrip-qemu-kernel", Description = "Direct kernel boot under QEMU", EngineId = "Qemu", EditorKind = EditorKind.Developer,
         Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 2048, CpuCores = 2, Accelerator = "whpx", NetworkMode = "user" },
         Workload = new Workload { Kind = WorkloadKind.LinuxKernel, KernelPath = @"C:\vms\vmlinuz", InitrdPath = @"C:\vms\initrd.img", KernelCmdline = "console=ttyS0", DiskPath = @"C:\vms\disks\root.qcow2", BootOrder = "c" },
-        Firmware = new Firmware { FirmwarePath = @"C:\firmware\bios.bin" },
+        // ManualOverride=true: a Linux-kernel workload has no automatic
+        // firmware of its own (see DeveloperEditorModel.TryApplyTo's own
+        // "else" branch) - a non-empty FirmwarePath here can only mean a
+        // deliberate override, same as before Firmware.ManualOverride
+        // existed, and this fixture needs it to actually survive the
+        // round trip below rather than being cleared back to automatic.
+        Firmware = new Firmware { FirmwarePath = @"C:\firmware\bios.bin", ManualOverride = true },
         Debug = new DebugConfiguration { Display = "console", GdbEnabled = true, GdbPort = 1234, GdbWaitForDebugger = true },
     };
     Check(RoundTripsThroughDeveloper(qemuKernelEnv, out var kernelErr), true, $"QEMU direct kernel boot round-trips through DeveloperEditorModel unchanged ({kernelErr})");
@@ -3904,7 +3936,13 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         Name = "selftest-roundtrip-qemu-uefi", EngineId = "Qemu", EditorKind = EditorKind.Developer,
         Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 2048, CpuCores = 2, Accelerator = "tcg" },
         Workload = new Workload { Kind = WorkloadKind.UefiApplication, EfiAppPath = @"C:\vms\boot.efi" },
-        Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = @"C:\qemu\OVMF_CODE.fd", UefiVarsTemplatePath = @"C:\qemu\OVMF_VARS.fd" },
+        // ManualOverride=true: without it, TryApplyTo's own automatic
+        // branch for UEFI application would overwrite these exact code/
+        // vars paths with whatever OvmfLocator.FindDefault(qemuDir, ...)
+        // finds in this test's own qemuDir fixture instead - this
+        // Environment's own point is a deliberately custom pair, kept
+        // byte-for-byte, not the auto-located one.
+        Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = @"C:\qemu\OVMF_CODE.fd", UefiVarsTemplatePath = @"C:\qemu\OVMF_VARS.fd", ManualOverride = true },
         Debug = new DebugConfiguration { Display = "gtk" },
     };
     Check(RoundTripsThroughDeveloper(qemuUefiEnv, out var uefiErr), true, $"QEMU UEFI application round-trips through DeveloperEditorModel unchanged ({uefiErr})");
@@ -3961,6 +3999,95 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         Check(savedModel.TryApplyTo(savedEnv, editorTestService, qemuDir, out _, out var saveBackErr), true, $"Save after switching back to Qemu succeeds ({saveBackErr})");
         Check(System.Text.Json.JsonSerializer.Serialize(savedEnv) == System.Text.Json.JsonSerializer.Serialize(qemuKernelEnv), true,
             "Engine switched away, Saved, switched back, Saved again: every field is byte-for-byte identical to the original QEMU config");
+    }
+
+    // Manual test feedback, 2026-12-19 (BLOCKING): QEMU -> riscv-emu ->
+    // QEMU left Architecture on "riscv64" (QEMU also ships
+    // qemu-system-riscv64.exe, so riscv64 looked like a perfectly valid
+    // QEMU architecture too) with MachineType still "q35" - qemu-system-
+    // riscv64 -M q35 with an x86 OVMF is not a combination QEMU can run
+    // at all. Exercises DeveloperEditorModel.ArchitectureForEngine in
+    // the exact same remember-then-look-up sequence DeveloperEditor.
+    // xaml.cs's own EngineCombo_SelectionChanged makes, not a UI-only
+    // copy of it - the two per-engine "remembered" strings below are
+    // exactly what that handler's own two private fields hold.
+    {
+        var archEnv = DeepCopy(qemuKernelEnv);
+        var archModel = DeveloperEditorModel.FromConfig(archEnv);
+        var lastQemuArchitecture = archModel.Architecture;
+        var lastRiscvArchitecture = "riscv64";
+
+        lastQemuArchitecture = archModel.Architecture;
+        archModel.EngineId = "RiscvEmu";
+        archModel.Architecture = DeveloperEditorModel.ArchitectureForEngine("RiscvEmu", lastQemuArchitecture, lastRiscvArchitecture);
+        Check(archModel.Architecture == "riscv64", true, "Switching to riscv-emu sets Architecture to riscv64", $" (actual: {archModel.Architecture})");
+
+        lastRiscvArchitecture = archModel.Architecture;
+        archModel.EngineId = "Qemu";
+        archModel.Architecture = DeveloperEditorModel.ArchitectureForEngine("Qemu", lastQemuArchitecture, lastRiscvArchitecture);
+        Check(archModel.Architecture == "x86_64", true, "Switching back to QEMU restores the original x86_64 Architecture, not the riscv64 left over from riscv-emu", $" (actual: {archModel.Architecture})");
+
+        Check(archModel.TryApplyTo(archEnv, editorTestService, qemuDir, out _, out var archErr), true, $"Save after the round trip still succeeds ({archErr})");
+        Check(archEnv.Platform.Architecture == "x86_64" && archEnv.Platform.MachineType == "q35", true,
+            "...and the saved config is qemu-system-x86_64 with q35, not the invalid qemu-system-riscv64+q35 combination the live bug produced");
+    }
+
+    // New Save-time validation (same bug report): QEMU machine types
+    // q35/pc and OVMF (UEFI) firmware only exist for x86_64 - reject the
+    // mismatch instead of silently saving an Environment that can never
+    // Power On (VmProcessManager.StartAsync already refuses this for
+    // OVMF specifically at Power On time - this is the same rule,
+    // caught earlier, at Save).
+    {
+        var badMachineTypeEnv = DeepCopy(qemuKernelEnv);
+        var badMachineTypeModel = DeveloperEditorModel.FromConfig(badMachineTypeEnv);
+        badMachineTypeModel.Architecture = "riscv64"; // MachineType is already "q35" from qemuKernelEnv.
+        Check(badMachineTypeModel.TryApplyTo(badMachineTypeEnv, editorTestService, qemuDir, out var badMachineField, out _), false,
+            "Save is rejected for QEMU machine type \"q35\" combined with a non-x86_64 Architecture");
+        Check(badMachineField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field", $" (actual: {badMachineField})");
+
+        var badUefiArchEnv = DeepCopy(qemuKernelEnv);
+        var badUefiArchModel = DeveloperEditorModel.FromConfig(badUefiArchEnv);
+        badUefiArchModel.Architecture = "riscv64";
+        badUefiArchModel.MachineType = "";
+        badUefiArchModel.FirmwareOverrideEnabled = true;
+        badUefiArchModel.UefiProfile = "OVMF";
+        badUefiArchModel.UefiCodePath = @"C:\qemu\OVMF_CODE.fd";
+        badUefiArchModel.UefiVarsTemplatePath = @"C:\qemu\OVMF_VARS.fd";
+        Check(badUefiArchModel.TryApplyTo(badUefiArchEnv, editorTestService, qemuDir, out var badUefiArchField, out _), false,
+            "Save is rejected for OVMF (UEFI) firmware combined with a non-x86_64 Architecture");
+        Check(badUefiArchField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field too", $" (actual: {badUefiArchField})");
+    }
+
+    // Manual test feedback, 2026-12-19: switching workload type away
+    // from UEFI application (Override off - the editor's own
+    // "automatic" state, which is what every brand-new UEFI-application
+    // Environment actually starts in) left Firmware.UefiProfile="OVMF"
+    // sitting in the config forever, since the previous rule for Bare-
+    // metal ELF/Linux kernel with Override off was "leave Firmware
+    // fields exactly as they already were" - Command preview kept
+    // showing pflash/edk2 lines for a workload type that no longer has
+    // any UEFI firmware at all.
+    {
+        var autoUefiEnv = new EnvironmentConfig
+        {
+            Name = "selftest-uefi-then-kernel", EngineId = "Qemu", EditorKind = EditorKind.Developer,
+            Platform = new Platform { Architecture = "x86_64", MachineType = "q35", MemoryMB = 2048, CpuCores = 2 },
+            Workload = new Workload { Kind = WorkloadKind.UefiApplication, EfiAppPath = @"C:\vms\boot.efi" },
+            // ManualOverride left at its own default (false) - this is
+            // the automatic case, exactly what DeveloperEditorModel.
+            // TryApplyTo's own UefiApplication branch always produces.
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = @"C:\qemu\OVMF_CODE.fd", UefiVarsTemplatePath = @"C:\qemu\OVMF_VARS.fd" },
+            Debug = new DebugConfiguration { Display = "gtk" },
+        };
+        var autoUefiModel = DeveloperEditorModel.FromConfig(autoUefiEnv);
+        Check(autoUefiModel.FirmwareOverrideEnabled, false, "Sanity check: an automatically-derived UEFI application Environment loads with Override off, not inferred as manual");
+
+        autoUefiModel.WorkloadKind = WorkloadKind.LinuxKernel;
+        autoUefiModel.KernelPath = @"C:\vms\vmlinuz";
+        Check(autoUefiModel.TryApplyTo(autoUefiEnv, editorTestService, qemuDir, out _, out var switchErr), true, $"Save after switching workload type away from UEFI application succeeds ({switchErr})");
+        Check(string.IsNullOrEmpty(autoUefiEnv.Firmware.UefiProfile) && string.IsNullOrEmpty(autoUefiEnv.Firmware.FirmwarePath), true,
+            "...and Firmware no longer has the previous workload type's own automatic UEFI profile left over");
     }
 }
 

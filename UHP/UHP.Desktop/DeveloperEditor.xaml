@@ -142,6 +142,7 @@
                     <StackPanel Grid.Row="0" Grid.Column="2">
                         <TextBlock Text="Architecture" Style="{StaticResource FieldLabel3}"/>
                         <ComboBox x:Name="ArchitectureCombo"/>
+                        <TextBlock x:Name="ArchitectureErrorText" Style="{StaticResource FieldError2}"/>
                     </StackPanel>
                     <StackPanel x:Name="MachineTypePanel" Grid.Row="0" Grid.Column="4">
                         <TextBlock Text="Machine type" Style="{StaticResource FieldLabel3}"/>
