@@ -233,6 +233,13 @@ public interface IVmService : IConsoleSource, IDisposable
     /// <summary>The last few lines of <see cref="GetConsoleBuffer"/>.</summary>
     string GetConsolePreview(string vmId, int lines = 15);
 
+    /// <summary>Where this VM's own engine diagnostic log file lives (see
+    /// EngineLogService) - not guaranteed to exist yet (a VM that has never
+    /// started has no log, and a fresh file is only created on its first
+    /// actual write), just the path, for the UI's own "Open engine log"
+    /// affordance to point at.</summary>
+    string GetEngineLogPath(string vmId);
+
     // --- Recent Tasks (Phase 4) - a real, persisted history of actions,
     // not the old free-text line-per-action feed. StartAsync/ShutdownAsync/
     // ForceStop already record their own task internally (begin on entry,

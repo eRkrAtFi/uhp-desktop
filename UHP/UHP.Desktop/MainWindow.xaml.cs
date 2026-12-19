@@ -794,6 +794,26 @@ public partial class MainWindow : Window
         System.Windows.Clipboard.SetText(command);
     }
 
+    /// <summary>Opens this VM's own engine diagnostic log (EngineLogService)
+    /// in whatever the OS has associated with .log - a plain OS-shell
+    /// action, same reasoning as OpenDiskFolderButton_Click. The file may
+    /// not exist yet (never started, or started but nothing has been
+    /// written to it yet) - told, not silently ignored, same as every
+    /// other "Could not open" notice in this file.</summary>
+    private void OpenEngineLogButton_Click(object sender, RoutedEventArgs e)
+    {
+        var item = SelectedItem;
+        if (item == null) return;
+        var path = _vmService.GetEngineLogPath(item.Config.Id);
+        if (!File.Exists(path))
+        {
+            ConfirmDialog.ShowNotice(this, "This Environment has not written to its own engine log yet.", "Open engine log");
+            return;
+        }
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+        catch (Exception ex) { ConfirmDialog.ShowNotice(this, $"Could not open log: {ex.Message}", "Open engine log"); }
+    }
+
     /// <summary>Whole-buffer copy of whatever the Console tab currently
     /// shows - live buffer while Running, last-run output while Stopped.
     /// No selection tracking (consistent with the mockup's own Copy button,

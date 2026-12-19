@@ -530,9 +530,9 @@ public class RiscvEmuProcessManager : IEngine
                 var winner = await Task.WhenAny(allPumps, Task.Delay(TimeSpan.FromSeconds(10)));
                 sw.Stop();
                 if (winner == allPumps)
-                    Console.Error.WriteLine($"RiscvEmuProcessManager.OnProcessExited({vmId}): stdout/stderr pumps finished {sw.ElapsedMilliseconds} ms after the process exited.");
+                    EngineLogService.AppendLine(vmId, $"RiscvEmuProcessManager.OnProcessExited: stdout/stderr pumps finished {sw.ElapsedMilliseconds} ms after the process exited.");
                 else
-                    Console.Error.WriteLine($"RiscvEmuProcessManager.OnProcessExited({vmId}): stdout/stderr pumps did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
+                    EngineLogService.AppendLine(vmId, $"RiscvEmuProcessManager.OnProcessExited: stdout/stderr pumps did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
             }
 
             // See VmProcessManager.OnProcessExited's own identical remarks
@@ -647,20 +647,38 @@ public class RiscvEmuProcessManager : IEngine
 
     /// <summary>stderr carries only riscv-emu's own text (never guest UART
     /// bytes - see Start's own remarks), so this reads it as text, not raw
-    /// bytes. Three kinds of line come through here: the machine-readable
+    /// bytes. Four kinds of line come through here: the machine-readable
     /// "riscv-emu: stats ..." sample (src/main.c), which is parsed and
     /// raised as StatsReceived, not shown; the older, purely human-
     /// readable "riscv-emu: NNN insns, ... pc=..." progress line printed
     /// right next to it (same numbers, different format - see src/main.c's
     /// own comment on why both exist), which is redundant with the one
-    /// above and is dropped; and everything else - "loaded ... at 0x...",
-    /// "unknown option", a bad --kernel/--disk path's bare perror() line,
-    /// the instruction-limit-reached notice - which is a genuine diagnostic
-    /// nothing else currently surfaces, so it is forwarded to OutputReceived
-    /// like any other console text rather than silently dropped. A guest
-    /// that never produces any of its own stdout (a kernel Image that
-    /// fails to even start) would otherwise leave the person looking at a
-    /// blank console with no explanation at all.</summary>
+    /// above and is dropped; a short, fixed allowlist of known-safe,
+    /// always-informational lines (IsKnownInformationalLine - "loaded ...",
+    /// "generated dtb...", "attached disk...", "virtio-net attached",
+    /// gdbstub's own connect notices), which go to EngineLogService instead
+    /// of OutputReceived (see vision/NEXT.md's "UART interleaving" entry -
+    /// this stream and the guest's own real UART (PumpAsync, stdout) are
+    /// two independent, unsynchronized pumps feeding the same
+    /// OutputReceived event with no ordering between them at all;
+    /// confirmed directly, twice, splicing one of these exact lines
+    /// mid-word into the guest's own banner text in the Console tab's own
+    /// buffer - a real, user-visible bug, not just a SelfTest artifact);
+    /// and everything else NOT on that allowlist - "unknown option", a bad
+    /// --kernel/--disk path's bare perror() line, the instruction-limit-
+    /// reached notice, and any future/unrecognized stderr text - which
+    /// keeps going to OutputReceived exactly as before. That last category
+    /// is deliberately allowlist-based the other way around from the known-
+    /// safe one: anything NOT explicitly recognized as safe-to-hide stays
+    /// visible by default, so a genuine error (or anything this file's own
+    /// author never anticipated) can never silently disappear into the log
+    /// only - a guest that never produces any of its own stdout (a kernel
+    /// Image that fails to even start) still has its own real diagnostic
+    /// text in the Console tab, same as before this change; only the
+    /// handful of lines proven to always be redundant with "the guest is
+    /// now visibly running" (which Recent Tasks/the main list's own Running
+    /// state already shows regardless of Console tab content) move to the
+    /// log.</summary>
     private async Task ReadStderrAsync(string vmId, StreamReader reader)
     {
         try
@@ -670,6 +688,7 @@ public class RiscvEmuProcessManager : IEngine
                 var stats = TryParseStats(line);
                 if (stats is { } s) { StatsReceived?.Invoke(vmId, s); continue; }
                 if (IsNoisyProgressLine(line)) continue;
+                if (IsKnownInformationalLine(line)) { EngineLogService.AppendLine(vmId, line); continue; }
                 OutputReceived?.Invoke(vmId, Encoding.UTF8.GetBytes(line + "\n"));
             }
         }
@@ -682,6 +701,29 @@ public class RiscvEmuProcessManager : IEngine
 
     private static bool IsNoisyProgressLine(string line) =>
         line.StartsWith("riscv-emu: ", StringComparison.Ordinal) && line.Contains(" insns, ", StringComparison.Ordinal);
+
+    /// <summary>The exact, fixed set of riscv-emu stderr lines confirmed
+    /// (by reading src/main.c, src/net.c, src/gdbstub.c directly) to be
+    /// unconditional - never behind a debug/trace flag - and purely
+    /// informational on a successful path, never an error: ELF/raw-binary
+    /// segment loads, generated DTB, disk/network attach, and the gdbstub's
+    /// own connect notices. Every other riscv-emu C source's own
+    /// fprintf(stderr line not covered here is either an actual error path
+    /// (bad file, unknown option, out of memory, ...) or gated behind
+    /// RISCV_EMU_SBIDBG (never set by this app) - both correctly fall
+    /// through to ReadStderrAsync's own default (OutputReceived) instead of
+    /// matching here. Deliberately prefix-based, not an exact string match -
+    /// several of these carry a variable path/address/size - but each
+    /// prefix is specific enough that it cannot also match any of this
+    /// file's own genuine error lines (checked directly against every
+    /// fprintf(stderr call site in riscv-emu's own source).</summary>
+    private static bool IsKnownInformationalLine(string line) =>
+        line.StartsWith("riscv-emu: loaded ", StringComparison.Ordinal) ||
+        line.StartsWith("riscv-emu: generated dtb at ", StringComparison.Ordinal) ||
+        line.StartsWith("riscv-emu: attached disk ", StringComparison.Ordinal) ||
+        line.StartsWith("riscv-emu: virtio-net attached", StringComparison.Ordinal) ||
+        line.StartsWith("riscv-emu: waiting for a GDB/lldb connection", StringComparison.Ordinal) ||
+        line == "riscv-emu: debugger connected";
 
     private static RiscvEmuStats? TryParseStats(string line)
     {

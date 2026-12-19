@@ -387,6 +387,8 @@ public class VmService : IVmService, IDisposable
         return string.Join('\n', parts.Skip(Math.Max(0, parts.Length - lines)));
     }
 
+    public string GetEngineLogPath(string vmId) => EngineLogService.LogFilePathFor(vmId);
+
     /// <summary>Up to the last hour of host-CPU% samples for this VM,
     /// oldest first - what the detail page's "Performance" graph plots.
     /// Empty for a VM that has never been polled while running (never
