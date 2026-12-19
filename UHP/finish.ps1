@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 <#
 .SYNOPSIS
   Run this after every change to UHP.Desktop/UHP.Core, no exceptions:
@@ -45,6 +46,21 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+
+# fix/finish-script: everything below runs inside one top-level try/catch
+# that explicitly calls `exit 1` on any failure, rather than relying on
+# pwsh's own implicit terminating-error-to-process-exit-code behavior -
+# confirmed directly (2026-12-19) that `pwsh -File finish.ps1` already
+# propagates an uncaught `throw` to exit code 1 in at least that one
+# invocation style, but that is exactly the kind of guarantee that can
+# vary by HOW this is invoked (dot-sourced into an already-running
+# session vs. run as a file/command, wrapped by another script that
+# captures $LASTEXITCODE differently, ...) - this script's own
+# correctness should not depend on an implicit behavior of whichever
+# shell happens to be running it. $QemuDir/$RiscvEmuDir/$AllowDirty
+# stay in scope below: a try block does not introduce a new variable
+# scope in PowerShell, unlike a function.
+try {
 
 if (-not $AllowDirty) {
     $dirtyTrackedFiles = git status --porcelain --untracked-files=no
@@ -170,4 +186,15 @@ if (-not $AllowDirty) {
         throw "publish\UHP.Desktop.exe reports version '$version', which does not contain the current branch HEAD ('$headShort') - do not report this as done; re-run finish.ps1 (commit -> finish.ps1 -> push) and verify again."
     }
     Write-Host "Version contains no '-dirty' and matches branch HEAD ($headShort) - safe to report as done." -ForegroundColor Green
+}
+
+} catch {
+    # $_ is this catch's own ErrorRecord - .Exception.Message is just the
+    # thrown text (what every `throw "..."` call above already reads as
+    # one clean line); the full $_ itself would also print pwsh's own
+    # "At C:\...\finish.ps1:NN char:M" position noise ahead of it, which
+    # is a worse first line to read than the message alone for someone
+    # staring at a failed run.
+    Write-Host "`nfinish.ps1 FAILED: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
 }

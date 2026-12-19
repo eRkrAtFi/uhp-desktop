@@ -41,6 +41,17 @@ locale) - quote it as it actually is, do not translate the fact away.
   itself now asserts both before printing it, but the report should
   still say the version, not just "finish.ps1 passed", so a stale one
   is obvious on sight.
+- A version string, a PASS/FAIL count, or a CI result reported in a
+  commit message, a PR body, or to the user comes only from the actual
+  output of a run started in the current session - never estimated,
+  assumed, or copied from a different run (a different branch, an
+  earlier attempt, a run described elsewhere in the conversation).
+  Confirmed directly to have happened (2026-12-19): a PR body claimed a
+  specific `finish.ps1`-printed version for a branch that had, in
+  fact, never had a single clean `finish.ps1` run - the number was
+  copied from a different branch's own successful run from earlier in
+  the same session. If the relevant run has not actually completed
+  successfully yet, say so plainly instead of filling in a number.
 - **"Approval" means the repo owner clicks Merge on the pull request
   themselves, once CI is green - not an approving review.** (A solo
   repo has no second person who could approve the author's own PR.)
