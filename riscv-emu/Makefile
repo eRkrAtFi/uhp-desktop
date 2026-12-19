@@ -55,10 +55,17 @@ else
 NET_LIBS :=
 endif
 
+# cpu.c's own FPU instructions (sqrt/fmin/fmax and float variants) are
+# glibc's libm, not libc - MinGW links them in implicitly (confirmed by
+# this project having never needed -lm until it was first built on
+# Linux), so this was never missing on Windows; harmless there either
+# way since MinGW's own libm is just an empty/already-satisfied stub.
+LIBM := -lm
+
 all: $(BIN)
 
 $(BIN): $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -o $@ $(SRC) $(NET_LIBS)
+	$(CC) $(CFLAGS) -o $@ $(SRC) $(NET_LIBS) $(LIBM)
 
 # Produces both the ELF (what QEMU's -kernel loads, respecting its own
 # header for the entry address) and a flat binary at the same link address
