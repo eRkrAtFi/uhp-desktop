@@ -168,6 +168,23 @@ public class VmListItem : INotifyPropertyChanged
         }
     }
 
+    private bool _isWaitingForDebugger;
+    /// <summary>See IEngine.IsWaitingForDebugger's own remarks - pushed
+    /// from VmStats on the same ~2s tick as CpuPercent/GuestDetail
+    /// (MainWindow.ApplyStats), not computed here. Drives the Monitor
+    /// tab's GDB card (only ever true while HasGdbEndpoint is also true,
+    /// so no extra Visibility gating of its own is needed beyond that).</summary>
+    public bool IsWaitingForDebugger
+    {
+        get => _isWaitingForDebugger;
+        set
+        {
+            if (_isWaitingForDebugger == value) return;
+            _isWaitingForDebugger = value;
+            Raise(nameof(IsWaitingForDebugger));
+        }
+    }
+
     /// <summary>True for any state other than Stopped - drives whether
     /// live resource usage applies at all.</summary>
     public bool IsRunning => _state != VmState.Stopped;

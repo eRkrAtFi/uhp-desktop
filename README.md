@@ -70,6 +70,16 @@ placeholder:
   and a later unexpected stop are both named from the engine's real
   exit code now, not a since-stale re-check of whether the VM still
   happens to be running at that exact moment.
+- The Console tab shows only the guest's own output now - riscv-emu's
+  own startup diagnostics (segment loads, virtio-net attach, ...) used
+  to get spliced into it (two confirmed incidents of a diagnostic line
+  landing mid-word inside the guest's own banner text) and are gone
+  from there, along with every startup/shutdown timing line either
+  engine used to print only to a console window UHP.Desktop.exe never
+  actually has (confirmed: that text was silently discarded, not just
+  hard to find). Both now go to a real per-Environment log file instead
+  (Monitor tab - "Open engine log"); any genuine error, including a
+  failed start, still reaches the Console tab unchanged.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway

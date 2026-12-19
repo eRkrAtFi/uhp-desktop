@@ -794,6 +794,51 @@ public partial class MainWindow : Window
         System.Windows.Clipboard.SetText(command);
     }
 
+    /// <summary>Opens this VM's own engine diagnostic log (EngineLogService)
+    /// directly in notepad.exe - not UseShellExecute's own .log
+    /// association, confirmed directly to pop Windows' "How do you want to
+    /// open this file?" picker on a machine with no such association
+    /// (this machine's own), which is a dead end for a log a person just
+    /// wants to glance at. notepad.exe ships with every supported Windows
+    /// version, so this is a safe fixed choice, not a format assumption -
+    /// the file is always plain UTF-8 text (EngineLogService.AppendLine).
+    /// The file may not exist yet (never started, or started but nothing
+    /// has been written to it yet) - told, not silently ignored, same as
+    /// every other "Could not open" notice in this file.</summary>
+    private void OpenEngineLogButton_Click(object sender, RoutedEventArgs e)
+    {
+        var item = SelectedItem;
+        if (item == null) return;
+        var path = _vmService.GetEngineLogPath(item.Config.Id);
+        if (!File.Exists(path))
+        {
+            ConfirmDialog.ShowNotice(this, "This Environment has not written to its own engine log yet.", "Open engine log");
+            return;
+        }
+        try { Process.Start(new ProcessStartInfo("notepad.exe", $"\"{path}\"") { UseShellExecute = true }); }
+        catch (Exception ex) { ConfirmDialog.ShowNotice(this, $"Could not open log: {ex.Message}", "Open engine log"); }
+    }
+
+    /// <summary>Explorer with the log file itself highlighted (same
+    /// /select pattern as OpenDiskFolderButton_Click) - the escape hatch
+    /// for anything notepad.exe's own fixed choice above does not cover
+    /// (a different editor, checking the sibling .log.old rotation file,
+    /// copying the path). Same "not written yet" guard as the Open button
+    /// - nothing to show in a folder for a log that was never created.</summary>
+    private void ShowEngineLogInFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        var item = SelectedItem;
+        if (item == null) return;
+        var path = _vmService.GetEngineLogPath(item.Config.Id);
+        if (!File.Exists(path))
+        {
+            ConfirmDialog.ShowNotice(this, "This Environment has not written to its own engine log yet.", "Show in folder");
+            return;
+        }
+        try { Process.Start("explorer.exe", $"/select,\"{path}\""); }
+        catch (Exception ex) { ConfirmDialog.ShowNotice(this, $"Could not open folder: {ex.Message}", "Show in folder"); }
+    }
+
     /// <summary>Whole-buffer copy of whatever the Console tab currently
     /// shows - live buffer while Running, last-run output while Stopped.
     /// No selection tracking (consistent with the mockup's own Copy button,
@@ -965,6 +1010,7 @@ public partial class MainWindow : Window
         item.GuestDetail = stats.GuestDetail;
         item.Mips = stats.Mips;
         item.Instructions = stats.Instructions;
+        item.IsWaitingForDebugger = stats.IsWaitingForDebugger;
 
         // Live update for the detail page's own Performance graph, but
         // only while it is actually showing this specific VM - redrawing

@@ -696,6 +696,14 @@
                                                 </StackPanel>
                                                 <TextBlock Text="{Binding GdbAttachCommand}" FontFamily="Consolas" FontSize="12" Foreground="{StaticResource TextDim}" VerticalAlignment="Center" Margin="0,0,16,0"/>
                                                 <Button x:Name="DetailGdbCopyButton" Content="Copy lldb command" Click="GdbCopyButton_Click" VerticalAlignment="Center"/>
+                                                <!-- Regression fix (2026-12-19): the guest sits Running with
+                                                     an empty Console while riscv-emu's own GDB stub blocks
+                                                     waiting for a debugger to attach, with no other visible
+                                                     reason why - this explains it right where the attach
+                                                     command already is. Refreshed on the same ~2s stats tick
+                                                     as the rest of this card (VmListItem.IsWaitingForDebugger). -->
+                                                <TextBlock Text="Waiting for debugger to connect..." FontSize="12" Foreground="#E0A530" VerticalAlignment="Center" Margin="16,0,0,0"
+                                                           Visibility="{Binding IsWaitingForDebugger, Converter={StaticResource BoolToVis}}"/>
                                             </StackPanel>
                                         </Border>
 
@@ -744,6 +752,22 @@
                                                 <TextBlock Text="No data while stopped" Foreground="{StaticResource TextDim}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                             </Border>
                                         </StackPanel>
+
+                                        <!-- fix/selftest-stability: the engine's own startup/shutdown
+                                             timing diagnostics, and riscv-emu's known-safe informational
+                                             stderr lines (no longer spliced into the Console tab's own
+                                             guest-UART buffer - see RiscvEmuProcessManager.
+                                             IsKnownInformationalLine), now actually land somewhere
+                                             retrievable (EngineLogService) instead of a Console.Error
+                                             write that goes nowhere in the real shipped app. -->
+                                        <TextBlock Text="Engine log" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
+                                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="Startup/shutdown timing and riscv-emu's own informational messages - not guest output." FontSize="12" Foreground="{StaticResource TextDim}" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                                                <Button x:Name="OpenEngineLogButton" Content="Open engine log" Click="OpenEngineLogButton_Click" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                <Button x:Name="ShowEngineLogInFolderButton" Content="Show in folder" Click="ShowEngineLogInFolderButton_Click" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Border>
                                     </StackPanel>
                                 </ScrollViewer>
                             </TabItem>

@@ -445,21 +445,42 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             // vision/NEXT.md's own "eth0/DHCP timing" note) - the 20s
             // limit itself is not touched without actual numbers to
             // justify a new one.
+            //
+            // fix/selftest-stability: per-attempt logging added on top of
+            // the outer elapsed-time logging above - three successful
+            // direct runs measured ~300ms (a ~65x margin below this 20s
+            // limit), while the two actual failures both hit the FULL
+            // timeout with no partial number at all (this instrumentation
+            // did not exist yet). That gap does not distinguish a genuine
+            // DHCP delay (every attempt gets a prompt "no inet yet" reply)
+            // from a global stall affecting this process's own ability to
+            // talk to the guest at all (every attempt's own WaitForNewText
+            // call times out with NO reply, unrelated to DHCP specifically -
+            // e.g. CPU/disk contention from finish.ps1's own immediately
+            // preceding Release build, or antivirus scanning freshly
+            // published binaries). The next reproduction, whichever it is,
+            // now has the data needed to tell those apart - still not a
+            // reason to raise the limit on its own.
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            var attempt = 0;
             while (DateTime.UtcNow < deadline)
             {
+                attempt++;
                 var before = console.Length;
                 SendLine(mgr, vmId, "ip -4 addr show eth0");
                 var reply = await WaitForNewText(console, before, "ip -4 addr show eth0", 1500);
                 if (reply.Contains("inet "))
                 {
-                    Console.WriteLine($"eth0 got an IPv4 address after {sw.ElapsedMilliseconds} ms of waiting (limit {timeoutMs} ms).");
+                    Console.WriteLine($"eth0 got an IPv4 address after {sw.ElapsedMilliseconds} ms of waiting (limit {timeoutMs} ms), attempt {attempt}.");
                     return true;
                 }
+                Console.WriteLine(reply.Length == 0
+                    ? $"  attempt {attempt} ({sw.ElapsedMilliseconds} ms elapsed): no reply at all within WaitForNewText's own 1500 ms - not necessarily a DHCP delay, could be a global stall."
+                    : $"  attempt {attempt} ({sw.ElapsedMilliseconds} ms elapsed): got a reply, no 'inet ' yet - a real DHCP delay so far.");
                 await Task.Delay(500);
             }
-            Console.WriteLine($"eth0 still had no IPv4 address after {sw.ElapsedMilliseconds} ms of waiting (limit {timeoutMs} ms) - timed out.");
+            Console.WriteLine($"eth0 still had no IPv4 address after {sw.ElapsedMilliseconds} ms of waiting (limit {timeoutMs} ms) - timed out after {attempt} attempt(s).");
             return false;
         }
 
@@ -580,6 +601,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             await Task.Delay(1500);
             Console.WriteLine($"State after bad kernel path: {(mgr.IsRunning(vm4.Id) ? "Running (unexpected)" : "Stopped")}");
             lock (console)
+            {
                 Console.WriteLine(console.Length > 0
                     // \n-escaped, same reasoning as Scenario 5 below -
                     // this is guest/process stderr text, not a line of
@@ -588,6 +610,17 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
                     // contain a bare word on its own line.
                     ? $"Error surfaced to the console view: {console.ToString().Trim().Replace("\r\n", "\\n").Replace("\n", "\\n").Replace("\r", "\\n")}"
                     : "NOTHING reached the console view - this is the bug being checked for.");
+                // fix/selftest-stability: this was printed above but never
+                // actually asserted - added now, directly relevant to
+                // RiscvEmuProcessManager.IsKnownInformationalLine's own
+                // allowlist (added in the same change): this exact error
+                // line ("riscv-emu: short read on ..."/could-not-open, from
+                // main.c) must NOT be on that allowlist, or it would
+                // silently move to the engine log instead of staying here,
+                // reproducing the exact bug this scenario's own name
+                // describes.
+                Check(console.Length > 0, true, "A bad --kernel path's own error line still reaches the Console buffer - not accidentally swallowed by IsKnownInformationalLine's allowlist");
+            }
         }
 
         Console.WriteLine("\n--- Scenario 5: guest shutdown via Workload.ShutdownCommand - VM must go Stopped, console must not vanish before the last output is readable ---");
@@ -924,7 +957,36 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
         var riscvHistory = service.GetCpuHistory(facadeVmRiscv.Id);
         Check(riscvHistory.Count >= 1, true, "GetCpuHistory for riscv-emu has at least 1 sample (StatsReceived already fired above)", $" (actual: {riscvHistory.Count})");
         var riscvConsole = service.GetConsoleBuffer(facadeVmRiscv.Id);
-        Check(riscvConsole.Length > 0, true, "GetConsoleBuffer for riscv-emu captured output (riscv-emu's own boot/SBI output)", $" (actual length: {riscvConsole.Length})");
+        // fix/selftest-stability: this check used to read
+        // "...captured output (riscv-emu's own boot/SBI output)" and
+        // assert Length > 0 - which passed, but NOT because of any real
+        // boot/SBI output. Confirmed directly (2026-12-19): running
+        // riscv-emu.exe by hand with this exact --firmware/--kernel
+        // command line (no --initrd - facadeVmRiscv never sets one) for
+        // 5 real seconds produces 0 stdout bytes, ever - boot/firmware.bin
+        // is this project's own 952-byte register-setup trampoline, not
+        // real OpenSBI, so Linux's "earlycon=sbi" has no SBI console
+        // provider to write through, and apparently nothing else in this
+        // no-root-filesystem boot path ever reaches the real UART driver
+        // either (confirmed millions of instructions execute - pc values
+        // deep in kernel code - with stderr showing only the three
+        // IsKnownInformationalLine lines plus per-200k-instruction stats,
+        // nothing else). The old Length > 0 pass was entirely the
+        // "loaded .../generated dtb" diagnostic lines bleeding into
+        // OutputReceived pre-fix - exactly the silent-but-running-guest
+        // edge case IsKnownInformationalLine's own doc comment already
+        // calls out, now actually observed rather than hypothetical. Per
+        // the user's own rule (2026-12-19 plan approval, point 3b): this
+        // is not a failure (GetState stays Running throughout, confirmed
+        // below) and not a start error - a running-but-console-silent
+        // guest is accepted, since GetState/Summary/Monitor stats remain
+        // visible regardless of Console tab content. So the buffer is
+        // correctly EMPTY now, and the diagnostic lines land in the
+        // engine log instead - asserted explicitly below, the same
+        // "moved, not dropped" pattern as the UART-comparison block.
+        Check(riscvConsole.Length == 0, true, "GetConsoleBuffer for riscv-emu is empty - this no-initrd kernel never produces real UART output, and riscv-emu's own diagnostic lines no longer bleed into it either", $" (actual length: {riscvConsole.Length})");
+        var riscvFacadeLog = File.Exists(service.GetEngineLogPath(facadeVmRiscv.Id)) ? File.ReadAllText(service.GetEngineLogPath(facadeVmRiscv.Id)) : "";
+        Check(riscvFacadeLog.Contains("riscv-emu: loaded") && riscvFacadeLog.Contains("riscv-emu: generated dtb"), true, "...but the engine log DOES have the loaded/generated-dtb diagnostic lines - moved, not silently dropped");
         var riscvPreview = service.GetConsolePreview(facadeVmRiscv.Id, 15);
         var riscvPreviewLines = riscvPreview.Length == 0 ? 0 : riscvPreview.Split('\n').Length;
         Check(riscvPreviewLines <= 15, true, "GetConsolePreview(15) line count", $" (actual: {riscvPreviewLines})");
@@ -2274,6 +2336,43 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
         bareMetalService.Delete(riscvVm);
         Check(bareMetalService.GetLastRunInfo(riscvVm) == null, true, "GetLastRunInfo is null again once the Environment itself is deleted");
 
+        // Regression test (2026-12-19): a bare-metal riscv-emu Environment
+        // with Debug.GdbEnabled used to leave the Console tab completely
+        // empty while riscv-emu's own GDB stub blocked waiting for a
+        // connection - the one line that explained why ("riscv-emu:
+        // waiting for a GDB/lldb connection...") had just been moved to
+        // the engine log only by this same PR's own UART-interleaving fix,
+        // with nothing else replacing it (caught by the repo owner's own
+        // manual test of #41, not by SelfTest - this closes that gap).
+        // GdbWaitForDebugger is deliberately false here: riscv-emu's own
+        // --gdb currently blocks unconditionally regardless of that flag
+        // (a separate, already-tracked riscv-emu engine bug - vision/NEXT.md),
+        // so this reproduces the exact scenario reported, not a contrived one.
+        Console.WriteLine("\n--- GDB wait-state visibility regression (2026-12-19) ---");
+        var gdbVm = new EnvironmentConfig
+        {
+            EngineId = "RiscvEmu",
+            Name = "selftest-gdb-wait-visibility",
+            Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
+            Debug = new DebugConfiguration { GdbEnabled = true, GdbWaitForDebugger = false },
+        };
+        Console.WriteLine(await bareMetalService.StartAsync(gdbVm, bareMetalSettings));
+        var sawWaiting = false;
+        for (var i = 0; i < 25 && !sawWaiting; i++)
+        {
+            await Task.Delay(200);
+            sawWaiting = bareMetalService.IsWaitingForDebugger(gdbVm);
+        }
+        Check(sawWaiting, true, "IEngine.IsWaitingForDebugger reports true while riscv-emu's own GDB stub blocks guest execution", $" (actual: {sawWaiting})");
+        var gdbConsole = bareMetalService.GetConsoleBuffer(gdbVm.Id);
+        Check(gdbConsole.Contains("riscv-emu: waiting for a GDB/lldb connection"), true, "The GDB-wait line is still visible in the Console tab - not moved to the log only like the other informational lines", $" (actual console: {gdbConsole.Replace("\n", "\\n")})");
+        var gdbLogPath = bareMetalService.GetEngineLogPath(gdbVm.Id);
+        var gdbLog = File.Exists(gdbLogPath) ? File.ReadAllText(gdbLogPath) : "";
+        Check(gdbLog.Contains("riscv-emu: waiting for a GDB/lldb connection"), true, "...and ALSO in the engine log, not either/or");
+        Console.WriteLine(bareMetalService.ForceStop(gdbVm));
+        Check(bareMetalService.IsWaitingForDebugger(gdbVm), false, "IsWaitingForDebugger clears once the VM is stopped", $" (actual: {bareMetalService.IsWaitingForDebugger(gdbVm)})");
+        bareMetalService.Delete(gdbVm);
+
         if (QemuLocator.LooksLikeQemuDir(qemuDir))
         {
             var qemuVm = new EnvironmentConfig
@@ -2286,12 +2385,18 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             };
             var qemuOutput = await RunToCompletion(qemuVm, "QEMU");
             Console.WriteLine($"QEMU UART output: {qemuOutput.Replace("\n", "\\n").Replace("\r", "")}");
-            // riscv-emu's own buffer also carries its own "loaded .../
-            // virtio-net attached" diagnostic lines ahead of the real
-            // UART bytes (see RiscvEmuProcessManager's own ReadStderrAsync
-            // remarks on what gets forwarded) - QEMU's console-mode
-            // buffer has no such preamble, so the real guest output is
-            // riscv-emu's own buffer's tail, not the whole thing.
+            // fix/selftest-stability: riscv-emu's own buffer used to also
+            // carry its own "loaded .../virtio-net attached" diagnostic
+            // lines - not just ahead of the real UART bytes (the case this
+            // check used to tolerate via EndsWith) but, confirmed directly
+            // twice (vision/NEXT.md's own "UART interleaving" entry),
+            // sometimes spliced mid-word INTO them, since the two pumps
+            // feeding this exact buffer (stdout for the guest, stderr for
+            // these diagnostics) raced with no synchronization at all. Both
+            // families of line now go through EngineLogService instead
+            // (RiscvEmuProcessManager.IsKnownInformationalLine) - riscvOutput
+            // here should be pure guest UART, identical to QEMU's own, not
+            // merely "ends with" it.
             //
             // EndsWith("") is always true in C# - confirmed directly to
             // have silently passed this exact check once, when QEMU's own
@@ -2307,8 +2412,17 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             var qemuLooksReal = qemuOutput.Contains(expectedBanner);
             Check(riscvLooksReal, true, $"riscv-emu UART output actually contains the program's own banner ('{expectedBanner}')");
             Check(qemuLooksReal, true, $"QEMU UART output actually contains the program's own banner ('{expectedBanner}')");
-            var uartMatches = riscvLooksReal && qemuLooksReal && riscvOutput.EndsWith(qemuOutput);
-            Check(uartMatches, true, "UART output matches between riscv-emu and QEMU (riscv-emu's own buffer ends with QEMU's pure UART output, both actually non-empty and real)");
+            Check(riscvLooksReal && qemuLooksReal && !riscvOutput.Contains("riscv-emu: "), true,
+                "riscv-emu's own Console buffer no longer carries ANY 'riscv-emu: ' diagnostic line - known-informational ones moved to the engine log (IsKnownInformationalLine), and this program's own clean halt never hits an actual error line either",
+                $" (actual: {riscvOutput.Replace("\n", "\\n")})");
+            var uartMatches = riscvLooksReal && qemuLooksReal && riscvOutput == qemuOutput;
+            Check(uartMatches, true, "UART output is now IDENTICAL between riscv-emu and QEMU, not just 'ends with' (no diagnostic preamble left to tolerate), both actually non-empty and real",
+                $" (actual riscv-emu: {riscvOutput.Replace("\n", "\\n")}, actual QEMU: {qemuOutput.Replace("\n", "\\n")})");
+
+            var riscvEngineLog = File.Exists(EngineLogService.LogFilePathFor(riscvVm.Id)) ? File.ReadAllText(EngineLogService.LogFilePathFor(riscvVm.Id)) : "";
+            Check(riscvEngineLog.Contains("riscv-emu: loaded"), true,
+                "...and the 'loaded ...' diagnostic line the Console buffer no longer has is not just gone outright - it actually landed in this VM's own engine log file",
+                $" (log file: {EngineLogService.LogFilePathFor(riscvVm.Id)})");
         }
         else
         {
@@ -2434,6 +2548,52 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
                 if (bareMetalService.GetState(raceLastRunVm) != VmState.Stopped) bareMetalService.ForceStop(raceLastRunVm);
             }
 
+            // fix/selftest-stability: deterministic regression for "stop
+            // during Power On" (vision/NEXT.md's own entry) - pins the
+            // actual mechanism directly against VmProcessManager, with no
+            // dependency on this guest finishing quickly, on any other VM's
+            // own timing/activity, or on a deadline/poll of any kind. Root
+            // cause, read directly from VmProcessManager.StartAsync: before
+            // this fix, _running[vm.Id] = running (the real transition out
+            // of Stopped, into Starting) fired no StateChanged at all - the
+            // FIRST (and for a guest that runs to completion inside this
+            // same call's own QMP/cont dance, only) firing came from
+            // OnProcessExited, by which point _running.Remove(vmId) had
+            // already happened, so GetVmState(vmId) read back Stopped (the
+            // "never tracked" default) even on that very first observation.
+            // VmService.DetectUnexpectedStop's own _lastKnownState defaults
+            // an unseen vmId to Stopped too (deliberately, for "VM
+            // reattached already-running at startup") - so that first-ever
+            // observation looked exactly like "already stopped, nothing
+            // changed," and the row was dropped, every single time, with no
+            // dependency on luck at all; it only ever got recorded when some
+            // OTHER vmId's own StateChanged happened to fire first and
+            // incidentally populate this vmId's entry while transiently
+            // non-Stopped - "more concurrent activity makes it pass more
+            // often" is the actual signature of this bug, not of ordinary
+            // test flakiness. Talking to VmProcessManager directly (not
+            // VmService) isolates the exact fix - one new StateChanged
+            // firing, right where _running[vm.Id] = running actually makes
+            // GetVmState stop being Stopped.
+            var detStateManager = new VmProcessManager();
+            var detVm = new EnvironmentConfig
+            {
+                EngineId = "Qemu",
+                Name = "selftest-stateseed",
+                Platform = new Platform { Architecture = "riscv64", MachineType = "virt", MemoryMB = 128, CpuCores = 1 },
+                Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
+                Debug = new DebugConfiguration { Display = "console" },
+            };
+            VmState? detFirstObservedState = null;
+            detStateManager.StateChanged += () => detFirstObservedState ??= detStateManager.GetVmState(detVm.Id);
+            var detResult = await detStateManager.StartAsync(detVm, qemuDir);
+            Check(detResult.Outcome != StartOutcome.Failed, true, "Deterministic state-seed check: StartAsync itself still succeeds", $" (actual: {detResult})");
+            Check(detFirstObservedState.HasValue, true, "...StateChanged fired at least once during/after StartAsync");
+            Check(detFirstObservedState != VmState.Stopped, true,
+                "...and the FIRST firing already observed a non-Stopped state (Starting, not the never-tracked default) - this is what makes DetectUnexpectedStop's own _lastKnownState seed correctly, deterministically, with no dependency on this guest's own completion timing or any other VM's activity",
+                $" (actual: {detFirstObservedState})");
+            if (detStateManager.GetVmState(detVm.Id) != VmState.Stopped) detStateManager.ForceStop(detVm);
+
             // The previously-silently-dropped race DetectUnexpectedStop's
             // own fix addresses: this bare-metal guest can finish
             // (StateChanged -> DetectUnexpectedStop) WHILE Power On's own
@@ -2443,7 +2603,9 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             // completes Succeeded (read from the engine's own StartResult,
             // never a since-stale IsRunning check), and a separate "Ran to
             // completion" row also appears, recorded asynchronously - poll
-            // with a deadline, never assert on it immediately.
+            // with a deadline, never assert on it immediately. Now passes
+            // on its own merit (the fix above), not because of incidental
+            // timing from the preceding raceLastRunVm block.
             var raceVm = new EnvironmentConfig
             {
                 EngineId = "Qemu",
