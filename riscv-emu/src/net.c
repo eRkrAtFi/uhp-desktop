@@ -24,9 +24,8 @@
  * `-netdev user`, by hand, the same way this project checked virtio-net's
  * own MMIO address/IRQ empirically rather than from the spec alone.
  */
+#include "sockcompat.h"
 #ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <icmpapi.h>
 #endif
@@ -148,7 +147,9 @@ typedef struct {
 typedef struct {
     TcpConn tcp[MAX_TCP_CONN];
     DnsQuery dns[MAX_DNS_QUERY];
+#ifdef _WIN32
     HANDLE icmp_handle;
+#endif
 } NetBackend;
 
 /* Generic virtqueue machinery (virtq_push_used) lives in devices.c, where
@@ -248,7 +249,14 @@ static void net_handle_arp(Machine *m, const uint8_t *f, uint32_t len)
 
 /* --- ICMP: a real ping, via the IP Helper API (the same mechanism
  * ping.exe itself uses) rather than a raw socket, which needs
- * Administrator on Windows and so cannot be assumed here. --------------- */
+ * Administrator on Windows and so cannot be assumed here. Windows-only
+ * for now - a real POSIX implementation would need its own, genuinely
+ * different approach (a raw or SOCK_DGRAM+IPPROTO_ICMP socket, neither
+ * of which the IP Helper API has an equivalent call for), not just a
+ * type/name mapping the way the rest of this file's POSIX port is - not
+ * implemented here (no existing test exercises a real ping, see
+ * vision/NEXT.md); on POSIX, a ping to anything but this NAT's own
+ * gateway address just gets no reply, the same as a dropped packet. ---- */
 /* Builds and injects one ICMP echo reply "from" reply_src_ip, with the
  * given id/seq/payload - shared by the two cases below (a real reply
  * relayed back from IcmpSendEcho, and the gateway answering for itself). */
@@ -288,6 +296,7 @@ static void net_handle_icmp(Machine *m, NetBackend *nb, uint32_t dst_ip, const u
         return;
     }
 
+#ifdef _WIN32
     if (nb->icmp_handle == NULL || nb->icmp_handle == INVALID_HANDLE_VALUE) return;
     if (datalen > 1400) datalen = 1400;
     uint8_t replybuf[sizeof(ICMP_ECHO_REPLY) + 1400 + 64];
@@ -297,6 +306,9 @@ static void net_handle_icmp(Machine *m, NetBackend *nb, uint32_t dst_ip, const u
     PICMP_ECHO_REPLY er = (PICMP_ECHO_REPLY)replybuf;
     if (er->Status != 0) return;
     icmp_reply(m, dst_ip, id, seq, (const uint8_t *)er->Data, er->DataSize);
+#else
+    (void)nb; (void)data; (void)datalen;
+#endif
 }
 
 /* --- DHCP: a minimal server with exactly one lease to hand out, always
@@ -522,7 +534,7 @@ static void net_handle_tcp(Machine *m, NetBackend *nb, uint32_t dst_ip, uint16_t
          * QEMU's own slirp does by default either (it needs an explicit
          * hostfwd= rule for the same thing). */
         sa.sin_addr.s_addr = htonl(dst_ip == NET_GATEWAY_IP ? 0x7F000001u /* 127.0.0.1 */ : dst_ip);
-        connect(s, (struct sockaddr *)&sa, sizeof(sa));  /* non-blocking: WSAEWOULDBLOCK is the expected result */
+        connect(s, (struct sockaddr *)&sa, sizeof(sa));  /* non-blocking: WSAEWOULDBLOCK/EWOULDBLOCK is the expected result */
         t->sock = s;
         t->state = TCPC_CONNECTING;
         return;  /* SYN-ACK goes out once net_poll sees the real connect() finish */
@@ -577,8 +589,7 @@ static void net_handle_tcp(Machine *m, NetBackend *nb, uint32_t dst_ip, uint16_t
 
 void net_init(Machine *m)
 {
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+    if (!net_sockets_init()) {
         fprintf(stderr, "riscv-emu: WSAStartup failed, --net ignored\n");
         return;
     }
@@ -586,7 +597,9 @@ void net_init(Machine *m)
     if (!nb) return;
     int i;
     for (i = 0; i < MAX_TCP_CONN; i++) nb->tcp[i].sock = INVALID_SOCKET;
+#ifdef _WIN32
     nb->icmp_handle = IcmpCreateFile();
+#endif
     m->net = nb;
     fprintf(stderr, "riscv-emu: virtio-net attached (user-mode NAT: guest=10.0.2.15 gw/dns=10.0.2.2)\n");
 }

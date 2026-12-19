@@ -1310,3 +1310,29 @@ relying on this (rather than just waiting) if the "always wait" rule
 turns out to be too disruptive in practice - confirm it holds for the
 portable/roaming case too (not just two different `UHP_DATA_DIR`
 overrides) before actually changing CLAUDE.md's own rule to allow it.
+
+## Open item: riscv-emu's own ICMP ping (`net_handle_icmp`) is a clean no-op on Linux, not a real implementation
+
+Added alongside the new Linux CI job (`ci/riscv-emu-linux`, 2026-12-20):
+porting `src/net.c`'s virtio-net NAT backend off Winsock (`SOCKET`/
+`closesocket`/`ioctlsocket`/`WSAStartup`, now behind the new shared
+`src/sockcompat.h`, also adopted by `src/gdbstub.c` in place of its own
+smaller inline copy of the same shim) was needed just to get riscv-emu
+*compiling* on Linux at all - it had never been built there before.
+ICMP ping specifically could not get the same treatment: it is
+implemented via Windows' own IP Helper API (`IcmpCreateFile`/
+`IcmpSendEcho`), which has no POSIX equivalent to map names onto - a
+real Linux ping would need a genuinely different implementation (a raw
+socket, or `SOCK_DGRAM`+`IPPROTO_ICMP`, which needs either
+`CAP_NET_RAW`/root or a `ping_group_range` allowance on most distros -
+a real deployability question of its own, unlike the Windows side's
+already-settled "IP Helper needs no elevation" reasoning). `net_handle_icmp`
+is `#ifdef _WIN32`-only now; on POSIX, a ping to anything but this
+NAT's own gateway address (`10.0.2.2`, answered directly, unaffected)
+just gets no reply - the same as a dropped packet, not a crash or a
+wrong answer. No existing test (`make test-all`/`make compare`/`make
+gdb-test`, or the Windows-only boot/interactive/fs-compare suite)
+exercises a real ping today, so this did not newly break anything
+differentially verified - it just means Linux CI's own coverage has a
+known, deliberate gap here until someone actually wants real ping on
+Linux enough to implement it.
