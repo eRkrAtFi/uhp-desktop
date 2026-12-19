@@ -756,7 +756,8 @@
                                         <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10">
                                             <StackPanel Orientation="Horizontal">
                                                 <TextBlock Text="Startup/shutdown timing and riscv-emu's own informational messages - not guest output." FontSize="12" Foreground="{StaticResource TextDim}" VerticalAlignment="Center" Margin="0,0,16,0"/>
-                                                <Button x:Name="OpenEngineLogButton" Content="Open engine log" Click="OpenEngineLogButton_Click" VerticalAlignment="Center"/>
+                                                <Button x:Name="OpenEngineLogButton" Content="Open engine log" Click="OpenEngineLogButton_Click" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                <Button x:Name="ShowEngineLogInFolderButton" Content="Show in folder" Click="ShowEngineLogInFolderButton_Click" VerticalAlignment="Center"/>
                                             </StackPanel>
                                         </Border>
                                     </StackPanel>
