@@ -466,6 +466,43 @@ not survive the app's own process exiting - so the failure mode
 becomes an explained, visible warning instead of a silent, unexplained
 disappearance.
 
+## Incident (2026-12-20): 4 orphaned riscv-emu.exe processes found running, from Claude's own ad-hoc manual testing, not from any test script
+
+Found while trying to locally rebuild `riscv-emu.exe` for the Linux CI
+port (`ci/riscv-emu-linux`): the rebuild failed with "Permission
+denied" because 4 `riscv-emu.exe` processes (PIDs confirmed via
+`Get-CimInstance Win32_Process`, started between 16:43 and 18:24 that
+day) still had the file open. All 4 were `--gdb <port> --net --mem
+2147483648 --max 18446744073709551615` invocations against
+`examples/baremetal-hello/hello.elf` - three against the repo's own
+copy, one against a path under this session's own scratchpad directory
+(`.../scratchpad/Môj Projekt/Testovací účet/hello.elf`) - unambiguously
+Claude's own manual GDB-attach verification runs from earlier the same
+day (the GDB card layout fix, `fix/gdb-attach-while-running`), not
+anything from `UHP.SelfTest`, `make test`/`test-all`, or
+`scripts/gdb-test.py` (none of those pass `--net`/`--mem
+2147483648`/an unbounded `--max`, and `gdb-test.py`'s own scenario
+never even reaches a long-running wait). All 4 parents had already
+exited (`ParentAlive=False`) by the time this was investigated - the
+launching shell session ended, but nothing stopped the child.
+
+This is **not** `ProcessJobIsolation`/the Job Object mechanism failing
+- that class only wraps processes `UHP.SelfTest.exe` itself launches
+(see its own header comment and the "Known issue" entry above this
+one), and none of these 4 were launched by SelfTest at all. It is also
+not the opposite problem documented just above (a VM inheriting its
+launcher's own Job Object and dying with it) - plain Windows child
+processes do the opposite by default: they outlive a parent that exits
+normally, with nothing to ever stop them, unless something explicitly
+ties their lifetimes together. This is a session-hygiene gap in how
+Claude does ad-hoc manual verification: a `riscv-emu.exe` (or
+`qemu-system-*.exe`) started directly from a shell for a one-off check
+- not through a script that owns its own cleanup - needs to be killed
+by PID explicitly once that check is done, every time, rather than
+left for the shell session itself to (not) clean up. No code fix
+applies here; this is a note for how future sessions should run manual
+checks, not a product bug.
+
 ## Known issue: riscv-emu's console cannot survive a reattach (unlike QEMU's)
 
 `RiscvEmuProcessManager` talks to the guest over the child process's own
