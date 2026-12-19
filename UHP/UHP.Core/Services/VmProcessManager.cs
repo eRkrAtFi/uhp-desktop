@@ -785,23 +785,39 @@ public class VmProcessManager : IEngine
     private async Task PumpAsync(string vmId, Stream stream)
     {
         var buffer = new byte[4096];
+        long totalBytes = 0;
         try
         {
             while (true)
             {
                 var n = await stream.ReadAsync(buffer, 0, buffer.Length);
-                if (n <= 0) break;
+                if (n <= 0)
+                {
+                    EngineLogService.AppendLine(vmId, $"VmProcessManager.PumpAsync: console pump ended cleanly (ReadAsync returned {n}, EOF) after {totalBytes} byte(s) total.");
+                    break;
+                }
+                totalBytes += n;
                 var chunk = new byte[n];
                 Buffer.BlockCopy(buffer, 0, chunk, 0, n);
                 OutputReceived?.Invoke(vmId, chunk);
             }
         }
-        catch
+        catch (Exception ex)
         {
             // The stream going away just means the process exited (or,
             // for the console chardev socket, that the connection dropped -
             // SendInput/OutputReceived simply go quiet until/unless a
-            // later TryReattach reconnects it).
+            // later TryReattach reconnects it) - not actionable for the
+            // user, but logged in full (type + SocketErrorCode, not just
+            // "it happened") rather than silently swallowed as before: see
+            // vision/NEXT.md's own "QEMU bare-metal ELF repeat-run check
+            // lost one full run's console output" entry - that run's own
+            // pump took 50ms to resolve after process-exit where every
+            // other run's took 0ms, and this exact catch block previously
+            // had no way to say whether that 50ms ended in a clean EOF or
+            // an exception, let alone which one.
+            var socketError = (ex as SocketException)?.SocketErrorCode;
+            EngineLogService.AppendLine(vmId, $"VmProcessManager.PumpAsync: console pump ended via exception after {totalBytes} byte(s) total - {ex.GetType().Name}: {ex.Message}" + (socketError != null ? $" (SocketErrorCode={socketError})" : "") + ".");
         }
     }
 

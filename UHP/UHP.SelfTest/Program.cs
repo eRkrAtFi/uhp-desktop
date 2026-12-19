@@ -2483,10 +2483,24 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
                     Debug = new DebugConfiguration { Display = "console" },
                 };
                 var output = await RunToCompletion(qemuVmRepeat, $"QEMU run {i}/{repeatRuns}");
-                if (output.Contains("hello from bare-metal RISC-V")) uartBannerHits++;
+                var liveBannerOk = output.Contains("hello from bare-metal RISC-V");
+                if (liveBannerOk) uartBannerHits++;
                 var lastRun = bareMetalService.GetLastRunInfo(qemuVmRepeat);
-                if (lastRun != null && lastRun.Output.Contains("hello from bare-metal RISC-V")) lastRunBannerHits++;
-                if (lastRun != null && lastRun.Output.Contains("count=4")) lastRunCountHits++;
+                var lastRunBannerOk = lastRun != null && lastRun.Output.Contains("hello from bare-metal RISC-V");
+                var lastRunCountOk = lastRun != null && lastRun.Output.Contains("count=4");
+                if (lastRunBannerOk) lastRunBannerHits++;
+                if (lastRunCountOk) lastRunCountHits++;
+                // Per-run diagnostics, not masked behind the aggregate X/N
+                // ratio above - see vision/NEXT.md's own "QEMU bare-metal
+                // ELF repeat-run check lost one full run's console output"
+                // entry: the aggregate alone could not say which run or
+                // what was actually (not) captured, after the fact.
+                if (!liveBannerOk || !lastRunBannerOk || !lastRunCountOk)
+                {
+                    Console.WriteLine($"  run {i}/{repeatRuns}: liveBannerOk={liveBannerOk} lastRunBannerOk={lastRunBannerOk} lastRunCountOk={lastRunCountOk}");
+                    Console.WriteLine($"  run {i}/{repeatRuns} live buffer (len={output.Length}): {output.Replace("\n", "\\n").Replace("\r", "")}");
+                    Console.WriteLine($"  run {i}/{repeatRuns} persisted LastRunInfo.Output (len={lastRun?.Output.Length ?? -1}, StartedAt={lastRun?.StartedAt:O}, CompletedAt={lastRun?.CompletedAt:O}, ExitCode={lastRun?.ExitCode}): {lastRun?.Output.Replace("\n", "\\n").Replace("\r", "") ?? "(GetLastRunInfo returned null)"}");
+                }
             }
             Check(uartBannerHits == repeatRuns, true, $"QEMU bare-metal ELF produced full UART output in all {repeatRuns} consecutive runs", $" (actual: {uartBannerHits}/{repeatRuns})");
             Check(lastRunBannerHits == repeatRuns, true, $"QEMU bare-metal ELF's persisted last-run Output (not just the live buffer) contains the program's own banner in all {repeatRuns} consecutive runs", $" (actual: {lastRunBannerHits}/{repeatRuns})");
