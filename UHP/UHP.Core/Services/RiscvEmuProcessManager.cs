@@ -340,13 +340,27 @@ public class RiscvEmuProcessManager : IEngine
         _running.TryGetValue(vmId, out var running) && running.GdbPort is { } port ? $"127.0.0.1:{port}" : null;
 
     /// <summary>Set by ReadStderrAsync on "riscv-emu: waiting for a GDB/lldb
-    /// connection..." and cleared on "riscv-emu: debugger connected" or
-    /// this VM exiting - see IEngine.IsWaitingForDebugger's own remarks for
-    /// why this exists. Absent key means false, same convention as
-    /// _lastExitCode.</summary>
+    /// connection..." and cleared on "riscv-emu: debugger connected", by
+    /// ForceStop/ShutdownGracefullyAsync synchronously (see their own
+    /// remarks), and by OnProcessExited's own identical clear as a safety
+    /// net for any stop path that is not one of those two. Absent key
+    /// means false, same convention as _lastExitCode.</summary>
     private readonly Dictionary<string, bool> _waitingForDebugger = new();
 
-    public bool IsWaitingForDebugger(string vmId) => _waitingForDebugger.TryGetValue(vmId, out var w) && w;
+    /// <summary>False whenever this VM is not in RiscvEmuRunState.Running -
+    /// derived from state, not just the dictionary above, so a caller can
+    /// never observe a stale "true" for a VM that has already started
+    /// stopping (Stopping) or is gone from _running entirely, even if
+    /// _waitingForDebugger itself has not been updated yet for some other
+    /// reason. Confirmed directly as a real gap (2026-12-19 CI failure):
+    /// right after ForceStop returns, _running still had this VM with
+    /// State == Running (ForceStop does not flip it - only the async
+    /// OnProcessExited tail does, later), so a dictionary-only check could
+    /// still read back the pre-stop "true" for a brief window a caller
+    /// right after ForceStop/ShutdownGracefullyAsync must never see.</summary>
+    public bool IsWaitingForDebugger(string vmId) =>
+        _running.TryGetValue(vmId, out var running) && running.State == RiscvEmuRunState.Running &&
+        _waitingForDebugger.TryGetValue(vmId, out var w) && w;
 
     /// <summary>Sends raw bytes to the guest's console input (riscv-emu's
     /// UART now has a real receive side - see riscv-emu/README.md's
@@ -456,6 +470,14 @@ public class RiscvEmuProcessManager : IEngine
             return new ShutdownResult("Not running.", false);
 
         running.State = RiscvEmuRunState.Stopping;
+        // Synchronous, not left to OnProcessExited's own later async
+        // clear - see IsWaitingForDebugger's own remarks on why a caller
+        // right after this call must never still read back "true" (the
+        // State flip above already makes IsWaitingForDebugger false on
+        // its own, since it is no longer Running, but clearing this too
+        // keeps _waitingForDebugger itself from momentarily disagreeing
+        // with reality for any other reader of the raw dictionary).
+        _waitingForDebugger.Remove(vm.Id);
         StateChanged?.Invoke();
 
         SendInput(vm.Id, Encoding.UTF8.GetBytes(vm.Workload.ShutdownCommand + "\n"));
@@ -497,6 +519,11 @@ public class RiscvEmuProcessManager : IEngine
         try
         {
             if (!running.Process.HasExited) running.Process.Kill(entireProcessTree: true);
+            // Synchronous - see IsWaitingForDebugger's own remarks. Kill()
+            // does not flip running.State itself (only the async
+            // OnProcessExited tail does, later), so without this a caller
+            // right after ForceStop returns could still read back "true".
+            _waitingForDebugger.Remove(vm.Id);
             return "Terminated.";
         }
         catch (Exception ex)
