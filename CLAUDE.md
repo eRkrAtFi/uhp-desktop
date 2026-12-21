@@ -214,6 +214,30 @@ locale) - quote it as it actually is, do not translate the fact away.
   this does not replace it, it is what should already have caught the
   bug before asking for that manual test in the first place.
 
+## Manual ad-hoc runs of riscv-emu/QEMU
+
+- Any one-off `riscv-emu.exe`/`qemu-system-*` invocation started by hand
+  from a shell for a manual check (not through a script that owns its
+  own cleanup, like `UHP.SelfTest` or `scripts/gdb-test.py`) must always
+  carry a bound on how long it can run - either `--max <count>` (never
+  unbounded/`--max` left at its default of effectively infinite) or an
+  external timeout wrapping the invocation. When `--gdb` is passed,
+  bound it the same way even though a debugger is expected to attach -
+  if the debugger never attaches (or detaches and the session ends),
+  the process must not be left waiting forever.
+- After the check is done, kill that process explicitly by its own PID
+  - never assume the shell session ending takes it with it. A plain
+  child process started this way outlives a parent shell that exits
+  normally, with nothing to stop it.
+- Why: on 2026-12-20, 4 `riscv-emu.exe` processes from earlier ad-hoc
+  GDB-attach verification (`--gdb <port> --net --mem 2147483648 --max`
+  left unbounded) were found still running hours later, parents long
+  dead, one of them holding `riscv-emu.exe` locked and blocking a later
+  local rebuild - see `vision/NEXT.md`'s own "Incident (2026-12-20)"
+  entry for the full investigation. Not a product bug - `UHP.SelfTest`'s
+  own Job Object isolation only wraps processes it launches itself, and
+  does not help here.
+
 ## Personal data in committed content
 
 - Nothing committed to this repository - code, tests, documentation,
