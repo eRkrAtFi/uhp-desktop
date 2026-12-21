@@ -722,6 +722,171 @@ still be clipped. Flagged here for whoever investigates next; not
 chased further in this session since it has not reproduced again and
 is outside the scope of the branches that found it.
 
+## Known issue: QEMU bare-metal ELF repeat-run check lost one full run's console output (CI only, 4/5) - likely a real product bug, not "wait and see if it repeats"
+
+Observed 2026-12-19, CI's `app` job on PR #44 (`fix/gdb-attach-while-
+running`, commit `fb0c2be` - a pure WPF/XAML + `UHP.SelfTest`
+DHCP-timeout change, nothing anywhere near `VmProcessManager`/console
+capture, ruling that commit out directly):
+<https://github.com/eRkrAtFi/uhp-desktop/actions/runs/50544708812/job/155960256036>.
+Superseded by a clean fresh CI run once the branch was rebased (not a
+retry of the same commit - a brand-new commit, `71a8fe4`), so this did
+not block that PR, but the underlying issue it exposed is still real
+and unfixed.
+
+Exact failing lines (the `repeatRuns = 5` loop in `UHP.SelfTest/
+Program.cs`, guarding PR #28/#29's QMP-cont and chardev-accept races):
+
+```
+QEMU bare-metal ELF produced full UART output in all 5 consecutive runs: False (expected: True (actual: 4/5))
+QEMU bare-metal ELF's persisted last-run Output (not just the live buffer) contains the program's own banner in all 5 consecutive runs: False (expected: True (actual: 4/5))
+QEMU bare-metal ELF's persisted last-run Output contains the loop's final 'count=4' line in all 5 consecutive runs: False (expected: True (actual: 4/5))
+```
+
+**All three checks moved together at 4/5** - the live console buffer
+(`GetConsoleBuffer`) AND the persisted last-run snapshot both missed
+the SAME one run's output entirely, not just its trailing line the way
+the "one-off flake" and "stderr diagnostics interleave" issues above
+and below this one do. That distinction matters: this looks like one
+run's output was lost in full, not clipped or reordered.
+
+**What the current instrumentation cannot tell us, and why**: which of
+the 5 runs failed, or whether the affected run's console pump saw 0
+bytes or something-but-not-everything. `VmProcessManager.
+OnProcessExited` already logs the exact pump-wait time for every run
+("console pump finished N ms after the process exited" /"...did not
+finish within N ms...", see its own long comment) - but only to
+`EngineLogService`'s own per-VM log file under the isolated test data
+dir, which this CI job does not upload as an artifact (unlike riscv-
+emu's own `fs_compare_last_run`, uploaded on failure by `ci.yml`'s
+`emulator` job) - and the runner that produced this one is already
+gone, so that data is unrecoverable for this specific occurrence.
+
+**Investigation performed (2026-12-19, read-only - no code changes, no
+new test runs, per explicit instruction), to rule out regressions in
+what is already fixed, before looking for something new**:
+
+- Re-read `VmProcessManager.StartAsync`'s chardev-accept-before-`cont`
+  gate (confirms via QMP's own `query-chardev` that QEMU's side has
+  actually `accept()`-ed the console connection before `cont` is ever
+  sent, not just that this client's own `ConnectAsync` succeeded) -
+  present and correctly ordered, lines ~500-560.
+- Re-read `OnProcessExited`'s pump-vs-state-flip fix (`BeforeStopped`,
+  which `LastRunStore.Save` subscribes to, fires - synchronously, no
+  await in between - strictly before the `VmRunState.Stopped` flip a
+  poller could observe) - present and correctly ordered, lines
+  ~853-967.
+- Checked a question neither existing fix comment addresses directly:
+  whether `GetConsoleBuffer` (the LIVE buffer, which `uartBannerHits`
+  above actually reads, not just the persisted snapshot) could still
+  lag behind the pump's own completion even with the above fix in
+  place. It cannot: `VmService.AppendToConsoleBuffer` is the only
+  `OutputReceived` subscriber feeding it, and `PumpAsync` invokes
+  `OutputReceived` synchronously, inline, on every chunk, before ever
+  looping back to `ReadAsync` again - so every byte the pump task ever
+  reads is already in the live buffer by the time `OnProcessExited`'s
+  bounded `await` on that same pump task returns. Both read paths are
+  equally protected by the existing fix; this session found no gap in
+  it.
+- Checked port allocation (`GetFreeTcpPort`: probe a free ephemeral
+  port, release it, hand the number to QEMU's own `-chardev`/`-qmp`
+  args) for a TOCTOU port-reuse race across the loop's own ~600ms-
+  spaced iterations - a real possible flake class in general, but set
+  aside here as the likely cause: it would most plausibly surface as an
+  outright bind/connect failure (QEMU failing to start, or this app's
+  own `consoleAccepted`/QMP-connect retries timing out), not silent
+  content loss from an otherwise cleanly-completed run.
+- Confirmed no `TryReattach` happens inside this test's own loop (every
+  iteration starts a fresh `EnvironmentConfig`/process/ports) - ruling
+  out the "disconnect and reconnect" class of race for this specific
+  code path.
+
+**Conclusion so far**: every *previously identified and fixed* race in
+this path is still correctly fixed - this is not a regression in #28/
+#29/fix/last-run-before-stopped. Since the live buffer lost the data
+too (not just the persisted file), the affected run's pump read
+nothing useful at all, which points outside this app's own C# code:
+most likely QEMU's own host-side emulated-UART-to-chardev-socket flush
+not completing before its own process exits - a guest fast enough to
+finish in well under a second, on a CI runner's own shared/loaded
+scheduler, could plausibly starve QEMU's own event loop from ever
+handing its already-"written" serial bytes to the kernel socket send
+buffer before the process tears itself down. If that is what is
+happening, no amount of waiting on this app's own side (the pump is
+already bounded-awaited, already confirmed to have drained everything
+it was ever given) can recover bytes QEMU itself never handed to the
+socket in the first place - a real product-level gap in the already-
+two-PRs-deep console-capture-correctness work, not "the SelfTest is
+just flaky."
+
+**Update, same day, re-reading this same CI run's own full log (not a
+new test run) - found which run it actually was**: `VmProcessManager.
+OnProcessExited` already logs the real per-run console-pump-wait time,
+and (since `EngineLogService.AppendLine` also always writes to
+`Console.Error`) it was already sitting in this exact CI job's own raw
+log the whole time - this session's earlier read of that log just
+hadn't searched for it yet. Cross-referencing those lines' own
+timestamps against the "QEMU run N/5" timestamps:
+
+```
+22:00:15.3416769 VmProcessManager.OnProcessExited: console pump finished 0 ms after the process exited.   <- run 1
+22:00:15.9518803 VmProcessManager.OnProcessExited: console pump finished 0 ms after the process exited.   <- run 2
+22:00:16.5752819 VmProcessManager.OnProcessExited: console pump finished 0 ms after the process exited.   <- run 3
+22:00:17.1852089 VmProcessManager.OnProcessExited: console pump finished 0 ms after the process exited.   <- run 4
+22:00:17.8138919 VmProcessManager.OnProcessExited: console pump finished 50 ms after the process exited.  <- run 5 (the loser)
+```
+
+**Run 5 of 5 is the one that lost its output, and it is the only one
+of the five whose pump did not resolve instantly (0 ms) on process
+exit** - it took 50 ms. That 50 ms is itself the open question: the
+existing log line cannot say whether the pump spent it idling toward a
+late-but-clean EOF, or absorbing an exception - `PumpAsync`'s own
+`catch` block (`VmProcessManager.cs`, before this branch) was a bare
+`catch { }`, discarding the exception's type and (if a
+`SocketException`) its `SocketErrorCode` completely. There was no way
+to have ever answered this question from existing instrumentation.
+
+**New hypothesis raised and checked (2026-12-19) - Windows RST-on-close
+discarding already-received-but-unread data**: on Windows, if a TCP
+peer closes with data still unread in *its own* receive buffer, the
+OS can send RST instead of a clean FIN, and the far side can then lose
+data it had already received but not yet drained via `recv()`. Checked
+directly whether this app's own client ever writes anything into this
+console socket in this test's own code path: it does not -
+`SendInput`/`SendPacedAsync` (`VmProcessManager.cs`) are the only
+writer anywhere on this socket, and the `repeatRuns` loop never calls
+`SendInput` at all. So the hypothesis exactly as stated (QEMU closing
+because *our* unread writes sat in *its* buffer) does not apply here.
+The more fitting variant, same symptom family: an abrupt process-exit-
+triggered RST on **QEMU's own send side**, independent of anything we
+ever sent - i.e. the same "QEMU's own buffered serial bytes never
+reach the kernel socket before its process tears down" idea above,
+just via an RST-flavored loss instead of a never-sent-at-all one. Both
+would look identical from this side: a pump that reads nothing useful
+and (now) an exception instead of a silent, already-swallowed one.
+
+**Implemented on this branch (`docs/selftest-uart-flake`), not just
+proposed - "selftest diagnostics" PR**:
+
+1. `VmProcessManager.PumpAsync`'s `catch` now logs (via
+   `EngineLogService`, so it is both in `Console.Error` and the per-VM
+   log file) the total byte count read, and whichever actually ended
+   the loop - a clean EOF, or an exception with its real type and
+   `SocketErrorCode` if it is a `SocketException` - nothing masked.
+2. `ci.yml`'s `app` job uploads `EngineLogService`'s own log directory
+   (`%TEMP%\UHPSelfTestData\logs\`, via `runner.temp`) as a CI artifact
+   on failure, the same pattern `fs_compare_last_run` already uses on
+   `emulator`.
+3. The `repeatRuns` loop (`Program.cs`) now prints, for any run that
+   misses any one of its three checks, that run's own number, which
+   check(s) it missed, and the raw live-buffer and persisted-
+   `LastRunInfo` content/length/timestamps even when empty - instead of
+   only the aggregate `X/5` ratio.
+
+Next reproduction will have real, non-masked, per-run data to actually
+answer the EOF-vs-exception (and, if exception, which `SocketError`)
+question above - no further code change needed first.
+
 ## Known issue: riscv-emu's own stderr diagnostics can interleave mid-stream into the guest's UART output (product bug, not a SelfTest artifact)
 
 Observed 2026-12-17 via `finish.ps1` on `fix/ux2-polish` (commit

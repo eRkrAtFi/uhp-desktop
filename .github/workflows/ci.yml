@@ -333,6 +333,25 @@ jobs:
         run: dotnet UHP.SelfTest/bin/Release/net8.0/UHP.SelfTest.dll "C:\Program Files\qemu" "..\riscv-emu"
         shell: pwsh
 
+      # EngineLogService.AppendLine (VmProcessManager/RiscvEmuProcessManager's
+      # own startup/shutdown/pump timing lines) already also writes to
+      # Console.Error, so most of this is already in the step above's own
+      # log too - but this file additionally survives UHP.SelfTest's own
+      # per-scenario VM teardown and keeps every run's lines in one place,
+      # not interleaved with everything else UHP.SelfTest prints. Same
+      # "capture the evidence before the runner is torn down" reasoning as
+      # emulator's own fs_compare_last_run upload below. UHP.SelfTest fixes
+      # UHP_DATA_DIR to %TEMP%\UHPSelfTestData (see its own Program.cs) -
+      # runner.temp is GitHub's own documented equivalent of %TEMP% on a
+      # Windows runner, so this does not depend on guessing the real path.
+      - name: Upload EngineLogService logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: UHPSelfTestData_logs
+          path: ${{ runner.temp }}/UHPSelfTestData/logs/
+          if-no-files-found: ignore
+
   # The one actual required status check (see repo Settings -> Branches)
   # - "emulator"/"app" themselves are not, since a docs-only change skips
   # them entirely (a skipped required check blocks merging forever,
