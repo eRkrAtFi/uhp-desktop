@@ -41,6 +41,17 @@ locale) - quote it as it actually is, do not translate the fact away.
   itself now asserts both before printing it, but the report should
   still say the version, not just "finish.ps1 passed", so a stale one
   is obvious on sight.
+- A version string, a PASS/FAIL count, or a CI result reported in a
+  commit message, a PR body, or to the user comes only from the actual
+  output of a run started in the current session - never estimated,
+  assumed, or copied from a different run (a different branch, an
+  earlier attempt, a run described elsewhere in the conversation).
+  Confirmed directly to have happened (2026-12-19): a PR body claimed a
+  specific `finish.ps1`-printed version for a branch that had, in
+  fact, never had a single clean `finish.ps1` run - the number was
+  copied from a different branch's own successful run from earlier in
+  the same session. If the relevant run has not actually completed
+  successfully yet, say so plainly instead of filling in a number.
 - **"Approval" means the repo owner clicks Merge on the pull request
   themselves, once CI is green - not an approving review.** (A solo
   repo has no second person who could approve the author's own PR.)
@@ -148,6 +159,31 @@ locale) - quote it as it actually is, do not translate the fact away.
   separate, later step (see "Screenshots and other images" below) -
   this is about actually exercising the control, not about looking at
   it.
+- Test data (a demo Environment's own name/description, an ELF/kernel
+  path used for a manual UI check) uses realistic paths, not short
+  convenient ones - long, with spaces, and with diacritics (e.g.
+  `C:\Users\test\Môj Projekt\Testovací Účet\...`) - a short path picked
+  for convenience can pass a check that a real one (this repo's own
+  checkout path already has both: "claude projects", "reverse
+  engeneering qemu") would fail. Confirmed directly (2026-12-19): a
+  GDB-card layout bug (a long lldb attach command pushed the Copy
+  button AND a live status line both completely past the right edge of
+  the window, with no horizontal scroll to ever reach them) was
+  invisible to a UI Automation check run against a short, temp-folder
+  ELF path, and only showed up once tested with this repo's own real,
+  space-containing checkout path - the one the repo owner's own manual
+  test actually used.
+- Also check the UI at something other than a maximized window (e.g.
+  1200px wide, not whatever the monitor's own full width happens to
+  be) - a control pushed off-screen only shows up at a realistic window
+  size, which is exactly what the same 2026-12-19 bug needed to be
+  caught at all. Windows UI Automation finds a control's text by its
+  own Name/AutomationId regardless of whether that control is actually
+  inside the visible window or clipped out of it - a check that only
+  reads `Current.Name`/dumps matching text, without also comparing each
+  element's own `BoundingRectangle` against the window's, can report
+  success for a control a person running the real app could never
+  actually see or click.
 - Tell the user before launching a test instance - do not just do it
   silently mid-turn.
 - Always point the test run at a throwaway `UHP_DATA_DIR` (a temp
