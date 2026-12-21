@@ -32,6 +32,11 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        // Before any window exists (including the single-instance
+        // failure path's own ConfirmDialog, below) - see DarkTitleBar's
+        // own remarks for why every Window subclass gets this for free.
+        DarkTitleBar.Register();
+
         // Single instance, scoped to this run's own data folder (see
         // SingleInstanceGuard's own remarks) - a second launch for the
         // SAME data never gets its own window at all; it just raises

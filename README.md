@@ -70,6 +70,11 @@ placeholder:
   and a later unexpected stop are both named from the engine's real
   exit code now, not a since-stale re-check of whether the VM still
   happens to be running at that exact moment.
+- Every window (main window, Console pop-out, Settings, and every
+  other dialog) now has a dark title bar on Windows 10/11, matching
+  the app's own dark theme instead of the OS default light one -
+  applied centrally, so no future window needs to remember to do this
+  itself; silently skipped on a system too old to support it.
 - The Console tab shows only the guest's own output now - riscv-emu's
   own startup diagnostics (segment loads, virtio-net attach, ...) used
   to get spliced into it (two confirmed incidents of a diagnostic line
