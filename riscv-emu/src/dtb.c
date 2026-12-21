@@ -6,6 +6,15 @@
  * each node and each specific compatible/reg/interrupts value is what it
  * is - this is a translation, not an independent redesign, and the two are
  * expected to keep producing the same tree as long as both exist. */
+/* strdup (below) is POSIX/BSD, not standard C99 - glibc's own <string.h>
+ * only declares it once a feature-test macro asking for at least that
+ * much is defined, and -std=c99 alone (this project's own CFLAGS) does
+ * not set one. Must come before the first system header is ever included
+ * in this file (emu.h's own, transitively) - a feature-test macro has no
+ * effect once a header it would have changed has already been read once.
+ * MinGW's own <string.h> was never this strict, which is why this only
+ * ever surfaced once this file was first built on Linux. */
+#define _POSIX_C_SOURCE 200809L
 #include "emu.h"
 #include <stdlib.h>
 #include <string.h>

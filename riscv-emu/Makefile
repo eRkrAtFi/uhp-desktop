@@ -32,23 +32,46 @@ GUEST_FLAGS := --target=riscv64-unknown-elf -march=rv64im -mabi=lp64 -mno-relax 
                -nostdlib -static -Wl,-T,tests/link.ld
 
 SRC := src/cpu.c src/devices.c src/main.c src/net.c src/dtb.c src/gdbstub.c
-HDR := src/emu.h
+HDR := src/emu.h src/sockcompat.h
 BIN := riscv-emu.exe
 # virtio-net's user-mode NAT backend (src/net.c): Winsock for the actual
 # sockets, IP Helper for ICMP (IcmpSendEcho2 - real raw ICMP needs admin
 # on Windows, which this project cannot assume the user has; the IP
 # Helper API is the same mechanism ping.exe itself uses and needs no
-# elevation).
+# elevation) - Windows only; POSIX needs no extra libs for its own plain
+# BSD sockets, and ping is a clean no-op there for now (see net.c's own
+# net_handle_icmp remarks). $(OS) is the standard GNU Make idiom for this
+# (set to "Windows_NT" by the environment on Windows, unset everywhere
+# else) - not uname, which this Makefile has never needed before and
+# which is not reliably on PATH in every Windows shell this is invoked
+# from (see this file's own remarks on resolving tools through PATH).
+ifeq ($(OS),Windows_NT)
 NET_LIBS := -lws2_32 -liphlpapi
 # winmm: timeBeginPeriod, so WFI's real-time sleep (src/cpu.c) actually
 # gets the ~1ms granularity it asks for instead of Windows' default
 # ~15.6ms system timer tick - see realtime_clock_init's own comment.
 NET_LIBS += -lwinmm
+else
+NET_LIBS :=
+# integration-compare's own diff <(...) <(...) is bash process
+# substitution - Debian/Ubuntu's default /bin/sh is dash, which
+# rejects it ("Syntax error: ( unexpected"). Whatever make already
+# resolves to on Windows handles it today without an explicit
+# override, so this stays POSIX-only.
+SHELL := /bin/bash
+endif
+
+# cpu.c's own FPU instructions (sqrt/fmin/fmax and float variants) are
+# glibc's libm, not libc - MinGW links them in implicitly (confirmed by
+# this project having never needed -lm until it was first built on
+# Linux), so this was never missing on Windows; harmless there either
+# way since MinGW's own libm is just an empty/already-satisfied stub.
+LIBM := -lm
 
 all: $(BIN)
 
 $(BIN): $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -o $@ $(SRC) $(NET_LIBS)
+	$(CC) $(CFLAGS) -o $@ $(SRC) $(NET_LIBS) $(LIBM)
 
 # Produces both the ELF (what QEMU's -kernel loads, respecting its own
 # header for the entry address) and a flat binary at the same link address

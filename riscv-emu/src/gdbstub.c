@@ -29,24 +29,10 @@
  * completion (same as the non-gdb loop) rather than waiting for another
  * one to attach - nothing in roadmap item 3 needs more than that.
  */
+#include "sockcompat.h"
 #include "emu.h"
 #include <stdlib.h>
 #include <string.h>
-
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <sys/socket.h>
-#include <sys/select.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <unistd.h>
-#define SOCKET int
-#define INVALID_SOCKET (-1)
-#define SOCKET_ERROR (-1)
-#define closesocket close
-#endif
 
 #define GDB_MAX_BREAKPOINTS 64
 #define GDB_PACKET_BUF 8192
@@ -608,13 +594,10 @@ void gdbstub_run(Machine *m, int port, int wait_for_debugger, uint64_t max_insns
     int fpu_enabled_session = -1; /* decided on the first qXfer:features:read */
     char pkt[GDB_PACKET_BUF];
 
-#ifdef _WIN32
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+    if (!net_sockets_init()) {
         fprintf(stderr, "riscv-emu: WSAStartup failed, --gdb ignored\n");
         return;
     }
-#endif
 
     memset(&bp, 0, sizeof(bp));
 

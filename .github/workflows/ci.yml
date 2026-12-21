@@ -17,8 +17,8 @@ concurrency:
 jobs:
   # Decides whether this change could possibly need riscv-emu/UHP.Desktop
   # actually built and tested at all - a docs/vision/image-only change
-  # cannot have broken either, so emulator/app below skip their own real
-  # work entirely for one (see their own `if:`) rather than spending
+  # cannot have broken either, so emulator/emulator-linux/app below skip
+  # their own real work entirely for one (see their own `if:`) rather than spending
   # ~10 minutes proving that again. Always runs itself (cheap: a git
   # diff, nothing to build) and is always required to have genuinely
   # succeeded - see ci-ok's own check - so a bug in this job's own logic
@@ -218,6 +218,80 @@ jobs:
           path: riscv-emu/boot/fs_compare_last_run/
           if-no-files-found: ignore
 
+  # riscv-emu is portable host C (it emulates RISC-V in software - no
+  # cross-compilation of riscv-emu ITSELF is involved, only of the small
+  # guest test programs its own test suite builds via clang --target=
+  # riscv64, same on every platform) but had never actually been built
+  # or tested on Linux in CI before this job existed - every other job
+  # in this file is windows-latest. Added specifically because GDB-
+  # stub work (vision/NEXT.md's own roadmap item 3 follow-up: non-
+  # blocking sockets via fcntl on POSIX, not just ioctlsocket on
+  # Windows) needs real Linux CI coverage to mean anything, not just
+  # code that happens to compile both ways. Deliberately smaller than
+  # `emulator` above for now: just the fast suite (build + unit +
+  # differential + integration + gdb-test) - the guest-image-dependent
+  # boot/interactive/fs/burst tests need a real Buildroot kernel+
+  # initramfs fetch too and are left for a later PR to add here once
+  # this job itself has proven stable.
+  emulator-linux:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # gcc and clang are already on this runner image, but installed
+      # explicitly anyway (same reasoning as `emulator`'s own choco
+      # install above: self-documenting, and not relying on an image
+      # default that could change) - llvm (for llvm-objcopy) and lldb
+      # are not guaranteed present. qemu-system-riscv64 used to come
+      # from qemu-system-misc, but a diagnostic run on this runner
+      # image confirmed `dpkg -L qemu-system-misc` no longer lists it
+      # at all (exit 127, "command not found") - Debian/Ubuntu split
+      # riscv32/riscv64 out of qemu-system-misc into their own
+      # qemu-system-riscv package, same as x86/arm/mips/ppc/s390x/
+      # sparc already had their own dedicated packages.
+      - name: Install build tools (gcc, clang, llvm, lldb, qemu-system-riscv64)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc clang llvm lldb qemu-system-riscv
+
+      # Confirms qemu-system-riscv64 is actually resolvable before the
+      # Makefile depends on it - this caught the qemu-system-misc ->
+      # qemu-system-riscv package split above, kept as a quick sanity
+      # check rather than removed outright.
+      - name: Diagnose qemu-system-riscv64 resolvability
+        run: |
+          command -v qemu-system-riscv64
+          qemu-system-riscv64 --version
+
+      - name: Build riscv-emu
+        working-directory: riscv-emu
+        run: make
+
+      - name: riscv-emu unit test
+        working-directory: riscv-emu
+        run: make test
+
+      - name: riscv-emu differential test (vs real QEMU)
+        working-directory: riscv-emu
+        run: make compare
+
+      - name: riscv-emu fast suite (unit + differential + integration)
+        working-directory: riscv-emu
+        run: make test-all
+
+      # Same skip-not-fail behavior as `emulator`'s own gdb-test step
+      # above (scripts/gdb-test.py exits 0 if lldb or qemu-system-
+      # riscv64 are not usable) - kept even though this job just
+      # installed both explicitly, for the same reason `emulator`
+      # keeps it despite choco installing them too: a future image
+      # change removing/breaking either package must not turn into a
+      # required-check failure for every PR.
+      - name: riscv-emu GDB stub differential test (vs real QEMU, via lldb)
+        working-directory: riscv-emu
+        run: make gdb-test
+
   # UHP.Core + the WPF app + the full SelfTest suite. Needs riscv-emu and
   # QEMU too (UHP.SelfTest starts real riscv-emu.exe/qemu-system-*
   # processes directly for most of its own scenarios, including the
@@ -353,15 +427,16 @@ jobs:
           if-no-files-found: ignore
 
   # The one actual required status check (see repo Settings -> Branches)
-  # - "emulator"/"app" themselves are not, since a docs-only change skips
-  # them entirely (a skipped required check blocks merging forever,
-  # which is exactly what docs_only is for avoiding). Always runs
-  # (`if: always()`), and is the only job allowed to treat "skipped" as
-  # acceptable - precisely because it is the one place that distinction
-  # is actually checked, rather than silently trusted everywhere a real
-  # job might depend on one of these two.
+  # - "emulator"/"emulator-linux"/"app" themselves are not, since a
+  # docs-only change skips them entirely (a skipped required check
+  # blocks merging forever, which is exactly what docs_only is for
+  # avoiding). Always runs (`if: always()`), and is the only job
+  # allowed to treat "skipped" as acceptable - precisely because it is
+  # the one place that distinction is actually checked, rather than
+  # silently trusted everywhere a real job might depend on one of
+  # these three.
   ci-ok:
-    needs: [changes, emulator, app]
+    needs: [changes, emulator, emulator-linux, app]
     if: always()
     runs-on: windows-latest
     steps:
@@ -370,24 +445,26 @@ jobs:
         run: |
           changes="${{ needs.changes.result }}"
           emulator="${{ needs.emulator.result }}"
+          emulator_linux="${{ needs.emulator-linux.result }}"
           app="${{ needs.app.result }}"
-          echo "changes:  $changes"
-          echo "emulator: $emulator"
-          echo "app:      $app"
+          echo "changes:        $changes"
+          echo "emulator:       $emulator"
+          echo "emulator-linux: $emulator_linux"
+          echo "app:            $app"
 
           ok=true
           if [ "$changes" != "success" ]; then
             echo "::error::changes job itself must succeed (not skip, not fail) - got: $changes"
             ok=false
           fi
-          for result in "$emulator" "$app"; do
+          for result in "$emulator" "$emulator_linux" "$app"; do
             case "$result" in
               success|skipped) ;;
               *) ok=false ;;
             esac
           done
           if [ "$ok" != "true" ]; then
-            echo "::error::emulator/app must each be success or skipped - emulator=$emulator app=$app"
+            echo "::error::emulator/emulator-linux/app must each be success or skipped - emulator=$emulator emulator-linux=$emulator_linux app=$app"
             exit 1
           fi
           echo "All required jobs succeeded, or were cleanly skipped as a docs-only change."

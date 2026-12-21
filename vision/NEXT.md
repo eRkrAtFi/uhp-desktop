@@ -466,6 +466,43 @@ not survive the app's own process exiting - so the failure mode
 becomes an explained, visible warning instead of a silent, unexplained
 disappearance.
 
+## Incident (2026-12-20): 4 orphaned riscv-emu.exe processes found running, from Claude's own ad-hoc manual testing, not from any test script
+
+Found while trying to locally rebuild `riscv-emu.exe` for the Linux CI
+port (`ci/riscv-emu-linux`): the rebuild failed with "Permission
+denied" because 4 `riscv-emu.exe` processes (PIDs confirmed via
+`Get-CimInstance Win32_Process`, started between 16:43 and 18:24 that
+day) still had the file open. All 4 were `--gdb <port> --net --mem
+2147483648 --max 18446744073709551615` invocations against
+`examples/baremetal-hello/hello.elf` - three against the repo's own
+copy, one against a path under this session's own scratchpad directory
+(`.../scratchpad/Môj Projekt/Testovací účet/hello.elf`) - unambiguously
+Claude's own manual GDB-attach verification runs from earlier the same
+day (the GDB card layout fix, `fix/gdb-attach-while-running`), not
+anything from `UHP.SelfTest`, `make test`/`test-all`, or
+`scripts/gdb-test.py` (none of those pass `--net`/`--mem
+2147483648`/an unbounded `--max`, and `gdb-test.py`'s own scenario
+never even reaches a long-running wait). All 4 parents had already
+exited (`ParentAlive=False`) by the time this was investigated - the
+launching shell session ended, but nothing stopped the child.
+
+This is **not** `ProcessJobIsolation`/the Job Object mechanism failing
+- that class only wraps processes `UHP.SelfTest.exe` itself launches
+(see its own header comment and the "Known issue" entry above this
+one), and none of these 4 were launched by SelfTest at all. It is also
+not the opposite problem documented just above (a VM inheriting its
+launcher's own Job Object and dying with it) - plain Windows child
+processes do the opposite by default: they outlive a parent that exits
+normally, with nothing to ever stop them, unless something explicitly
+ties their lifetimes together. This is a session-hygiene gap in how
+Claude does ad-hoc manual verification: a `riscv-emu.exe` (or
+`qemu-system-*.exe`) started directly from a shell for a one-off check
+- not through a script that owns its own cleanup - needs to be killed
+by PID explicitly once that check is done, every time, rather than
+left for the shell session itself to (not) clean up. No code fix
+applies here; this is a note for how future sessions should run manual
+checks, not a product bug.
+
 ## Known issue: riscv-emu's console cannot survive a reattach (unlike QEMU's)
 
 `RiscvEmuProcessManager` talks to the guest over the child process's own
@@ -1310,3 +1347,29 @@ relying on this (rather than just waiting) if the "always wait" rule
 turns out to be too disruptive in practice - confirm it holds for the
 portable/roaming case too (not just two different `UHP_DATA_DIR`
 overrides) before actually changing CLAUDE.md's own rule to allow it.
+
+## Open item: riscv-emu's own ICMP ping (`net_handle_icmp`) is a clean no-op on Linux, not a real implementation
+
+Added alongside the new Linux CI job (`ci/riscv-emu-linux`, 2026-12-20):
+porting `src/net.c`'s virtio-net NAT backend off Winsock (`SOCKET`/
+`closesocket`/`ioctlsocket`/`WSAStartup`, now behind the new shared
+`src/sockcompat.h`, also adopted by `src/gdbstub.c` in place of its own
+smaller inline copy of the same shim) was needed just to get riscv-emu
+*compiling* on Linux at all - it had never been built there before.
+ICMP ping specifically could not get the same treatment: it is
+implemented via Windows' own IP Helper API (`IcmpCreateFile`/
+`IcmpSendEcho`), which has no POSIX equivalent to map names onto - a
+real Linux ping would need a genuinely different implementation (a raw
+socket, or `SOCK_DGRAM`+`IPPROTO_ICMP`, which needs either
+`CAP_NET_RAW`/root or a `ping_group_range` allowance on most distros -
+a real deployability question of its own, unlike the Windows side's
+already-settled "IP Helper needs no elevation" reasoning). `net_handle_icmp`
+is `#ifdef _WIN32`-only now; on POSIX, a ping to anything but this
+NAT's own gateway address (`10.0.2.2`, answered directly, unaffected)
+just gets no reply - the same as a dropped packet, not a crash or a
+wrong answer. No existing test (`make test-all`/`make compare`/`make
+gdb-test`, or the Windows-only boot/interactive/fs-compare suite)
+exercises a real ping today, so this did not newly break anything
+differentially verified - it just means Linux CI's own coverage has a
+known, deliberate gap here until someone actually wants real ping on
+Linux enough to implement it.
