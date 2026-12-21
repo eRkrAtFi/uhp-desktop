@@ -244,24 +244,26 @@ jobs:
       # explicitly anyway (same reasoning as `emulator`'s own choco
       # install above: self-documenting, and not relying on an image
       # default that could change) - llvm (for llvm-objcopy) and lldb
-      # are not guaranteed present, and qemu-system-riscv64 comes from
-      # qemu-system-misc specifically, not the generic `qemu` package.
+      # are not guaranteed present. qemu-system-riscv64 used to come
+      # from qemu-system-misc, but a diagnostic run on this runner
+      # image confirmed `dpkg -L qemu-system-misc` no longer lists it
+      # at all (exit 127, "command not found") - Debian/Ubuntu split
+      # riscv32/riscv64 out of qemu-system-misc into their own
+      # qemu-system-riscv package, same as x86/arm/mips/ppc/s390x/
+      # sparc already had their own dedicated packages.
       - name: Install build tools (gcc, clang, llvm, lldb, qemu-system-riscv64)
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc clang llvm lldb qemu-system-misc
+          sudo apt-get install -y gcc clang llvm lldb qemu-system-riscv
 
-      # Diagnostic only, pending investigation: a previous run of this
-      # job had qemu-system-misc install cleanly (dpkg reported no
-      # errors) but `make compare` still got exit 127 ("command not
-      # found") invoking qemu-system-riscv64 - this step exists purely
-      # to see, in this job's own log, whether the binary is actually
-      # on PATH and runnable before the Makefile ever touches it.
+      # Confirms qemu-system-riscv64 is actually resolvable before the
+      # Makefile depends on it - this caught the qemu-system-misc ->
+      # qemu-system-riscv package split above, kept as a quick sanity
+      # check rather than removed outright.
       - name: Diagnose qemu-system-riscv64 resolvability
         run: |
-          command -v qemu-system-riscv64 || echo "not found on PATH"
-          dpkg -L qemu-system-misc | grep riscv64 || echo "not listed by dpkg -L qemu-system-misc"
-          qemu-system-riscv64 --version || echo "exit code: $?"
+          command -v qemu-system-riscv64
+          qemu-system-riscv64 --version
 
       - name: Build riscv-emu
         working-directory: riscv-emu
