@@ -48,7 +48,19 @@
                         <Ellipse Canvas.Left="0" Canvas.Top="0" Width="7" Height="7" Stroke="{StaticResource TextDim}" StrokeThickness="1.3"/>
                         <Line X1="6.3" Y1="6.3" X2="11" Y2="11" Stroke="{StaticResource TextDim}" StrokeThickness="1.5"/>
                     </Canvas>
-                    <TextBlock Text="Search" Margin="26,0,0,0" VerticalAlignment="Center"
+                    <!-- Matches SearchBox's own Padding exactly (UX-3
+                         follow-up, 2026-12-21): with Margin+
+                         VerticalAlignment="Center" instead, this
+                         placeholder measured bottom-flush against
+                         SearchBox's own bottom edge (UIA bounds ending
+                         exactly at the box's own bottom edge, not
+                         centered) rather than actually centered -
+                         confirmed by pixel capture, not just reading
+                         the XAML. Stretching to the same height and
+                         reusing the same Padding puts its text at the
+                         same vertical position the real typed text
+                         itself lands at. -->
+                    <TextBlock Text="Search" Padding="26,4,8,4" VerticalAlignment="Stretch"
                                Foreground="{StaticResource TextDim}" IsHitTestVisible="False">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
