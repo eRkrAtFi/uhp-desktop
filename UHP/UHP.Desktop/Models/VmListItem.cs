@@ -58,6 +58,25 @@ public class VmListItem : INotifyPropertyChanged
     /// from this same source instead of their own copy of the logic.</summary>
     public VmHardwareDescription Hardware => _vmService.GetHardwareDescription(Config);
 
+    /// <summary>Short template-category label for the detail page's own
+    /// type badge (UX-3 polish, Console.dc.html's own "Bare-metal ·
+    /// riscv64 · QEMU") - EditorKind alone cannot tell "Operating
+    /// system" apart from "Kernel / Bootloader" (both can be
+    /// WorkloadKind.LinuxKernel under EditorKind.Developer too), so
+    /// Classic always reads as "Operating system" regardless of
+    /// Workload.Kind, matching which New Environment card actually
+    /// created it.</summary>
+    public string TypeLabel => Config.EditorKind == EditorKind.Classic
+        ? "Operating system"
+        : Config.Workload.Kind switch
+        {
+            WorkloadKind.BareMetalElf => "Bare-metal",
+            WorkloadKind.UefiApplication => "UEFI app",
+            _ => "Kernel / Bootloader",
+        };
+
+    public string TypeBadgeText => $"{TypeLabel} \u00B7 {Architecture} \u00B7 {Engine}";
+
     public string Architecture => Hardware.Architecture;
     public string MemoryMB => Config.Platform.MemoryMB.ToString();
     public string CpuCores => Hardware.CpuDescription;
@@ -304,6 +323,8 @@ public class VmListItem : INotifyPropertyChanged
         Raise(nameof(Kind));
         Raise(nameof(Hardware));
         Raise(nameof(Architecture));
+        Raise(nameof(TypeLabel));
+        Raise(nameof(TypeBadgeText));
         Raise(nameof(MemoryMB));
         Raise(nameof(CpuCores));
         Raise(nameof(Accelerator));

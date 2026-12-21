@@ -16,13 +16,13 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Bg" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" CornerRadius="5,0,0,5" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="Bg" Background="{StaticResource InputBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" CornerRadius="5,0,0,5" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Bg" Property="Background" Value="{StaticResource Accent}"/>
-                                <Setter TargetName="Bg" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                <Setter TargetName="Bg" Property="Background" Value="{StaticResource Primary}"/>
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{StaticResource Primary}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -33,13 +33,13 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Bg" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1,1,1,1" CornerRadius="0,5,5,0" Padding="{TemplateBinding Padding}" Margin="-1,0,0,0">
+                        <Border x:Name="Bg" Background="{StaticResource InputBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1,1,1,1" CornerRadius="0,5,5,0" Padding="{TemplateBinding Padding}" Margin="-1,0,0,0">
                             <ContentPresenter HorizontalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Bg" Property="Background" Value="{StaticResource Accent}"/>
-                                <Setter TargetName="Bg" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                <Setter TargetName="Bg" Property="Background" Value="{StaticResource Primary}"/>
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{StaticResource Primary}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>

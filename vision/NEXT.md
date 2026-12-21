@@ -662,6 +662,13 @@ deletes every dated subfolder under it, after a confirmation - this
 really is gone outright afterward, no Recycle Bin for the Recycle Bin's
 own fallback). Not implemented yet - UX-2 has not started.
 
+**Resolved (2026-12-21, `feat/ux-3-polish`):** implemented as planned
+above - the Storage page's own "App trash" card shows the combined size
+across `AppPaths.TrashDir` and every disk's own local `.uhp-trash`
+folder, with "Open" and "Empty" buttons (`MainWindow.xaml`'s
+`AppTrashCard`/`AppTrashSizeText`/`OpenAppTrashButton`/
+`EmptyAppTrashButton`).
+
 ## Open item (UX-2): unify how opening a VM's detail/console works between the tree and the main table
 
 Found manually (not in any automated check) while using the app after
@@ -1235,7 +1242,12 @@ Would need a small P/Invoke call per `Window` (`MainWindow`,
 (`SourceInitialized` or right after `Show`/`ShowDialog`), consistently
 across the whole app rather than one window at a time.
 
-## Open item: F2 inline rename in the Environment list - tried and reverted
+**Resolved (2026-12-21, `feat/dark-title-bars`, PR #47):** implemented
+as planned above - `DarkTitleBar.cs`'s `DwmSetWindowAttribute` P/Invoke,
+applied consistently from `App.xaml.cs` to every `Window` in the app
+(`MainWindow`, `ConsoleWindow`, every dialog), not one at a time.
+
+## Deferred item: F2 inline rename in the Environment list - tried and reverted, not currently planned
 
 Attempted for #37 (`feature/environment-naming`): `Window.PreviewKeyDown`
 selected the "Virtual Machines" node, then called `VmList.ScrollIntoView`
@@ -1267,6 +1279,14 @@ session's `finish.ps1` flakes already drove home for test failures,
 now confirmed to apply to UI behavior too. The Navigator tree's own
 VM nodes never got their own rename UI either, since the table's own
 inline edit never worked to begin with.
+
+**Deferred (2026-12-21, UX-3 triage):** moved out of the active open-
+item list rather than left as a bug still awaiting a fix attempt -
+`EnvironmentEditWindow`'s Name field remains the one way to rename an
+Environment, and that is considered acceptable for now. A future
+attempt would need a different mechanism than `DataGrid.BeginEdit`
+(confirmed not to work, twice, above) - not scheduled against any
+current or planned PR.
 
 ## Open item: DeveloperEditor's command preview is a second, simplified implementation
 
