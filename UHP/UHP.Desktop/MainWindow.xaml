@@ -48,7 +48,19 @@
                         <Ellipse Canvas.Left="0" Canvas.Top="0" Width="7" Height="7" Stroke="{StaticResource TextDim}" StrokeThickness="1.3"/>
                         <Line X1="6.3" Y1="6.3" X2="11" Y2="11" Stroke="{StaticResource TextDim}" StrokeThickness="1.5"/>
                     </Canvas>
-                    <TextBlock Text="Search" Margin="26,0,0,0" VerticalAlignment="Center"
+                    <!-- Matches SearchBox's own Padding exactly (UX-3
+                         follow-up, 2026-12-21): with Margin+
+                         VerticalAlignment="Center" instead, this
+                         placeholder measured bottom-flush against
+                         SearchBox's own bottom edge (UIA bounds ending
+                         exactly at the box's own bottom edge, not
+                         centered) rather than actually centered -
+                         confirmed by pixel capture, not just reading
+                         the XAML. Stretching to the same height and
+                         reusing the same Padding puts its text at the
+                         same vertical position the real typed text
+                         itself lands at. -->
+                    <TextBlock Text="Search" Padding="26,4,8,4" VerticalAlignment="Stretch"
                                Foreground="{StaticResource TextDim}" IsHitTestVisible="False">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
@@ -248,7 +260,7 @@
                         <Border DockPanel.Dock="Top" Background="{StaticResource PanelBg}" Padding="16,12"
                                 BorderBrush="{StaticResource CardBorder}" BorderThickness="0,0,0,1">
                             <StackPanel Orientation="Horizontal">
-                                <Button x:Name="NewButton" Content="＋ New Environment" Click="NewButton_Click" Background="{StaticResource Accent}" Foreground="White" BorderThickness="0"/>
+                                <Button x:Name="NewButton" Content="＋ New Environment" Click="NewButton_Click" Background="{StaticResource Primary}" Foreground="White" BorderThickness="0"/>
                                 <Button x:Name="StartButton" Content="▶  Power On" Click="StartButton_Click" Background="{StaticResource SuccessBg}"/>
                                 <!-- ToolTipService.ShowOnDisabled: WPF never
                                      shows a ToolTip on a disabled element by
@@ -394,7 +406,19 @@
                                     <Button Content="&#x2190; Environments" Click="DetailBackButton_Click" Margin="0,0,16,0"/>
                                     <Ellipse Width="10" Height="10" Fill="{Binding StatusBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                     <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                    <TextBlock Text="{Binding StatusText}" Foreground="{StaticResource TextDim}" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding StatusText}" Foreground="{StaticResource TextDim}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <!-- Type/architecture/engine badge
+                                         (Console.dc.html's own "Bare-metal
+                                         · riscv64 · QEMU") - UX-3 polish,
+                                         CornerRadius sized to this
+                                         Border's own ~16px height, not an
+                                         arbitrarily large one (see
+                                         NewEnvironmentTypeWindow's own
+                                         "Recommended" badge remarks for
+                                         why). -->
+                                    <Border Background="#262C38" CornerRadius="10" Padding="8,1" VerticalAlignment="Center" SnapsToDevicePixels="True">
+                                        <TextBlock Text="{Binding TypeBadgeText}" FontSize="10" Foreground="#C9D0DB"/>
+                                    </Border>
                                 </StackPanel>
                                 <!-- No DetailConsoleButton here any more - Console is its own
                                      tab below (see Console.dc.html's own header: Power On/Shut
@@ -854,7 +878,7 @@
                                              anything was ever clicked).
                                              Save now always needs an
                                              explicit click. -->
-                                        <Button x:Name="SettingsSaveButton" Content="Save" Click="SettingsSaveButton_Click"/>
+                                        <Button x:Name="SettingsSaveButton" Content="Save" Click="SettingsSaveButton_Click" Background="{StaticResource Primary}" Foreground="White" BorderThickness="0"/>
                                     </StackPanel>
                                 </Grid>
                             </TabItem>
@@ -1015,7 +1039,7 @@
                             <StackPanel>
                                 <TextBlock Text="Storage" FontSize="18" FontWeight="Bold" Margin="0,0,0,10"/>
                                 <StackPanel Orientation="Horizontal">
-                                    <Button x:Name="CreateDiskButton" Content="＋ Create disk..." Click="CreateDiskButton_Click" Background="{StaticResource Accent}" Foreground="White" BorderThickness="0"/>
+                                    <Button x:Name="CreateDiskButton" Content="＋ Create disk..." Click="CreateDiskButton_Click" Background="{StaticResource Primary}" Foreground="White" BorderThickness="0"/>
                                     <Button x:Name="AddExistingDiskButton" Content="Add existing disk..." Click="AddExistingDiskButton_Click"/>
                                     <Button x:Name="OpenDiskFolderButton" Content="Open folder" Click="OpenDiskFolderButton_Click"/>
                                     <!-- Un-registers only - never deletes the file (PR #7

@@ -28,7 +28,15 @@
              once the Developer editor (PR 4, item 3) exists; until then,
              creating a new UEFI Environment from here is not possible -
              see vision/NEXT.md. An existing one is still fully editable. -->
-        <Button x:Name="OperatingSystemButton" Click="OperatingSystemButton_Click" AutomationProperties.Name="New Operating system environment">
+        <!-- Accent border on the recommended card only (UX-3 polish,
+             Main.dc.html's own #3DA5F4 border on "Operating system" vs
+             #2C3340 on the other two) - the "Recommended" badge text
+             alone did not visually set this card apart from the other
+             two, which otherwise look identical. No Next button and no
+             step indicator added here - clicking a card still proceeds
+             immediately, unchanged. -->
+        <Button x:Name="OperatingSystemButton" Click="OperatingSystemButton_Click" AutomationProperties.Name="New Operating system environment"
+                BorderBrush="{StaticResource Accent}" BorderThickness="1.5">
             <StackPanel>
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="Operating system" FontWeight="Bold" FontSize="14"/>

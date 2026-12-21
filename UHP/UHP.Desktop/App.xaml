@@ -12,14 +12,33 @@
              repeated in each file's own Window.Resources. Both the values
              and the styles live here now, once. -->
         <SolidColorBrush x:Key="Accent" Color="#3DA5F4"/>
+        <!-- Separate from Accent (UX-3 polish): Accent stays only for
+             highlight/focus/links/selection (focus ring, hovered menu
+             item, selected list row, graph line) - a muted "primary
+             action" blue for the handful of actual call-to-action
+             buttons (New Environment, Save, a selected segmented
+             choice), matching vision/ux-design's own two-blue system
+             (#2272B5 primary vs #3DA5F4 accent) instead of reusing the
+             brighter accent color for both roles. -->
+        <SolidColorBrush x:Key="Primary" Color="#2272B5"/>
         <SolidColorBrush x:Key="WindowBg" Color="#181A1F"/>
         <SolidColorBrush x:Key="PanelBg" Color="#20232B"/>
         <SolidColorBrush x:Key="CardBg" Color="#252932"/>
+        <!-- Darker than CardBg/PanelBg on purpose (UX-3 polish) - an
+             input field (TextBox/ComboBox) should read as visually
+             "recessed" relative to a button or panel, the distinction
+             vision/ux-design/Classic.dc.html's own #12161D (inputs) vs
+             #1D222C (panels/buttons) makes; TextBox and Button
+             previously shared the same CardBg, losing that cue. -->
+        <SolidColorBrush x:Key="InputBg" Color="#12161D"/>
         <SolidColorBrush x:Key="CardBorder" Color="#343a46"/>
         <SolidColorBrush x:Key="SidebarBg" Color="#14161B"/>
         <SolidColorBrush x:Key="TextDim" Color="#8C93A3"/>
         <SolidColorBrush x:Key="ErrorText" Color="#E07070"/>
-        <SolidColorBrush x:Key="SuccessBg" Color="#2E6B3E"/>
+        <!-- #2E7D4F, not the previous #2E6B3E (UX-3 polish) - matches
+             vision/ux-design's own Power On green; the old value read
+             noticeably less saturated side by side with the mockups. -->
+        <SolidColorBrush x:Key="SuccessBg" Color="#2E7D4F"/>
         <SolidColorBrush x:Key="DangerBg" Color="#7A2E2E"/>
         <SolidColorBrush x:Key="StatusRunning" Color="#3FB950"/>
         <SolidColorBrush x:Key="StatusTransition" Color="#E0A530"/>
@@ -100,11 +119,59 @@
         </Style>
 
         <Style TargetType="TextBox">
-            <Setter Property="Background" Value="{StaticResource CardBg}"/>
+            <Setter Property="Background" Value="{StaticResource InputBg}"/>
             <Setter Property="Foreground" Value="#F1F1F1"/>
             <Setter Property="BorderBrush" Value="{StaticResource CardBorder}"/>
             <Setter Property="Padding" Value="4"/>
             <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+
+        <!-- No implicit CheckBox style at all previously - every plain
+             CheckBox in the app (ClassicEditor's own NetworkCheckBox,
+             DeveloperEditor's own GdbEnabledCheckBox/GdbWaitCheckBox)
+             fell back to WPF's stock light-chrome CheckBox against this
+             app's dark background (UX-3 polish, same class of bug the
+             ToggleButton style above was already added for). Checked
+             state uses Accent, not Primary - matches
+             vision/ux-design's own native checkboxes
+             (accent-color: #3DA5F4), not a call-to-action button. -->
+        <Style TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#F1F1F1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource SubtleFocusVisual}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="Box" Grid.Column="0" Width="16" Height="16" CornerRadius="3"
+                                    Background="{StaticResource InputBg}" BorderBrush="{StaticResource CardBorder}"
+                                    BorderThickness="1" VerticalAlignment="Center">
+                                <Path x:Name="Check" Data="M3,8.2 L6.6,11.8 L13.2,4" Stroke="White" StrokeThickness="1.8"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                      Visibility="Collapsed"/>
+                            </Border>
+                            <ContentPresenter Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{StaticResource Accent}"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Opacity" Value="0.85"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
         <Style TargetType="Label">
@@ -218,7 +285,7 @@
              TextElement.Foreground attached-property binding WPF uses for
              exactly this. -->
         <Style TargetType="ComboBox">
-            <Setter Property="Background" Value="{StaticResource CardBg}"/>
+            <Setter Property="Background" Value="{StaticResource InputBg}"/>
             <Setter Property="Foreground" Value="#F1F1F1"/>
             <Setter Property="BorderBrush" Value="{StaticResource CardBorder}"/>
             <Setter Property="Margin" Value="0,0,0,10"/>
@@ -265,7 +332,7 @@
                                    AllowsTransparency="True"
                                    Focusable="False"
                                    PopupAnimation="Slide">
-                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1"
+                                <Border Background="{StaticResource InputBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1"
                                         MaxHeight="{TemplateBinding MaxDropDownHeight}">
                                     <ScrollViewer SnapsToDevicePixels="True">
                                         <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
@@ -296,7 +363,7 @@
             </Setter>
         </Style>
         <Style TargetType="ComboBoxItem">
-            <Setter Property="Background" Value="{StaticResource CardBg}"/>
+            <Setter Property="Background" Value="{StaticResource InputBg}"/>
             <Setter Property="Foreground" Value="#F1F1F1"/>
             <Setter Property="Padding" Value="6,4"/>
             <Style.Triggers>

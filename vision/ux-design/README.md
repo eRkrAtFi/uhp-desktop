@@ -28,6 +28,11 @@ runtime, `support.js`, which is not included).
 - Classic OS users see only what a classic hypervisor asks for; everything else is automatic and visible as such, never hidden silently.
 - Developer modes show everything, but still with working defaults – nobody should have to know QEMU quirks (like `-bios none`) to run the template.
 - The command preview is read-only; the escape hatch is *Extra arguments*.
-- Visual language follows the current app: dark theme (#161A22 background, #1D222C panels, #2C3340 borders), accent #3DA5F4, primary button #2272B5, Power On green #2E7D4F.
+- Visual language follows the current app: dark theme (#181A1F window
+  background, #20232B/#252932 panels and cards, #343a46 borders, #12161D
+  input fields - these mockups' own hex values were a close
+  approximation, not a pixel-exact match, until UX-3 polish corrected
+  this line to the app's real `App.xaml` brushes), primary button
+  #2272B5, accent/focus/links #3DA5F4, Power On green #2E7D4F.
 
 Not in the mockups but part of the same phases: Reset UEFI also in the context menu, app-own dialogs instead of system MessageBox (Áno/Nie), F2 rename, Description field, 80x25 terminal for UEFI.
