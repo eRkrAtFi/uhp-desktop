@@ -53,6 +53,12 @@ NET_LIBS := -lws2_32 -liphlpapi
 NET_LIBS += -lwinmm
 else
 NET_LIBS :=
+# integration-compare's own diff <(...) <(...) is bash process
+# substitution - Debian/Ubuntu's default /bin/sh is dash, which
+# rejects it ("Syntax error: ( unexpected"). Whatever make already
+# resolves to on Windows handles it today without an explicit
+# override, so this stays POSIX-only.
+SHELL := /bin/bash
 endif
 
 # cpu.c's own FPU instructions (sqrt/fmin/fmax and float variants) are
