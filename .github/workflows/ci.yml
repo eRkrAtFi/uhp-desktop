@@ -251,6 +251,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc clang llvm lldb qemu-system-misc
 
+      # Diagnostic only, pending investigation: a previous run of this
+      # job had qemu-system-misc install cleanly (dpkg reported no
+      # errors) but `make compare` still got exit 127 ("command not
+      # found") invoking qemu-system-riscv64 - this step exists purely
+      # to see, in this job's own log, whether the binary is actually
+      # on PATH and runnable before the Makefile ever touches it.
+      - name: Diagnose qemu-system-riscv64 resolvability
+        run: |
+          command -v qemu-system-riscv64 || echo "not found on PATH"
+          dpkg -L qemu-system-misc | grep riscv64 || echo "not listed by dpkg -L qemu-system-misc"
+          qemu-system-riscv64 --version || echo "exit code: $?"
+
       - name: Build riscv-emu
         working-directory: riscv-emu
         run: make
