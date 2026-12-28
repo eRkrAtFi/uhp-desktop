@@ -350,6 +350,18 @@ jobs:
         run: make baremetal-hello
         shell: bash
 
+      # examples/attach-spin/spin.elf: UHP.SelfTest's own GDB
+      # live-attach-while-running scenario (#52) needs a guest that keeps
+      # running for a while, not hello.elf's own near-instant one - a
+      # guest that finishes in milliseconds can make GetGdbStatusText's
+      # own "running, can attach" window too short for even a 10ms poll
+      # to ever observe (confirmed directly during that PR's own manual
+      # verification).
+      - name: Build examples/attach-spin
+        working-directory: riscv-emu
+        run: make attach-spin
+        shell: bash
+
       - name: Cache guest images (Alpine minirootfs, Buildroot kernel+initramfs)
         uses: actions/cache@v4
         with:
