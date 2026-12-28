@@ -74,4 +74,21 @@ static inline int net_sockets_init(void)
 #endif
 }
 
+/* Sets a socket non-blocking (enable=1) or blocking (enable=0) - the
+ * portable form of a single ioctlsocket(..., FIONBIO, ...) call.
+ * gdbstub.c uses this for its listen socket (so main.c's own run loop
+ * can poll for a debugger attaching without ever blocking the guest);
+ * to force each newly-accepted client socket explicitly blocking
+ * regardless of what it happened to inherit from that listen socket
+ * (accept() does not guarantee this on every platform - confirmed
+ * directly to matter here); and, briefly, for the client socket while
+ * the target is actually running (so an asynchronous Ctrl-C can be
+ * polled for with a plain non-blocking recv() instead of select()) -
+ * see gdbstub.c's own remarks on all three. */
+static inline int sock_set_nonblocking(SOCKET s, int enable)
+{
+    u_long mode = enable ? 1 : 0;
+    return ioctlsocket(s, FIONBIO, &mode) == 0;
+}
+
 #endif /* RISCV_EMU_SOCKCOMPAT_H */

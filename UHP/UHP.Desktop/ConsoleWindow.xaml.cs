@@ -62,6 +62,7 @@ public partial class ConsoleWindow : Window
         {
             _source.StateChanged -= OnStateChanged;
             _source.ProcessExited -= OnProcessExited;
+            _source.StatsReceived -= OnStatsReceived;
             Terminal.Detach();
             Terminal.Dispose();
         };
@@ -81,6 +82,7 @@ public partial class ConsoleWindow : Window
         // does carry one.
         _source.StateChanged += OnStateChanged;
         _source.ProcessExited += OnProcessExited;
+        _source.StatsReceived += OnStatsReceived;
         RefreshState();
     }
 
@@ -95,6 +97,16 @@ public partial class ConsoleWindow : Window
         // its ProcessExited subscriber for why that ordering matters
         // here too (GetLastRunInfo must see the fresh file, not the
         // previous run's).
+        Dispatcher.Invoke(RefreshState);
+    }
+
+    // GDB status (attach/detach while running) never flips state, so
+    // OnStateChanged above never sees it - same reasoning as MainWindow's
+    // own ApplyStats call into RefreshConsoleTab, this tick is what keeps
+    // RefreshState's own GDB status banner live during a run.
+    private void OnStatsReceived(string vmId, VmStats stats)
+    {
+        if (vmId != _vm.Id) return;
         Dispatcher.Invoke(RefreshState);
     }
 
@@ -116,7 +128,11 @@ public partial class ConsoleWindow : Window
         ForceStopButton.IsEnabled = running;
         SendCtrlCButton.IsEnabled = running;
 
-        if (running && !noLiveConsole)
+        // GDB status (2026-12-28, #52) - same banner doubles as the GDB
+        // stub status display while running, same reasoning as
+        // MainWindow.RefreshConsoleTab's own identical change.
+        var gdbStatusText = running && !noLiveConsole ? _source.GetGdbStatusText(_vm) : null;
+        if (running && !noLiveConsole && gdbStatusText == null)
         {
             StoppedBannerBorder.Visibility = Visibility.Collapsed;
             return;
@@ -125,7 +141,7 @@ public partial class ConsoleWindow : Window
         StoppedBannerBorder.Visibility = Visibility.Visible;
         StoppedBannerText.Text = noLiveConsole
             ? "Live console is not available after reconnecting to a riscv-emu environment. Output and input resume on the next Power On."
-            : BuildStoppedText(_source.GetLastRunInfo(_vm));
+            : gdbStatusText ?? BuildStoppedText(_source.GetLastRunInfo(_vm));
     }
 
     // Same wording as MainWindow.RefreshConsoleTab's own ConsoleBannerText
