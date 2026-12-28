@@ -407,6 +407,17 @@ public partial class DeveloperEditor : UserControl
         var kind = SelectedWorkloadKind();
         var lines = new System.Collections.Generic.List<string>();
 
+        // Confirmed directly (2026-12-28): QEMU starts every hart/CPU at
+        // the ELF entry point under -bios none - a bare-metal ELF built
+        // without parking secondary harts itself runs once per hart,
+        // all racing on the same UART (the actual cause of UART
+        // byte-level corruption seen under -smp >= 2, not a QEMU bug).
+        // Only actionable for bare-metal ELF (Linux kernel/UEFI already
+        // bring up secondary CPUs properly via firmware/kernel code).
+        var cpuCount = int.TryParse(CpuBox.Text.Trim(), out var cpu) ? cpu : 1;
+        CpuSmpHintText.Visibility = kind == WorkloadKind.BareMetalElf && cpuCount > 1
+            ? Visibility.Visible : Visibility.Collapsed;
+
         if (isQemu)
         {
             var arch = ArchitectureCombo.SelectedItem as string ?? "x86_64";

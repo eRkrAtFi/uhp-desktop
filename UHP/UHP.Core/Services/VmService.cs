@@ -751,6 +751,8 @@ public class VmService : IVmService, IDisposable
 
     public bool IsWaitingForDebugger(EnvironmentConfig vm) => _engines.GetFor(vm).IsWaitingForDebugger(vm.Id);
 
+    public string? GetGdbStatusText(EnvironmentConfig vm) => _engines.GetFor(vm).GetGdbStatusText(vm.Id);
+
     public bool TryReattach(EnvironmentConfig vm) => _engines.GetFor(vm).TryReattach(vm);
 
     private async Task PollStatsAsync()

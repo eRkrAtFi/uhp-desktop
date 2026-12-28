@@ -170,6 +170,11 @@ public interface IVmService : IConsoleSource, IDisposable
     /// read it directly without waiting on that ~2s tick.</summary>
     bool IsWaitingForDebugger(EnvironmentConfig vm);
 
+    /// <summary>See IEngine.GetGdbStatusText's own remarks - a short
+    /// status line meant for a banner above the Console tab, not for the
+    /// Console tab's own buffer.</summary>
+    string? GetGdbStatusText(EnvironmentConfig vm);
+
     /// <summary>"Reset UEFI variables" (EnvironmentDetail, roadmap item 4) -
     /// deletes this Environment's own NVRAM file so the next Start copies
     /// a fresh one from Firmware.UefiVarsTemplatePath again. Refuses while

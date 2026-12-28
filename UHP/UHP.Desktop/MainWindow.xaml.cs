@@ -1044,7 +1044,16 @@ public partial class MainWindow : Window
         // just be wasted work. The console preview needs no equivalent
         // call here - ConsolePreviewTerminal streams live on its own via
         // OutputReceived once Attach wires it, independent of this timer.
-        if (vmId == _detailVmId) RedrawCpuHistory(vmId);
+        if (vmId == _detailVmId)
+        {
+            RedrawCpuHistory(vmId);
+            // GDB status (attach/detach while running) never flips
+            // RiscvEmuRunState, so RefreshRunStates' own StateChanged
+            // trigger never sees it - this tick is the only thing that
+            // keeps the Console tab's GDB status banner (RefreshConsoleTab's
+            // own GetGdbStatusText read) live during a run.
+            RefreshConsoleTab();
+        }
     }
 
     // Which VM (if any) the detail page is currently showing - set by
@@ -1088,10 +1097,17 @@ public partial class MainWindow : Window
         ConsoleLastRunText.Text = BuildLastRunText(lastRun);
         ConsoleLastRunText.Visibility = !running && lastRun != null ? Visibility.Visible : Visibility.Collapsed;
 
-        ConsoleBannerBorder.Visibility = running && !noLiveConsole ? Visibility.Collapsed : Visibility.Visible;
+        // GDB status (2026-12-28, #52): while running, this banner also
+        // doubles as the one place riscv-emu's own GDB stub state is shown -
+        // see RiscvEmuProcessManager.ReadStderrAsync's own remarks for why
+        // that state is never written into DetailConsoleTerminal's own
+        // buffer directly (it used to be, and raced with the guest's own
+        // UART output there).
+        var gdbStatusText = running ? _vmService.GetGdbStatusText(item.Config) : null;
+        ConsoleBannerBorder.Visibility = running && !noLiveConsole && gdbStatusText == null ? Visibility.Collapsed : Visibility.Visible;
         ConsoleBannerText.Text = noLiveConsole
             ? "Live console is not available after reconnecting to a riscv-emu environment. Output and input resume on the next Power On."
-            : running ? "" : lastRun != null
+            : running ? gdbStatusText ?? "" : lastRun != null
                 ? "Stopped - showing the output of the last run (read-only). Power On starts a new run and opens here automatically."
                 : "Stopped - never run yet.";
     }
