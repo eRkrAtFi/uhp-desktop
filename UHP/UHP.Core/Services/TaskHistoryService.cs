@@ -63,6 +63,18 @@ public class TaskHistoryService : ITaskHistory
         Changed?.Invoke();
     }
 
+    public void UpdateTaskProgress(string id, string progressText)
+    {
+        lock (_lock)
+        {
+            var record = _records.FirstOrDefault(r => r.Id == id);
+            if (record == null || record.Completed != null) return;
+            record.Result = progressText;
+            TaskHistoryStore.Save(_records);
+        }
+        Changed?.Invoke();
+    }
+
     public void RecordInstant(string name, string target, bool success, string result) =>
         RecordInstant(name, target, success ? "Succeeded" : "Failed", result);
 

@@ -142,6 +142,13 @@ public class VmService : IVmService, IDisposable
     private readonly Dictionary<string, DateTime> _runStartedAt = new();
     private readonly object _runStartedAtLock = new();
 
+    // This run's own "Power On" Recent Tasks row id, for however long
+    // StartAsync is actually in flight - what routes each engine's own
+    // StartProgress(vmId, message) into TaskHistory.UpdateTaskProgress
+    // for the right row, since StartProgress itself only carries vmId.
+    private readonly Dictionary<string, string> _activeStartTaskIds = new();
+    private readonly object _activeStartTaskIdsLock = new();
+
     public VmService()
     {
         _engines = new EngineRegistry(_qemu, _riscv);
@@ -180,6 +187,12 @@ public class VmService : IVmService, IDisposable
             // RunToCompletion helper does exactly this) can never again
             // observe Stopped before this save has actually happened.
             engine.BeforeStopped += SaveLastRunInfo;
+            engine.StartProgress += (vmId, message) =>
+            {
+                string? taskId;
+                lock (_activeStartTaskIdsLock) _activeStartTaskIds.TryGetValue(vmId, out taskId);
+                if (taskId != null) _history.UpdateTaskProgress(taskId, message);
+            };
         }
         // fix/recycle-bin-verify's own shared notification point - see
         // RecycleFallbackNotice's own remarks. Subscribed exactly once per
@@ -579,6 +592,7 @@ public class VmService : IVmService, IDisposable
         // UHP.SelfTest's dedicated test for this.
         if (!TryBeginAction(vm.Id, "Power On")) return new StartResult(StartOutcome.Failed, "Another action is already in progress for this VM.");
         var taskId = _history.BeginTask("Power On", vm.Name);
+        lock (_activeStartTaskIdsLock) _activeStartTaskIds[vm.Id] = taskId;
         try
         {
             // A fresh run's own boot log, not whatever was left over from
@@ -620,7 +634,11 @@ public class VmService : IVmService, IDisposable
             _history.CompleteTask(taskId, result.Outcome != StartOutcome.Failed, result.Message);
             return result;
         }
-        finally { EndAction(vm.Id); }
+        finally
+        {
+            lock (_activeStartTaskIdsLock) _activeStartTaskIds.Remove(vm.Id);
+            EndAction(vm.Id);
+        }
     }
 
     public async Task<ShutdownResult> ShutdownAsync(EnvironmentConfig vm, AppSettings settings)

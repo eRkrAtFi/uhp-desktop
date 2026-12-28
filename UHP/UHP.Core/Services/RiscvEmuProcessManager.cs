@@ -188,8 +188,15 @@ public class RiscvEmuProcessManager : IEngine
         _ => VmState.Stopped,
     };
 
-    public Task<StartResult> StartAsync(EnvironmentConfig vm, AppSettings settings) =>
-        Task.FromResult(Start(vm, settings.RiscvEmuDir));
+    public Task<StartResult> StartAsync(EnvironmentConfig vm, AppSettings settings)
+    {
+        // No comparable multi-second wait exists here (unlike QEMU's own
+        // QMP/console/chardev retry loops) - fired once, immediately, only
+        // so Recent Tasks' "Power On" row shows something other than the
+        // generic "Running..." placeholder for the brief moment this takes.
+        StartProgress?.Invoke(vm.Id, "Starting...");
+        return Task.FromResult(Start(vm, settings.RiscvEmuDir));
+    }
 
     public Task<ShutdownResult> ShutdownAsync(EnvironmentConfig vm, AppSettings settings) =>
         ShutdownGracefullyAsync(vm, TimeSpan.FromSeconds(Math.Max(1, settings.RiscvShutdownTimeoutSeconds)));
@@ -246,6 +253,7 @@ public class RiscvEmuProcessManager : IEngine
     public event Action<string, RiscvEmuStats>? StatsReceived;
     public event Action<string>? ProcessExited;
     public event Action<string>? BeforeStopped;
+    public event Action<string, string>? StartProgress;
 
     public RiscvEmuRunState GetState(string vmId) =>
         _running.TryGetValue(vmId, out var r) ? r.State : RiscvEmuRunState.Stopped;
