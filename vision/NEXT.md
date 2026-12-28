@@ -931,6 +931,109 @@ Next reproduction will have real, non-masked, per-run data to actually
 answer the EOF-vs-exception (and, if exception, which `SocketError`)
 question above - no further code change needed first.
 
+**Resolved (2026-12-28, `fix/qemu-console-logfile`)**: the "new
+hypothesis" above was exactly right, now confirmed directly rather
+than inferred - a real CI run on PR #52 (`feat/riscv-emu-gdb-live-
+attach`, run
+[52332948270](https://github.com/eRkrAtFi/uhp-desktop/actions/runs/52332948270))
+logged `VmProcessManager.PumpAsync`'s own (by-then-already-improved)
+exception detail: `IOException ... "forcibly closed by the remote
+host"` after only ~48 of the guest's real bytes - QEMU's own process
+tearing down fast enough to RST the socket, with Windows discarding
+whatever was still sitting unread in this app's own receive buffer, on
+a guest (`hello.elf`) that finishes in well under a second. Fix:
+`VmProcessManager.BuildArguments` now also passes QEMU's own
+`-chardev ...,logfile=<AppPaths.ConsoleRawLogsDir>/<vmId>.raw,
+logappend=off` - QEMU writes the guest's serial bytes there directly,
+bypassing the TCP socket (and its RST) entirely. `OnProcessExited`
+reads this file back once the live pump finishes and dispatches
+whatever it has beyond what the live pump already captured through
+`OutputReceived`, so both the live console buffer and the persisted
+last-run snapshot end up complete either way. Deleted before every
+fresh `Start` (never left to grow across runs of the same
+Environment); skipped entirely for a `TryReattach`-ed run, where the
+live pump's own byte count no longer lines up with an offset into this
+file (see `RunningVm.WasReattached`'s own remarks) - a reattached run
+missing its pre-reattach history is a separate, pre-existing
+limitation, not something this fix changes either way.
+
+**A second, non-obvious bug surfaced while building this fix, also
+now handled**: QEMU's own chardev `logfile` tap does not write the
+exact same bytes the TCP socket delivers - confirmed directly,
+byte-for-byte, by comparing a real run's own logfile against that same
+run's own live-captured buffer: `"count=4\r\n"` on the live socket
+became `"count=4\r\r\n"` in the logfile, for every single line, not
+just the first draft of this fix's own naive byte-offset slicing
+duplicated a few bytes at the very end of an otherwise-complete run
+(`"count=4\nt=4\n"`) - the extra tail came from this formatting
+mismatch shifting the slice point, not from any reattach/race logic
+being wrong. `VmProcessManager.NormalizeConsoleLogFileBytes` collapses
+QEMU's own extra `\r` back out before the byte-offset comparison ever
+runs. See `UHP.SelfTest/Program.cs`'s own new checks (QEMU console
+capture section) for the regression coverage, and this PR's own
+"Decisions to review" for how far that normalization's own assumptions
+were checked.
+
+**Since then (2026-12-28, later the same day, same PR)**: the
+chardev-`logfile=` fix above was itself replaced, not kept as a
+fallback. Investigating the console logfile's own unbounded disk-
+growth risk (a separate, later ask on this same PR) led to testing the
+RST-recovery read with a long, diacritic-containing data-directory
+path, which surfaced actual byte-level corruption in the recovered
+output (`"Hello from bare-metal RISC-V"` came back as `"eelo flro
+bare-metal RISC-Vm"`) - not just the already-known-and-handled extra
+`\r` noted below. Confirmed directly, in order: (1) not a two-writer
+race on this app's own side - a single `qemu-system-riscv64w.exe`
+invocation with no UHP code involved at all reproduced the same kind
+of corruption; (2) not a guest-side UART transmit overrun either -
+`examples/baremetal-hello/hello.c` was changed to poll `LSR.THRE`
+before every write to `THR`, rebuilt, and retested the same way, with
+no change in outcome, because QEMU's own 16550 model reports `THRE`
+available effectively instantly. The corruption is therefore intrinsic
+to QEMU 11.1.0's own chardev fan-out between a live socket and a
+`logfile=` tap on Windows, for this exact fast-output pattern - not
+fixable from this app's own side. Replaced with `-no-shutdown`:
+`VmProcessManager.BuildArguments` no longer passes `logfile=` at all;
+QEMU is instead told never to exit the process on its own, so a guest
+shutdown request only pauses the machine (confirmed directly to still
+carry the guest's own pass/fail exit code through to the real process
+exit once this app itself asks QEMU to quit) until
+`VmProcessManager.WatchForGuestShutdownAsync` has let the console pump
+fully drain the still-open socket. `NormalizeConsoleLogFileBytes`,
+`FillMissingConsoleOutputFromLogFile`, and `AppPaths.ConsoleRawLogsDir`
+were all removed outright along with it - there is no socket RST left
+to recover from after the fact any more, so there is nothing left for
+any of that code to do.
+
+**Correction, same day, same PR**: the paragraph above's own conclusion
+("intrinsic to QEMU 11.1.0's own chardev fan-out... not fixable from
+this app's own side") was wrong about *why* the corruption happened,
+even though `-no-shutdown` itself was still the right fix for the
+separate RST-loss problem. Live-UI-testing the `-no-shutdown` fix with
+a VM configured for `CpuCores = 2` (an ordinary, user-facing setting)
+still showed the same kind of scrambled output on the still-open live
+socket, with no RST involved at all - `-no-shutdown` cannot have been
+masking this, since the corruption reproduced independent of it.
+Standalone, UHP-free testing confirmed the real cause directly: on
+RISC-V `virt` with `-bios none`, QEMU starts *every* hart at the ELF's
+own entry point - there is no firmware to park secondary ones first.
+`examples/baremetal-hello/start.S` ran on every hart, so `-smp 2` ran
+two live copies of the same program, both writing to the same UART at
+once (`0/8` corrupted at `-smp 1`, `8/8` at `-smp 2`, in a direct,
+no-UHP repro). Not a QEMU bug, and not fixable from the host side at
+all - fixed by parking every hart but 0 (`mhartid != 0`) in a `wfi`
+loop in both `examples/baremetal-hello/start.S` and
+`examples/attach-spin/start.S`, confirmed clean afterward at `-smp 2`
+(8/8) and `-smp 4` (4/4). `riscv-emu` only ever models one hart, which
+is why this never showed up there. CPU count itself is intentionally
+left unclamped for bare-metal ELF - `DeveloperEditor`'s own CPU field
+shows an inline note instead when `CpuCores > 1` for that workload
+type, since this is a property of the guest program, not something
+UHP can safely guess is wrong for every bare-metal ELF a user might
+bring. `UHP.SelfTest`'s own 20-runs-in-a-row regression check (added
+for the RST-loss fix above) got an `-smp 2` sibling, 8 runs, to guard
+this specific failure mode too.
+
 ## Known issue: riscv-emu's own stderr diagnostics can interleave mid-stream into the guest's UART output (product bug, not a SelfTest artifact)
 
 Observed 2026-12-17 via `finish.ps1` on `fix/ux2-polish` (commit

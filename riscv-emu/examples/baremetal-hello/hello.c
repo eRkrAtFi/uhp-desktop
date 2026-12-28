@@ -22,6 +22,23 @@
 static volatile uint8_t *const uart = (volatile uint8_t *)UART_BASE;
 static volatile uint32_t *const testdev = (volatile uint32_t *)TESTDEV_BASE;
 
+#define UART_LSR_OFFSET 5
+#define UART_LSR_THRE   0x20u
+
+// A real 16550's THR holds exactly one pending byte - writing a second
+// one before the first has actually been transmitted (LSR.THRE, bit 5,
+// back to 1) silently overwrites/scrambles it rather than queueing it.
+// riscv-emu's own UART always reports THRE set (see devices.c's own
+// uart_read, offset 5), so this wait is a no-op there, but real QEMU's
+// 16550 model does not accept a byte the instant the previous one was
+// written - confirmed directly (2026-12-28): this program's own output,
+// captured straight from QEMU's own chardev logfile= tap with no
+// polling here at all, came back with characters transposed/dropped
+// ("Hello from" -> "eello fro") in a different place every run, on a
+// single QEMU process with no other writer involved - a transmit
+// overrun, not a logging/recovery bug on the app side.
+static void wait_for_thre(void) { while (!(uart[UART_LSR_OFFSET] & UART_LSR_THRE)) {} }
+
 // A real guest OS's tty layer translates its own internal '\n' to
 // "\r\n" on the way out (onlcr) before anything reaches the physical
 // UART - this program writes straight to the UART register with no
@@ -31,7 +48,12 @@ static volatile uint32_t *const testdev = (volatile uint32_t *)TESTDEV_BASE;
 // keeps every puts_ call site above as plain '\n' - the usual,
 // readable convention - rather than requiring "\r\n" to be spelled out
 // by hand at every call site, which is exactly how this bug happened.
-static void putc_(char c) { if (c == '\n') *uart = '\r'; *uart = (uint8_t)c; }
+static void putc_(char c)
+{
+    if (c == '\n') { wait_for_thre(); *uart = '\r'; }
+    wait_for_thre();
+    *uart = (uint8_t)c;
+}
 static void puts_(const char *s) { while (*s) putc_(*s++); }
 
 static void put_u32(uint32_t v)

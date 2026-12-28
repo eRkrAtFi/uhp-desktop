@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using UHP.Core.Models;
 
@@ -61,7 +62,14 @@ public class RunningVm
     /// OutputReceived first, instead of being silently discarded by an
     /// immediate Dispose racing against PumpAsync's own pending
     /// ReadAsync.</summary>
-    public Task? ConsolePumpTask { get; set; }
+    public Task<long>? ConsolePumpTask { get; set; }
+
+    /// <summary>True once this RunningVm was reconnected via TryReattach
+    /// rather than started fresh by this app instance - TryReattach
+    /// starts its own fresh WatchForGuestShutdownAsync for it either way,
+    /// since the original app instance's own watcher (if any) is long
+    /// gone by the time a reattach happens.</summary>
+    public bool WasReattached { get; set; }
 
     /// <summary>Set when this VM was started with Display == "vnc" - QEMU
     /// was given "-display none -vnc 127.0.0.1:&lt;port - 5900&gt;" instead of
@@ -667,6 +675,7 @@ public class VmProcessManager : IEngine
 
         running.State = VmRunState.Running;
         StateChanged?.Invoke();
+        _ = WatchForGuestShutdownAsync(vm.Id, qmpPort, process);
         return new StartResult(StartOutcome.Started, "Started." + vncSuffix);
     }
 
@@ -866,7 +875,9 @@ public class VmProcessManager : IEngine
         }
     }
 
-    private async Task PumpAsync(string vmId, Stream stream)
+    /// <summary>Returns the total byte count actually dispatched through
+    /// OutputReceived.</summary>
+    private async Task<long> PumpAsync(string vmId, Stream stream)
     {
         var buffer = new byte[4096];
         long totalBytes = 0;
@@ -899,10 +910,23 @@ public class VmProcessManager : IEngine
             // pump took 50ms to resolve after process-exit where every
             // other run's took 0ms, and this exact catch block previously
             // had no way to say whether that 50ms ended in a clean EOF or
-            // an exception, let alone which one.
+            // an exception, let alone which one. This is exactly the RST
+            // case an earlier fix/qemu-console-logfile attempt tried to
+            // recover from after the fact (reading a QEMU chardev logfile=
+            // tap back once the process exited) - abandoned once that
+            // recovery was confirmed to return actively corrupted data,
+            // not just missing data (a QEMU-internal bug, not anything on
+            // this app's own side - see BuildArguments' own "-no-shutdown"
+            // remarks). The actual fix instead keeps QEMU's own process
+            // alive long enough (WatchForGuestShutdownAsync) that this
+            // RST never happens in the first place - whatever was still
+            // unread in the OS receive buffer at this point is gone for
+            // good from this socket either way, there is just nothing
+            // left unread by the time it closes now.
             var socketError = (ex as SocketException)?.SocketErrorCode;
             EngineLogService.AppendLine(vmId, $"VmProcessManager.PumpAsync: console pump ended via exception after {totalBytes} byte(s) total - {ex.GetType().Name}: {ex.Message}" + (socketError != null ? $" (SocketErrorCode={socketError})" : "") + ".");
         }
+        return totalBytes;
     }
 
     /// <summary>Immediately ends the QEMU process. Equivalent to pulling the
@@ -1044,9 +1068,13 @@ public class VmProcessManager : IEngine
                 var winner = await Task.WhenAny(running.ConsolePumpTask, Task.Delay(TimeSpan.FromSeconds(10)));
                 sw.Stop();
                 if (winner != running.ConsolePumpTask)
+                {
                     EngineLogService.AppendLine(vmId, $"VmProcessManager.OnProcessExited: console pump did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
+                }
                 else
+                {
                     EngineLogService.AppendLine(vmId, $"VmProcessManager.OnProcessExited: console pump finished {sw.ElapsedMilliseconds} ms after the process exited.");
+                }
             }
 
             // SafeEventInvoke, not a plain ?.Invoke - this is the exact
@@ -1073,6 +1101,98 @@ public class VmProcessManager : IEngine
         // against.
         SafeEventInvoke.Invoke(StateChanged, nameof(StateChanged));
         SafeEventInvoke.Invoke(ProcessExited, vmId, nameof(ProcessExited));
+    }
+
+    /// <summary>How often WatchForGuestShutdownAsync polls QMP's own
+    /// query-status while a VM is running, looking for "shutdown" -
+    /// frequent enough that a guest stopping is reflected promptly
+    /// (imperceptible to a person watching the UI), without reconnecting
+    /// or round-tripping QMP so often it could plausibly matter for a VM
+    /// that stays up for hours.</summary>
+    private const int ShutdownPollIntervalMs = 150;
+
+    /// <summary>How long WatchForGuestShutdownAsync waits after first
+    /// seeing "shutdown" before actually asking QEMU to quit - the
+    /// guest's own vCPUs are already halted at that point (query-status
+    /// says so), so no more console bytes can ever arrive after this;
+    /// this is purely a safety margin for whatever QEMU already wrote
+    /// into the OS socket send buffer to actually reach this app's own
+    /// pump over loopback TCP, which is normally a matter of microseconds,
+    /// not milliseconds.</summary>
+    private const int ShutdownDrainGraceMs = 300;
+
+    /// <summary>fix/qemu-console-logfile: the real fix for a fast-exiting
+    /// guest losing its own last console bytes to an RST - see
+    /// BuildArguments' own "-no-shutdown" remarks for why an earlier
+    /// approach (reading a QEMU chardev logfile= tap back after the
+    /// process exited) was abandoned instead of kept as a fallback: it
+    /// recovered actively wrong (corrupted) data, not just missing data,
+    /// confirmed directly to be a QEMU-internal chardev fan-out bug, not
+    /// anything on this app's own side. With "-no-shutdown" in effect, a
+    /// guest shutdown request only pauses the machine (QMP query-status
+    /// reports "shutdown") rather than ending the process - this loop
+    /// notices that, waits long enough for the console pump to finish
+    /// draining the now-permanently-quiet socket, and only then actually
+    /// quits QEMU itself (QuitViaQmpAsync), so OnProcessExited's own
+    /// process.Exited handler still fires exactly as before, just later
+    /// and with nothing left to lose by the time it does. A guest reboot
+    /// (sifive_test's own RESET pattern, or any other) never reaches
+    /// "shutdown" at all - confirmed directly, 2026-12-28, as a
+    /// completely separate "RESET" QMP event - so this loop simply never
+    /// fires for one and keeps polling. Stops on its own, without any
+    /// explicit cancellation, once the process it was watching has
+    /// actually exited (via this method's own quit call, Force Stop, or
+    /// any other reason) - a later Start for the same vmId creates a new
+    /// RunningVm with its own new watcher, never reusing this one.</summary>
+    private async Task WatchForGuestShutdownAsync(string vmId, int qmpPort, Process process)
+    {
+        try
+        {
+            while (!process.HasExited)
+            {
+                await Task.Delay(ShutdownPollIntervalMs);
+                if (process.HasExited) return;
+
+                // A fresh connection per poll, used once and disposed
+                // immediately - the same pattern every other QMP caller in
+                // this class already uses (QueryGuestStatusAsync,
+                // QuitViaQmpAsync, StopGracefullyAsync, ...), not a
+                // connection held open for this VM's entire session. Tried
+                // the latter first; it made QuitViaQmpAsync itself hang
+                // for a concurrently-running VM in UHP.SelfTest's own
+                // NVRAM-persistence check (confirmed directly, 2026-12-28:
+                // that VM's own QEMU process was still alive 10+ seconds
+                // after a clean-quit request, something no code change on
+                // the quitting side explains) - this QEMU build's own QMP
+                // server evidently does not expect a second, long-lived
+                // client connection to coexist cleanly with the
+                // short-lived ones every other caller already relies on.
+                string status;
+                try
+                {
+                    await using var qmp = new QmpClient();
+                    await qmp.ConnectAsync(qmpPort);
+                    status = await qmp.QueryStatusAsync();
+                }
+                catch (Exception)
+                {
+                    // Transient (QEMU momentarily busy, or this exact poll
+                    // lost a race against the process actually exiting a
+                    // moment ago) - the loop condition re-checks HasExited
+                    // on the very next iteration either way.
+                    continue;
+                }
+                if (status != "shutdown") continue;
+
+                await Task.Delay(ShutdownDrainGraceMs);
+                if (!process.HasExited) await QuitViaQmpAsync(vmId);
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            EngineLogService.AppendLine(vmId, $"VmProcessManager.WatchForGuestShutdownAsync: stopped watching - {ex.GetType().Name}: {ex.Message}.");
+        }
     }
 
     /// <summary>The real OS exit code of this VM's last run, or null if it
@@ -1218,6 +1338,7 @@ public class VmProcessManager : IEngine
             ConsoleMode = state.ConsolePort.HasValue,
             ConsolePort = state.ConsolePort,
             ConsoleClient = consoleClient,
+            WasReattached = true,
             VncPort = state.VncPort,
             GdbPort = state.GdbPort,
             IsUefiProfile = HasUefiProfile(vm),
@@ -1247,6 +1368,13 @@ public class VmProcessManager : IEngine
         }
 
         StateChanged?.Invoke();
+        // The original app instance's own WatchForGuestShutdownAsync (if
+        // this process even had one - TryReattach also covers a process
+        // this app never started at all) is long gone by the time a
+        // reattach happens; this instance needs its own, same as a fresh
+        // Start gets, or a guest shutdown after a reattach would leave
+        // QEMU paused in "shutdown" forever with nobody left to quit it.
+        _ = WatchForGuestShutdownAsync(vm.Id, running.QmpPort, process);
         return true;
     }
 
@@ -1588,6 +1716,38 @@ public class VmProcessManager : IEngine
             // connected in 10+ seconds of trying - not a slow QMP, a guest
             // that could never be seen running before it was already gone.
             "-S",
+            // fix/qemu-console-logfile: the actual fix for an RST losing a
+            // fast-exiting guest's own last console bytes (confirmed
+            // directly, 2026-12-28: Winsock discards unread data on an
+            // RST, which a fast guest's own process exit triggers the
+            // instant QEMU closes the socket). Replaces an earlier
+            // approach (a QEMU chardev "logfile=" tap read back after
+            // exit) that turned out to recover actively WRONG data, not
+            // just missing data - confirmed directly, same date, via a
+            // standalone QEMU invocation with no UHP code involved at all
+            // (no retry logic, no second writer): QEMU 11.1.0's own
+            // chardev fan-out between a live socket and a logfile tap
+            // corrupts (duplicates/transposes) bytes under this exact
+            // fast-output pattern, and a guest-side UART-discipline fix
+            // (polling LSR.THRE before every THR write, see examples/
+            // baremetal-hello/hello.c's own wait_for_thre) did not help
+            // either - QEMU's 16550 model reports THRE as available
+            // effectively instantly, so the corruption is not a guest
+            // transmit overrun. "-no-shutdown" instead stops QEMU from
+            // ever exiting the process on its own at all: a guest
+            // shutdown request (ACPI power-down, the sifive_test
+            // finisher, semihosting exit, ...) now only pauses the
+            // machine (QMP query-status reports "shutdown", confirmed
+            // directly to carry the guest's own pass/fail exit code
+            // through to the real process exit code once this app itself
+            // asks QEMU to "quit" - see WatchForGuestShutdownAsync) -
+            // the socket is never closed out from under a pump that has
+            // not finished draining it yet, so there is no RST left to
+            // recover from in the first place. A guest-initiated reboot
+            // (the sifive_test RESET pattern, or any other) is a
+            // completely separate QMP event ("RESET", not "SHUTDOWN")
+            // and is unaffected - confirmed directly, same date.
+            "-no-shutdown",
         };
 
         // Several architectures have no usable default machine type/firmware
@@ -1655,7 +1815,8 @@ public class VmProcessManager : IEngine
             // to multiplex onto this same chardev; QMP (above) is this
             // app's only control channel either way.
             args.Add("-display"); args.Add("none");
-            args.Add("-chardev"); args.Add($"socket,id=consolesock,host=127.0.0.1,port={consolePort},server=on,wait=off");
+            var chardev = $"socket,id=consolesock,host=127.0.0.1,port={consolePort},server=on,wait=off";
+            args.Add("-chardev"); args.Add(chardev);
             args.Add("-serial"); args.Add("chardev:consolesock");
             args.Add("-monitor"); args.Add("none");
         }

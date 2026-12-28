@@ -1843,6 +1843,65 @@ Console.WriteLine("\n--- EnvironmentStore: a riscv-emu VM saved before MemoryMB 
     }
 }
 
+Console.WriteLine("\n--- fix/migration-quarantine: a new-shape (Platform/Workload/Debug) file missing SchemaVersion must be quarantined, never run through the legacy migration ---");
+{
+    // Deliberately NOT the flat LegacyVmConfig shape the previous test
+    // block above exercises - a real, fully current-shape EnvironmentConfig
+    // (Platform/Firmware/Workload/Debug all present, non-default values
+    // in each) serialized, then with ONLY its own "SchemaVersion"
+    // property stripped out afterward - exactly what a hand-edited,
+    // half-written, or otherwise corrupted current-shape file on disk
+    // would look like. Before this fix, EnvironmentStore.LoadOne treated
+    // "no SchemaVersion property" as schemaVersion 0 unconditionally and
+    // handed this straight to EnvironmentMigration.MigrateFromJson, which
+    // deserializes it as the old flat LegacyVmConfig - every field below
+    // would have silently become that class's own hardcoded default
+    // (MemoryMB 2048, CpuCores 2, DiskPath "", ...) and the real file on
+    // disk would have been overwritten with a near-empty, wrong
+    // EnvironmentConfig built from those defaults.
+    var store = new EnvironmentStore();
+    var quarantineId = $"selftest-quarantine-new-shape-{Guid.NewGuid():N}";
+    var quarantinePath = Path.Combine(AppPaths.VmsDir, quarantineId + ".json");
+    var quarantineBakPath = quarantinePath + ".bak";
+    var originalEnv = new EnvironmentConfig
+    {
+        Id = quarantineId,
+        Name = "selftest-quarantine-new-shape",
+        EngineId = "Qemu",
+        Platform = new Platform { MemoryMB = 9191, CpuCores = 7 },
+        Workload = new Workload { DiskPath = @"C:\selftest-quarantine-new-shape\disk.qcow2" },
+        SchemaVersion = EnvironmentMigration.CurrentSchemaVersion,
+    };
+    var fullJson = System.Text.Json.JsonSerializer.Serialize(originalEnv, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+    var withoutSchemaVersionNode = System.Text.Json.Nodes.JsonNode.Parse(fullJson)!.AsObject();
+    withoutSchemaVersionNode.Remove(nameof(EnvironmentConfig.SchemaVersion));
+    var quarantineJson = withoutSchemaVersionNode.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+    try
+    {
+        Directory.CreateDirectory(AppPaths.VmsDir);
+        File.WriteAllText(quarantinePath, quarantineJson);
+        Check(!quarantineJson.Contains("SchemaVersion"), true, "the test file itself genuinely has no SchemaVersion property (sanity check on the test setup, not the fix)");
+
+        var loaded = store.LoadAll();
+        Check(loaded.Any(v => v.Id == quarantineId), false, "the quarantined Environment is NOT in the loaded list - never loaded, migrated, or exposed as usable");
+        Check(File.ReadAllText(quarantinePath) == quarantineJson, true, "the original file on disk is byte-for-byte unchanged - 'not loaded, not changed, not deleted'");
+        Check(File.Exists(quarantineBakPath), true, "a diagnostic .bak copy was made alongside the original (AtomicFile.QuarantineCorruptFile)");
+        Check(store.LastQuarantinedFiles.Contains(quarantinePath), true, "EnvironmentStore.LastQuarantinedFiles reports this exact file, for the UI to surface");
+
+        // Loading again must behave identically, not throw or escalate
+        // into something worse the second time around (e.g. the .bak
+        // copy itself ever being mistaken for a loadable config).
+        var loadedAgain = store.LoadAll();
+        Check(loadedAgain.Any(v => v.Id == quarantineId), false, "a second LoadAll() still does not load it");
+        Check(File.ReadAllText(quarantinePath) == quarantineJson, true, "a second LoadAll() still leaves the original file byte-for-byte unchanged");
+    }
+    finally
+    {
+        try { File.Delete(quarantinePath); } catch { }
+        try { File.Delete(quarantineBakPath); } catch { }
+    }
+}
+
 Console.WriteLine("\n--- EnvironmentMigration.MigrateV1ToV2: QEMU's -kernel/-initrd/-append extracted out of ExtraArgs (v0.4.1) ---");
 {
     // Direct unit-style check first: a quoted path with spaces, and
@@ -2585,6 +2644,102 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             Check(riscvEngineLog.Contains("riscv-emu: loaded"), true,
                 "...and the 'loaded ...' diagnostic line the Console buffer no longer has is not just gone outright - it actually landed in this VM's own engine log file",
                 $" (log file: {EngineLogService.LogFilePathFor(riscvVm.Id)})");
+
+            // fix/qemu-console-logfile: a guest that exits as fast as
+            // hello.elf does used to let QEMU close its console chardev
+            // socket (RST) before this app's own TCP pump had read
+            // everything already sitting in the OS receive buffer -
+            // confirmed directly, 2026-12-28, from a real CI run's own
+            // diagnostic log: QEMU's own console pump ended via an
+            // IOException ("forcibly closed by the remote host") after
+            // only ~48 of the guest's real bytes, missing "count=2"
+            // through "count=4" entirely, which is exactly what made the
+            // uartMatches check above fail that run. An earlier fix for
+            // this (reading a QEMU chardev logfile= tap back after the
+            // process exited) was abandoned - confirmed directly, same
+            // date, to recover actively corrupted data under this exact
+            // fast-output pattern. The fix instead keeps QEMU's own
+            // process alive (-no-shutdown) until this app's own pump has
+            // calmly drained the still-open socket, then quits it itself
+            // (VmProcessManager.WatchForGuestShutdownAsync) - no RST ever
+            // happens for this guest any more, so there is nothing left
+            // to recover after the fact at all. The corruption itself
+            // was NOT a QEMU chardev bug, confirmed the same day, after
+            // -no-shutdown still showed it with CpuCores = 2: QEMU starts
+            // every hart at the ELF's own entry point on RISC-V virt with
+            // -bios none, so examples/baremetal-hello's own start.S used
+            // to run on every hart, racing on the UART under -smp >= 2 -
+            // see the "run N/8 (CpuCores=2)" stress loop further below,
+            // and examples/baremetal-hello/start.S's own remarks for the
+            // actual fix (parking every hart but 0).
+            Check(qemuOutput.Contains("count=4"), true,
+                "QEMU's own persisted last-run output (what the Stopped Console tab replays) contains the guest's own LAST line, not just whatever the live TCP pump managed to read before QEMU's own RST - this is exactly the line a fast-exiting guest's own RST used to truncate away",
+                $" (actual: {qemuOutput.Replace("\n", "\\n")})");
+            var qemuLastRunOutput = bareMetalService.GetLastRunInfo(qemuVm)?.Output ?? "";
+            Check(qemuLastRunOutput.Contains("count=4"), true,
+                "...and the same is true of GetLastRunInfo.Output specifically (not just the live buffer this VM instance already read into qemuOutput above) - this is the one a freshly reopened app actually reads for a Stopped VM",
+                $" (actual: {qemuLastRunOutput.Replace("\n", "\\n")})");
+
+            Console.WriteLine("\n--- fix/qemu-console-logfile follow-up: a fast-exiting QEMU guest's last run always has its FULL, UNCORRUPTED output, 20 runs in a row ---");
+            {
+                // Exact equality, not just Contains("count=4") - the
+                // original bug this -no-shutdown fix replaced (a QEMU
+                // chardev logfile= tap) could produce output that
+                // CONTAINED "count=4" while still being scrambled
+                // elsewhere ("eelo flro bare-metal RISC-Vm" for "Hello
+                // from bare-metal RISC-V") - only a full, byte-for-byte
+                // match against the guest's own known-good output can
+                // catch that class of corruption, not a substring check.
+                const string expectedFull = "hello from bare-metal RISC-V\r\ncount=0\r\ncount=1\r\ncount=2\r\ncount=3\r\ncount=4\r\n";
+                for (var run = 1; run <= 20; run++)
+                {
+                    var thisRunOutput = await RunToCompletion(qemuVm, $"QEMU (run {run}/20)");
+                    var thisRunLastRunOutput = bareMetalService.GetLastRunInfo(qemuVm)?.Output ?? "";
+                    Check(thisRunOutput == expectedFull && thisRunLastRunOutput == expectedFull, true,
+                        $"run {run}/20: both the live console buffer and GetLastRunInfo.Output exactly match the guest's own known-good output - no missing tail, no corruption",
+                        $" (actual live: {thisRunOutput.Replace("\n", "\\n")}, actual last-run: {thisRunLastRunOutput.Replace("\n", "\\n")})");
+                }
+            }
+
+            bareMetalService.Delete(qemuVm);
+
+            Console.WriteLine("\n--- fix/qemu-console-logfile follow-up: a 2-vCPU bare-metal guest's UART output is still clean, 8 runs in a row ---");
+            {
+                // A SEPARATE corruption source from the RST-loss bug
+                // above, found while live-UI-testing this same fix with
+                // a VM configured for 2 CPUs (a perfectly ordinary,
+                // user-facing setting - confirmed directly, 2026-12-28).
+                // QEMU's RISC-V virt machine starts every hart at the
+                // ELF's own entry point under -bios none; examples/
+                // baremetal-hello/hello.c's own start.S used to run on
+                // EVERY hart, all racing on the same UART (not a QEMU or
+                // UHP bug - two copies of the same program writing to one
+                // MMIO register). Fixed by parking every hart but 0
+                // (mhartid != 0) in a wfi loop - this check guards that
+                // fix, not -no-shutdown, which this specific scenario
+                // does not even exercise (the guest still exits via
+                // sifive_test fast enough that RST-loss would apply too,
+                // but a passing run here with CpuCores = 2 specifically
+                // rules out the hart-racing corruption coming back).
+                var qemuSmpVm = new EnvironmentConfig
+                {
+                    EngineId = "Qemu",
+                    Name = "selftest-baremetal-qemu-smp2",
+                    Platform = new Platform { Architecture = "riscv64", MachineType = "virt", MemoryMB = 128, CpuCores = 2 },
+                    Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
+                    Debug = new DebugConfiguration { Display = "console" },
+                };
+                const string expectedFull = "hello from bare-metal RISC-V\r\ncount=0\r\ncount=1\r\ncount=2\r\ncount=3\r\ncount=4\r\n";
+                for (var run = 1; run <= 8; run++)
+                {
+                    var thisRunOutput = await RunToCompletion(qemuSmpVm, $"QEMU -smp 2 (run {run}/8)");
+                    var thisRunLastRunOutput = bareMetalService.GetLastRunInfo(qemuSmpVm)?.Output ?? "";
+                    Check(thisRunOutput == expectedFull && thisRunLastRunOutput == expectedFull, true,
+                        $"run {run}/8 (CpuCores=2): both the live console buffer and GetLastRunInfo.Output exactly match the guest's own known-good output - no hart-racing corruption",
+                        $" (actual live: {thisRunOutput.Replace("\n", "\\n")}, actual last-run: {thisRunLastRunOutput.Replace("\n", "\\n")})");
+                }
+                bareMetalService.Delete(qemuSmpVm);
+            }
         }
         else
         {

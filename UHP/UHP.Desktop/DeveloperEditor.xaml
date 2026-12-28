@@ -158,6 +158,8 @@
                         <TextBlock Text="CPU cores" Style="{StaticResource FieldLabel3}"/>
                         <TextBox x:Name="CpuBox"/>
                         <TextBlock x:Name="CpuErrorText" Style="{StaticResource FieldError2}"/>
+                        <TextBlock x:Name="CpuSmpHintText" Style="{StaticResource HintText3}" TextWrapping="Wrap"
+                                   Text="All harts/CPUs start at the ELF entry point - your program must park or otherwise handle secondary ones (e.g. check mhartid) before they touch shared devices." Visibility="Collapsed"/>
                     </StackPanel>
                     <StackPanel Grid.Row="2" Grid.Column="4">
                         <TextBlock Text="Accelerator" Style="{StaticResource FieldLabel3}"/>

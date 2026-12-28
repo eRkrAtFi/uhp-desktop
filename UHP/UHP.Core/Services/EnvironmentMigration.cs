@@ -101,6 +101,35 @@ public static class EnvironmentMigration
     /// deep inside Save.</summary>
     public static bool IsFromNewerSchema(EnvironmentConfig env) => env.SchemaVersion > CurrentSchemaVersion;
 
+    /// <summary>fix/migration-quarantine: true when a config file's raw
+    /// JSON already has the current Environment shape (a top-level
+    /// Platform/Firmware/Workload/Debug object) but SchemaVersion is
+    /// missing entirely - a file MigrateFromJson must never be allowed
+    /// to touch. NeedsMigration/EnvironmentStore.LoadOne treat "no
+    /// SchemaVersion property" as schemaVersion 0 and hand the whole
+    /// file to MigrateFromJson, which deserializes it as the old flat
+    /// LegacyVmConfig - on a file that is actually already new-shaped,
+    /// that does not fail, it just leaves every LegacyVmConfig property
+    /// at its own hardcoded default (no top-level "Architecture"/
+    /// "DiskPath"/... property in this file for it to bind to), and
+    /// Migrate(legacy) then builds a brand-new EnvironmentConfig almost
+    /// entirely out of those wrong defaults and overwrites the real file
+    /// with it - silent, total data loss for every field, confirmed by
+    /// inspection rather than assumed.
+    ///
+    /// A genuine pre-Environment VmConfig file can never trip this: that
+    /// shape is flat and has no "Platform"/"Firmware"/"Workload"/"Debug"
+    /// property at all, so checking for any one of them is a safe,
+    /// specific signal - this does not flag every SchemaVersion-less
+    /// file, only one that could not possibly be the shape
+    /// MigrateFromJson is about to assume it is.</summary>
+    public static bool LooksLikeNewShapeMissingSchemaVersion(JsonElement root) =>
+        !root.TryGetProperty(nameof(EnvironmentConfig.SchemaVersion), out _) &&
+        (root.TryGetProperty(nameof(EnvironmentConfig.Platform), out _)
+            || root.TryGetProperty(nameof(EnvironmentConfig.Firmware), out _)
+            || root.TryGetProperty(nameof(EnvironmentConfig.Workload), out _)
+            || root.TryGetProperty(nameof(EnvironmentConfig.Debug), out _));
+
     /// <summary>The actual field-by-field conversion - every
     /// LegacyVmConfig field lands in exactly one place in the v1 shape,
     /// nothing dropped, nothing invented - then immediately brought up to
