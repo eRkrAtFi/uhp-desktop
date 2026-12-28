@@ -18,6 +18,20 @@ public class DebugConfiguration
     /// why this needs to be configurable per guest at all.</summary>
     public string EnterSends { get; set; } = "CR";
 
+    /// <summary>Converts a bare "\n" in the guest's own console OUTPUT to
+    /// "\r\n" before xterm.js renders it (xterm.js's own "convertEol"
+    /// terminal option) - for a guest whose UART driver emits a line feed
+    /// with no carriage return of its own (no real tty line discipline
+    /// underneath, unlike a guest confirmed to have one via `stty -a` -
+    /// see EnterSends' own remarks on that same distinction, but for
+    /// console INPUT, not output). Without this, such a guest's own
+    /// output staircases - each line starting one column further right
+    /// than the last, never returning to the left margin. Default false:
+    /// most guests already send a real "\r\n" and do not need this.
+    /// Orthogonal to EnterSends (keyboard Enter -> guest, not guest ->
+    /// screen) - a guest can need either, both, or neither.</summary>
+    public bool ConvertLfToCrlf { get; set; }
+
     /// <summary>Serve a GDB Remote Serial Protocol stub for this
     /// Environment - riscv-emu's own --gdb (src/gdbstub.c), or QEMU's own
     /// -gdb tcp::&lt;port&gt; - roadmap item 3. Loopback only on both
