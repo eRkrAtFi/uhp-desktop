@@ -64,6 +64,16 @@ public interface IEngine : IConsoleSource
     /// not a StateChanged/ProcessExited one.</summary>
     event Action<string>? BeforeStopped;
 
+    /// <summary>Raised during StartAsync with a short, user-facing progress
+    /// message (vmId, message) - Recent Tasks' own "Power On" row updates
+    /// its Result text live from this instead of staying frozen on the
+    /// generic "Running..." placeholder for however long the engine takes
+    /// to actually come up. RiscvEmuProcessManager fires this once, right
+    /// away, since its own StartAsync has no comparable multi-second wait;
+    /// VmProcessManager (QEMU) fires it at the point its own StartAsync
+    /// begins waiting on the real process.</summary>
+    event Action<string, string>? StartProgress;
+
     /// <summary>True if this engine is the one that owns env (today: an
     /// exact EnvironmentConfig.EngineId match) - what EngineRegistry.GetFor
     /// asks each registered engine, instead of VmService hardcoding

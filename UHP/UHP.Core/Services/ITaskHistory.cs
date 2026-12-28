@@ -31,6 +31,14 @@ public interface ITaskHistory
     /// right behavior if it ever did).</summary>
     void CompleteTask(string id, bool success, string result);
 
+    /// <summary>Updates the Result text of a still-running task
+    /// <see cref="BeginTask"/> started (e.g. "Starting... waiting for
+    /// QEMU"), without completing it - a no-op if id does not match any
+    /// current record, or that record has already been completed (a late
+    /// progress callback racing CompleteTask must never resurrect a
+    /// finished row's own final result text).</summary>
+    void UpdateTaskProgress(string id, string progressText);
+
     /// <summary>One-shot actions with no meaningful "in progress" phase to
     /// show (Force Stop, Create/Edit/Delete VM, Create Disk) or events this
     /// app detected rather than initiated (a VM's process exiting on its
