@@ -931,6 +931,49 @@ Next reproduction will have real, non-masked, per-run data to actually
 answer the EOF-vs-exception (and, if exception, which `SocketError`)
 question above - no further code change needed first.
 
+**Resolved (2026-12-28, `fix/qemu-console-logfile`)**: the "new
+hypothesis" above was exactly right, now confirmed directly rather
+than inferred - a real CI run on PR #52 (`feat/riscv-emu-gdb-live-
+attach`, run
+[52332948270](https://github.com/eRkrAtFi/uhp-desktop/actions/runs/52332948270))
+logged `VmProcessManager.PumpAsync`'s own (by-then-already-improved)
+exception detail: `IOException ... "forcibly closed by the remote
+host"` after only ~48 of the guest's real bytes - QEMU's own process
+tearing down fast enough to RST the socket, with Windows discarding
+whatever was still sitting unread in this app's own receive buffer, on
+a guest (`hello.elf`) that finishes in well under a second. Fix:
+`VmProcessManager.BuildArguments` now also passes QEMU's own
+`-chardev ...,logfile=<AppPaths.ConsoleRawLogsDir>/<vmId>.raw,
+logappend=off` - QEMU writes the guest's serial bytes there directly,
+bypassing the TCP socket (and its RST) entirely. `OnProcessExited`
+reads this file back once the live pump finishes and dispatches
+whatever it has beyond what the live pump already captured through
+`OutputReceived`, so both the live console buffer and the persisted
+last-run snapshot end up complete either way. Deleted before every
+fresh `Start` (never left to grow across runs of the same
+Environment); skipped entirely for a `TryReattach`-ed run, where the
+live pump's own byte count no longer lines up with an offset into this
+file (see `RunningVm.WasReattached`'s own remarks) - a reattached run
+missing its pre-reattach history is a separate, pre-existing
+limitation, not something this fix changes either way.
+
+**A second, non-obvious bug surfaced while building this fix, also
+now handled**: QEMU's own chardev `logfile` tap does not write the
+exact same bytes the TCP socket delivers - confirmed directly,
+byte-for-byte, by comparing a real run's own logfile against that same
+run's own live-captured buffer: `"count=4\r\n"` on the live socket
+became `"count=4\r\r\n"` in the logfile, for every single line, not
+just the first draft of this fix's own naive byte-offset slicing
+duplicated a few bytes at the very end of an otherwise-complete run
+(`"count=4\nt=4\n"`) - the extra tail came from this formatting
+mismatch shifting the slice point, not from any reattach/race logic
+being wrong. `VmProcessManager.NormalizeConsoleLogFileBytes` collapses
+QEMU's own extra `\r` back out before the byte-offset comparison ever
+runs. See `UHP.SelfTest/Program.cs`'s own new checks (QEMU console
+capture section) for the regression coverage, and this PR's own
+"Decisions to review" for how far that normalization's own assumptions
+were checked.
+
 ## Known issue: riscv-emu's own stderr diagnostics can interleave mid-stream into the guest's UART output (product bug, not a SelfTest artifact)
 
 Observed 2026-12-17 via `finish.ps1` on `fix/ux2-polish` (commit

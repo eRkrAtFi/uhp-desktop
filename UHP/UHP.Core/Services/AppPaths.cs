@@ -124,6 +124,23 @@ public static class AppPaths
     /// ImportLegacyConfigs - diagnostic, not state, same reasoning as disks/.</summary>
     public static string LogsDir { get; } = Path.Combine(AppDataDir, "logs");
 
+    /// <summary>QEMU's own "-chardev ...,logfile=..." raw capture of a
+    /// console-mode VM's serial output, one file per Environment Id -
+    /// QEMU writes this itself, directly, bypassing the local TCP
+    /// console socket entirely (see VmProcessManager.BuildArguments's
+    /// own remarks on why that socket alone is not reliable: QEMU
+    /// closing it via RST on a guest that exits quickly can make Winsock
+    /// discard already-received, unread bytes before this app's own
+    /// console pump gets to read them - confirmed directly, 2026-12-28,
+    /// from a real run's own diagnostic log). VmProcessManager reads this
+    /// file once a run ends to fill in whatever the live TCP pump missed,
+    /// then truncates it before the VM's next run - see
+    /// VmProcessManager.OnProcessExited's own remarks. Diagnostic/
+    /// disposable, same as LogsDir above - not copied by
+    /// MigrateLegacyBrandDataIfNeeded/ImportLegacyConfigs, not deleted by
+    /// VmService.Delete either.</summary>
+    public static string ConsoleRawLogsDir { get; } = Path.Combine(AppDataDir, "console-raw");
+
     /// <summary>App-trash root for anything RecycleBin.Delete falls back
     /// to for a file/folder this app itself manages inside AppDataDir
     /// (vms/*.json, nvram/*.fd, uefi-boot/&lt;id&gt;, last-run/*.json) - see
@@ -152,6 +169,7 @@ public static class AppPaths
         Directory.CreateDirectory(UefiBootDir);
         Directory.CreateDirectory(LastRunDir);
         Directory.CreateDirectory(LogsDir);
+        Directory.CreateDirectory(ConsoleRawLogsDir);
     }
 
     private static string ResolveAppDataDir() => ResolveAppDataDir(

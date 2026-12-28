@@ -2434,6 +2434,55 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             Check(riscvEngineLog.Contains("riscv-emu: loaded"), true,
                 "...and the 'loaded ...' diagnostic line the Console buffer no longer has is not just gone outright - it actually landed in this VM's own engine log file",
                 $" (log file: {EngineLogService.LogFilePathFor(riscvVm.Id)})");
+
+            // fix/qemu-console-logfile: a guest that exits as fast as
+            // hello.elf does lets QEMU close its console chardev socket
+            // (RST) before this app's own TCP pump has read everything
+            // already sitting in the OS receive buffer - confirmed
+            // directly, 2026-12-28, from a real CI run's own diagnostic
+            // log: QEMU's own console pump ended via an IOException
+            // ("forcibly closed by the remote host") after only ~48 of
+            // the guest's real bytes, missing "count=2" through
+            // "count=4" entirely, which is exactly what made the
+            // uartMatches check above fail that run. The fix
+            // (VmProcessManager.OnProcessExited reading QEMU's own
+            // "-chardev ...,logfile=..." capture to fill in whatever the
+            // live socket missed) is covered indirectly by uartMatches
+            // above already passing - this is a second, direct check of
+            // the actual guarantee ("the guest's own last line always
+            // makes it into both buffers, however the pump itself
+            // fared") plus the raw logfile's own overwrite-on-next-start
+            // behavior, which nothing else here exercises at all.
+            Check(qemuOutput.Contains("count=4"), true,
+                "QEMU's own persisted last-run output (what the Stopped Console tab replays) contains the guest's own LAST line, not just whatever the live TCP pump managed to read before QEMU's own RST - this is exactly the line a fast-exiting guest's own RST used to truncate away",
+                $" (actual: {qemuOutput.Replace("\n", "\\n")})");
+            var qemuLastRunOutput = bareMetalService.GetLastRunInfo(qemuVm)?.Output ?? "";
+            Check(qemuLastRunOutput.Contains("count=4"), true,
+                "...and the same is true of GetLastRunInfo.Output specifically (not just the live buffer this VM instance already read into qemuOutput above) - this is the one a freshly reopened app actually reads for a Stopped VM",
+                $" (actual: {qemuLastRunOutput.Replace("\n", "\\n")})");
+
+            var consoleRawLogPath = Path.Combine(AppPaths.ConsoleRawLogsDir, qemuVm.Id + ".raw");
+            var firstRunRawLogLength = File.Exists(consoleRawLogPath) ? new FileInfo(consoleRawLogPath).Length : -1;
+            Check(firstRunRawLogLength > 0, true,
+                "QEMU's own raw console logfile (the one OnProcessExited reads back) actually exists and is non-empty after this run",
+                $" (path: {consoleRawLogPath}, length: {firstRunRawLogLength})");
+
+            // Run the SAME VM a second time - StartAsync must delete/
+            // truncate this logfile before the new QEMU process opens it,
+            // never append to the previous run's own content, or a long-
+            // lived Environment's raw logfile would grow forever and a
+            // later OnProcessExited could misread a previous run's own
+            // trailing bytes as this run's "missing tail".
+            var qemuOutputSecondRun = await RunToCompletion(qemuVm, "QEMU (second run, same VM)");
+            var secondRunRawLogLength = File.Exists(consoleRawLogPath) ? new FileInfo(consoleRawLogPath).Length : -1;
+            Check(qemuOutputSecondRun.Contains(expectedBanner) && qemuOutputSecondRun.Contains("count=4"), true,
+                "A second run of the same VM also completes with the guest's own full output - not just the first run",
+                $" (actual: {qemuOutputSecondRun.Replace("\n", "\\n")})");
+            Check(secondRunRawLogLength > 0 && secondRunRawLogLength < firstRunRawLogLength * 2, true,
+                "The raw console logfile was overwritten for the second run, not appended to (its length did not roughly double) - proves StartAsync's own delete-before-start actually ran",
+                $" (actual: first run {firstRunRawLogLength} byte(s), second run {secondRunRawLogLength} byte(s))");
+
+            bareMetalService.Delete(qemuVm);
         }
         else
         {

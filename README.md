@@ -92,6 +92,15 @@ placeholder:
   hard to find). Both now go to a real per-Environment log file instead
   (Monitor tab - "Open engine log"); any genuine error, including a
   failed start, still reaches the Console tab unchanged.
+- A QEMU guest that exits fast enough (well under a second) could
+  previously lose its own last few lines of output: QEMU's console
+  socket closing abruptly (RST) before this app finished reading
+  whatever was already sitting in the OS receive buffer. QEMU now also
+  writes the guest's serial output straight to a local file
+  (`-chardev ...,logfile=...`), which this app reads back once a run
+  ends to fill in anything the live socket missed - both the Console
+  tab and the persisted last-run snapshot for a Stopped VM are
+  complete either way now.
 - The Developer editor's Debug section has a "Treat LF as CRLF" option
   (Debug.ConvertLfToCrlf) for a guest whose own UART has no real line
   discipline and only ever sends a bare line feed - without it, such a
