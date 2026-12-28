@@ -204,7 +204,27 @@
     } else if (msg.type === "stopped") {
       document.getElementById("stopped-banner").style.display = "block";
     } else if (msg.type === "clear") {
-      term.clear();
+      // Was term.clear(): xterm's own clear() promotes whatever row the
+      // cursor is currently on to row 0, but never touches the cursor's
+      // own COLUMN - if an earlier write (anything, not just riscv-emu's
+      // own stderr - any guest/engine text not ending in a real newline)
+      // left the cursor mid-line, every later Clear() (every Attach, and
+      // RefreshConsoleTab's own Stopped->Running transition) carries that
+      // stale column forward indefinitely, so the next run's first real
+      // line starts indented by roughly the old line's own length - found
+      // 2026-12-28, after the stderr/stdout race itself was already fixed
+      // (RiscvEmuProcessManager.ReadStderrAsync): the repo owner's own
+      // manual retest on the fixed build still showed "hello from
+      // bare-metal RISC-V" indented, even though the saved buffer itself
+      // (GetConsoleBuffer/LastRunInfo.Output) was confirmed byte-for-byte
+      // clean - the residue was living in this page's own xterm.js
+      // Terminal object, not in any C# buffer, which is exactly why no
+      // UHP.SelfTest assertion could have caught it. reset() recreates the
+      // terminal's own buffers outright (true VT reset: cursor home, no
+      // lingering column from whatever was on screen before), not just
+      // promoting a row - the fix needs to survive a stale cursor however
+      // it got there, not just the one specific past cause.
+      term.reset();
       document.getElementById("stopped-banner").style.display = "none";
     } else if (msg.type === "enterSends") {
       enterSends = msg.value;

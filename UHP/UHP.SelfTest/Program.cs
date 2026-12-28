@@ -2477,6 +2477,64 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             bareMetalService.Delete(gdbLiveVm);
         }
 
+        // Regression test (2026-12-28, round 2 of the repo owner's own
+        // manual test of #52): the data itself (GetConsoleBuffer/
+        // GetLastRunInfo) was already proven clean by the check above, but
+        // using attach-spin.elf only - the repo owner's own manual test
+        // used hello.elf specifically (the fixture the original splice was
+        // first found with) and still saw "hello from bare-metal RISC-V"
+        // indented by roughly the length of the removed GDB status line,
+        // even though the line itself was gone. Root cause turned out to
+        // be entirely on the JS side, not in any C# buffer: terminal.html's
+        // "clear" handler called xterm.js's own term.clear(), which
+        // promotes whatever row the cursor is on to row 0 but never resets
+        // the cursor's own COLUMN - any earlier write that left the cursor
+        // mid-line (not just this bug; anything not ending in a real
+        // newline) made every later Clear() (every Attach, and
+        // RefreshConsoleTab's own Stopped->Running transition) carry that
+        // stale column forward indefinitely, indenting the next run's
+        // first real line - confirmed directly by deliberately dirtying a
+        // second VM's own console (Force-Stopped mid "waiting for a GDB/
+        // lldb connection..." - a line with nothing properly newline-
+        // terminated written after it) and then switching the shared
+        // TerminalControl to this VM, whose own line was NOT indented
+        // once terminal.html's "clear" handler was switched to term.reset()
+        // (a true VT reset - cursor home, fresh buffers - instead of
+        // promoting a row while leaving its column as-is). This check
+        // only re-confirms the DATA stays clean for this exact fixture
+        // (hello.elf) in both the live buffer and the persisted last-run
+        // buffer - no UHP.SelfTest check can exercise terminal.html's own
+        // xterm.js state at all (this test never touches a WebView2
+        // control), which is exactly why this category of bug needed a
+        // live, manual check in the real running app to catch (see
+        // CLAUDE.md's own manual-UI-verification rule) rather than being
+        // caught here first.
+        Console.WriteLine("\n--- Console/last-run buffer for a GDB no-wait run is byte-exact, hello.elf (roadmap item 3b, round 2) ---");
+        {
+            var helloGdbVm = new EnvironmentConfig
+            {
+                EngineId = "RiscvEmu",
+                Name = "selftest-gdb-hello-byte-exact",
+                Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
+                Debug = new DebugConfiguration { GdbEnabled = true, GdbWaitForDebugger = false },
+            };
+            Console.WriteLine(await bareMetalService.StartAsync(helloGdbVm, bareMetalSettings));
+            var helloDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < helloDeadline && bareMetalService.IsRunning(helloGdbVm)) await Task.Delay(10);
+            const string expectedStart = "hello from bare-metal RISC-V\r\n";
+            var helloConsole = bareMetalService.GetConsoleBuffer(helloGdbVm.Id);
+            Check(helloConsole.StartsWith(expectedStart, StringComparison.Ordinal), true,
+                "Live console buffer starts byte-for-byte with the guest's own first line - no spaces, escape sequences, or any other byte before it",
+                $" (actual first 60 chars: {(helloConsole.Length > 60 ? helloConsole[..60] : helloConsole).Replace("\n", "\\n").Replace("\r", "\\r")})");
+            var helloLastRun = bareMetalService.GetLastRunInfo(helloGdbVm);
+            var helloLastRunOutput = helloLastRun?.Output ?? "";
+            Check(helloLastRunOutput.StartsWith(expectedStart, StringComparison.Ordinal), true,
+                "Persisted last-run buffer (GetLastRunInfo.Output - what the Stopped Console tab replays) also starts byte-for-byte with the guest's own first line",
+                $" (actual first 60 chars: {(helloLastRunOutput.Length > 60 ? helloLastRunOutput[..60] : helloLastRunOutput).Replace("\n", "\\n").Replace("\r", "\\r")})");
+            bareMetalService.ForceStop(helloGdbVm);
+            bareMetalService.Delete(helloGdbVm);
+        }
+
         if (QemuLocator.LooksLikeQemuDir(qemuDir))
         {
             var qemuVm = new EnvironmentConfig

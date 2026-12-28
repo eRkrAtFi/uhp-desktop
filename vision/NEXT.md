@@ -1062,6 +1062,35 @@ buffer) is unchanged and still applies to any future stderr line this
 file's own allowlist does not yet know about - this is a known shape of
 bug to check for again, not a structural fix.
 
+**Round 2 (2026-12-28, same manual test of #52, after the fix above): a
+second, unrelated bug with the same visible symptom.** With the GDB
+status lines no longer reaching the Console tab at all, the repo
+owner's own retest still showed the guest's first real line ("hello
+from bare-metal RISC-V") indented to the right by roughly the length of
+the now-removed status line - confirmed, via `GetConsoleBuffer`/
+`GetLastRunInfo` hexdumps, that the underlying string data was already
+byte-for-byte clean; the indentation lived entirely in `terminal.html`'s
+own xterm.js `Terminal` object, not in any C# buffer. Root cause:
+`terminal.html`'s `"clear"` message handler called xterm's own
+`term.clear()`, which promotes whatever row the cursor is currently on
+to row 0 but never resets the cursor's own column - if an earlier
+write (this bug, or anything else not ending in a real newline) left
+the cursor mid-line, every later `Clear()` (every `Attach`, and
+`RefreshConsoleTab`'s own Stopped->Running transition) carried that
+stale column forward indefinitely. Confirmed directly by deliberately
+dirtying one VM's own console (Force-Stopped mid "waiting for a GDB/
+lldb connection..." - a line with nothing newline-terminated written
+after it) and then switching the shared `TerminalControl` to a second,
+never-dirtied VM: its own first line showed the same indentation with
+the old `term.clear()`, and did not once `terminal.html` was changed to
+call `term.reset()` instead (a true VT reset - fresh buffers, cursor
+home - rather than promoting a row while leaving its column as-is). No
+`UHP.SelfTest` check can catch this category of bug at all (it never
+drives the real WebView2/xterm.js control), which is why this needed a
+live, manual repro in the running app rather than showing up in
+`finish.ps1`'s own output - CLAUDE.md's manual-UI-verification rule
+describes exactly this gap.
+
 ## Known issue: eth0/DHCP boot-time timing - not changing the 20s limit without data
 
 Also observed 2026-12-17, same `finish.ps1` run described above (and

@@ -93,7 +93,14 @@ placeholder:
   hard to find). All of it now goes to a real per-Environment log file
   instead (Monitor tab - "Open engine log"); the GDB status also shows
   live in a banner above the Console tab itself; any genuine error,
-  including a failed start, still reaches the Console tab unchanged.
+  including a failed start, still reaches the Console tab unchanged. A
+  second, separate bug with the same visible symptom (the guest's own
+  first line left indented) turned out to live entirely in the
+  terminal widget itself, not any of the above: clearing the Console
+  tab for a new run reused xterm.js's own `clear()`, which never resets
+  the cursor's column, only its row - any earlier write that left the
+  cursor mid-line (this bug or otherwise) stayed indented forever
+  after. Now uses a real reset instead.
 - riscv-emu's own GDB stub can now be attached to while the guest is
   already running, not just at the very first instruction
   (Debug.GdbWaitForDebugger off): the listen socket is polled, not
