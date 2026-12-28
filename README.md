@@ -83,15 +83,24 @@ placeholder:
   applied centrally, so no future window needs to remember to do this
   itself; silently skipped on a system too old to support it.
 - The Console tab shows only the guest's own output now - riscv-emu's
-  own startup diagnostics (segment loads, virtio-net attach, ...) used
-  to get spliced into it (two confirmed incidents of a diagnostic line
-  landing mid-word inside the guest's own banner text) and are gone
-  from there, along with every startup/shutdown timing line either
+  own startup diagnostics (segment loads, virtio-net attach, ...) and
+  its GDB stub's own status lines (waiting/running/attached/detached)
+  used to get spliced into it (three confirmed incidents of a
+  diagnostic line landing mid-word inside the guest's own text) and are
+  gone from there, along with every startup/shutdown timing line either
   engine used to print only to a console window UHP.Desktop.exe never
   actually has (confirmed: that text was silently discarded, not just
-  hard to find). Both now go to a real per-Environment log file instead
-  (Monitor tab - "Open engine log"); any genuine error, including a
-  failed start, still reaches the Console tab unchanged.
+  hard to find). All of it now goes to a real per-Environment log file
+  instead (Monitor tab - "Open engine log"); the GDB status also shows
+  live in a banner above the Console tab itself; any genuine error,
+  including a failed start, still reaches the Console tab unchanged. A
+  second, separate bug with the same visible symptom (the guest's own
+  first line left indented) turned out to live entirely in the
+  terminal widget itself, not any of the above: clearing the Console
+  tab for a new run reused xterm.js's own `clear()`, which never resets
+  the cursor's column, only its row - any earlier write that left the
+  cursor mid-line (this bug or otherwise) stayed indented forever
+  after. Now uses a real reset instead.
 - A QEMU guest that exits fast enough (well under a second) could
   previously lose its own last few lines of output: QEMU's console
   socket closing abruptly (RST) before this app finished reading
@@ -100,7 +109,22 @@ placeholder:
   (`-chardev ...,logfile=...`), which this app reads back once a run
   ends to fill in anything the live socket missed - both the Console
   tab and the persisted last-run snapshot for a Stopped VM are
-  complete either way now.
+  complete either way now. That file has no size cap of its own (QEMU
+  cannot be told to rotate or reconfigure it live, confirmed - see
+  `VmProcessManager.ConsoleLogSizeWarningThresholdBytes`'s own
+  remarks), so a long-running VM's console output keeps accumulating
+  in it for its entire session; past 32 MiB this app logs a one-time
+  warning (Monitor tab - "Open engine log"), and past 64 MiB it stops
+  attempting the recovery read altogether rather than ever loading a
+  file that large into memory - the file itself is deleted fresh on
+  every Power On either way.
+- riscv-emu's own GDB stub can now be attached to while the guest is
+  already running, not just at the very first instruction
+  (Debug.GdbWaitForDebugger off): the listen socket is polled, not
+  blocked on, so the guest runs immediately and a debugger can attach
+  (and detach, and reattach) at any point - matching a real gdbserver's
+  own `--attach`. "Wait for debugger" is unchanged (the guest still
+  sits stopped at the reset vector until a debugger connects).
 - The Developer editor's Debug section has a "Treat LF as CRLF" option
   (Debug.ConvertLfToCrlf) for a guest whose own UART has no real line
   discipline and only ever sends a bare line feed - without it, such a

@@ -769,6 +769,10 @@ public class VmProcessManager : IEngine
     /// needs to add.</summary>
     public bool IsWaitingForDebugger(string vmId) => false;
 
+    /// <summary>See IEngine.GetGdbStatusText's own remarks for why this is
+    /// always null here - same reasoning as IsWaitingForDebugger above.</summary>
+    public string? GetGdbStatusText(string vmId) => null;
+
     /// <summary>Graceful shutdown: asks the guest OS to power down over QMP,
     /// the same signal a real power button sends. May be ignored by the
     /// guest or simply take a while - this call only waits briefly before

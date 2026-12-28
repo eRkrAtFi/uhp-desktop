@@ -2355,34 +2355,185 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
         // the engine log only by this same PR's own UART-interleaving fix,
         // with nothing else replacing it (caught by the repo owner's own
         // manual test of #41, not by SelfTest - this closes that gap).
-        // GdbWaitForDebugger is deliberately false here: riscv-emu's own
-        // --gdb currently blocks unconditionally regardless of that flag
-        // (a separate, already-tracked riscv-emu engine bug - vision/NEXT.md),
-        // so this reproduces the exact scenario reported, not a contrived one.
+        // GdbWaitForDebugger is deliberately true here (changed from false,
+        // roadmap item 3b): riscv-emu's own --gdb used to block
+        // unconditionally regardless of that flag - exactly the bug this
+        // scenario originally reproduced, now fixed. Without
+        // --gdb-wait/GdbWaitForDebugger the guest now runs immediately and
+        // never blocks at all, so reproducing the ORIGINAL "stuck waiting,
+        // empty Console" scenario this test guards needs the flag that
+        // actually still blocks.
+        //
+        // Updated 2026-12-28 (#52's own manual test): the wait line no
+        // longer reaches the Console tab's own buffer at all - it used to,
+        // deliberately, specifically so a silently-blocked guest was never
+        // a mystery, but that same deliberate exception is exactly what
+        // let a sibling GDB status line (the live-attach "running, can
+        // attach" one) later splice mid-word into the guest's own output
+        // (see RiscvEmuProcessManager.ReadStderrAsync's own remarks). The
+        // explanation this test's own name is about now comes from
+        // GetGdbStatusText (a banner above the Console tab) instead -
+        // checked below in place of the old Console-buffer assertion.
         Console.WriteLine("\n--- GDB wait-state visibility regression (2026-12-19) ---");
         var gdbVm = new EnvironmentConfig
         {
             EngineId = "RiscvEmu",
             Name = "selftest-gdb-wait-visibility",
             Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
-            Debug = new DebugConfiguration { GdbEnabled = true, GdbWaitForDebugger = false },
+            Debug = new DebugConfiguration { GdbEnabled = true, GdbWaitForDebugger = true },
         };
         Console.WriteLine(await bareMetalService.StartAsync(gdbVm, bareMetalSettings));
         var sawWaiting = false;
+        string? lastGdbStatusWhileWaiting = null;
         for (var i = 0; i < 25 && !sawWaiting; i++)
         {
             await Task.Delay(200);
             sawWaiting = bareMetalService.IsWaitingForDebugger(gdbVm);
+            lastGdbStatusWhileWaiting = bareMetalService.GetGdbStatusText(gdbVm);
         }
         Check(sawWaiting, true, "IEngine.IsWaitingForDebugger reports true while riscv-emu's own GDB stub blocks guest execution", $" (actual: {sawWaiting})");
+        Check(lastGdbStatusWhileWaiting != null, true, "GetGdbStatusText explains the wait state (shown in the Console tab's own banner) while blocked", $" (actual: {lastGdbStatusWhileWaiting})");
         var gdbConsole = bareMetalService.GetConsoleBuffer(gdbVm.Id);
-        Check(gdbConsole.Contains("riscv-emu: waiting for a GDB/lldb connection"), true, "The GDB-wait line is still visible in the Console tab - not moved to the log only like the other informational lines", $" (actual console: {gdbConsole.Replace("\n", "\\n")})");
+        Check(gdbConsole.Contains("riscv-emu: "), false, "The GDB-wait line no longer reaches the Console tab's own buffer at all - only the log and the status banner explain it now", $" (actual console: {gdbConsole.Replace("\n", "\\n")})");
         var gdbLogPath = bareMetalService.GetEngineLogPath(gdbVm.Id);
         var gdbLog = File.Exists(gdbLogPath) ? File.ReadAllText(gdbLogPath) : "";
-        Check(gdbLog.Contains("riscv-emu: waiting for a GDB/lldb connection"), true, "...and ALSO in the engine log, not either/or");
+        Check(gdbLog.Contains("riscv-emu: waiting for a GDB/lldb connection"), true, "...but it is still in the engine log");
         Console.WriteLine(bareMetalService.ForceStop(gdbVm));
         Check(bareMetalService.IsWaitingForDebugger(gdbVm), false, "IsWaitingForDebugger clears once the VM is stopped", $" (actual: {bareMetalService.IsWaitingForDebugger(gdbVm)})");
+        Check(bareMetalService.GetGdbStatusText(gdbVm) != null, false, "GetGdbStatusText clears once the VM is stopped", $" (actual: {bareMetalService.GetGdbStatusText(gdbVm)})");
         bareMetalService.Delete(gdbVm);
+
+        // Companion regression test (roadmap item 3b): without
+        // --gdb-wait, the guest now runs immediately rather than
+        // blocking - IsWaitingForDebugger must never flip true for this
+        // one, and the guest's own real output must still reach the
+        // Console tab (proving it actually ran, not that the check
+        // above is simply vacuous for this flag combination). Also
+        // covers the 2026-12-28 UART-splicing fix below - which is why
+        // this uses attach-spin.elf (riscv-emu's own gdb-test.py fixture,
+        // ~1.5s of real running time), not hello.elf: hello.elf finishes
+        // so fast that GetGdbStatusText's own "running, can attach"
+        // window came back null on every single poll tried (confirmed
+        // directly, down to a 10ms-granularity loop that broke as soon as
+        // the VM stopped running - the window was still too short), even
+        // though the engine log proved the line really did print.
+        // attach-spin.elf's own deliberately long busy-loop gives this a
+        // real, reliably-pollable window instead.
+        Console.WriteLine("\n--- GDB non-blocking mode never reports 'waiting for debugger' (roadmap item 3b) ---");
+        var attachSpinElfPath = Path.Combine(riscvEmuDir, "examples", "attach-spin", "spin.elf");
+        if (!File.Exists(attachSpinElfPath))
+        {
+            Skip("GDB non-blocking mode never reports 'waiting for debugger'", $"{attachSpinElfPath} not built - run `make attach-spin` in riscv-emu first.");
+        }
+        else
+        {
+            var gdbLiveVm = new EnvironmentConfig
+            {
+                EngineId = "RiscvEmu",
+                Name = "selftest-gdb-live-attach-no-wait-state",
+                Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = attachSpinElfPath },
+                Debug = new DebugConfiguration { GdbEnabled = true, GdbWaitForDebugger = false },
+            };
+            Console.WriteLine(await bareMetalService.StartAsync(gdbLiveVm, bareMetalSettings));
+            var everWaited = false;
+            var everHadGdbStatus = false;
+            string? lastGdbStatusLive = null;
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (bareMetalService.IsWaitingForDebugger(gdbLiveVm)) everWaited = true;
+                var status = bareMetalService.GetGdbStatusText(gdbLiveVm);
+                if (status != null) { everHadGdbStatus = true; lastGdbStatusLive = status; }
+                if (!bareMetalService.IsRunning(gdbLiveVm)) break;
+                await Task.Delay(10);
+            }
+            Check(everWaited, false, "IsWaitingForDebugger never reports true for GdbWaitForDebugger=false", $" (actual: {everWaited})");
+            Check(everHadGdbStatus, true,
+                "GetGdbStatusText reports a live status string while running with GDB live-attach enabled - the status now shown in a banner above the Console tab instead of spliced into it",
+                $" (actual last seen: {lastGdbStatusLive})");
+            var gdbLiveConsole = bareMetalService.GetConsoleBuffer(gdbLiveVm.Id);
+            Check(gdbLiveConsole.Contains("attach-spin: running"), true, "...and the guest actually ran (its own real output reached the Console tab), not just silently idle", $" (actual console: {gdbLiveConsole.Replace("\n", "\\n")})");
+            // Regression test (2026-12-28, found by the repo owner's own
+            // manual test of #52): the "running - a GDB/lldb client can
+            // attach..." line used to also reach OutputReceived, and
+            // raced with the guest's own concurrently-running UART
+            // output in the Console tab's shared buffer - confirmed
+            // directly to splice mid-word ("h" + the diagnostic line +
+            // "ello from bare-metal RISC-V", with hello.elf, before the
+            // switch to attach-spin.elf above). StartsWith catches
+            // exactly that splicing (a split first word would fail it);
+            // Contains("riscv-emu: ") catches every other riscv-emu-own
+            // stderr line this or any future GDB state change might
+            // print, not just this one - see
+            // RiscvEmuProcessManager.ReadStderrAsync's own remarks for
+            // why none of them should ever reach here now.
+            Check(gdbLiveConsole.StartsWith("attach-spin: running"), true,
+                "Console tab's own output begins with the guest's first real line, not split or prefixed by any riscv-emu diagnostic text",
+                $" (actual console: {gdbLiveConsole.Replace("\n", "\\n")})");
+            Check(gdbLiveConsole.Contains("riscv-emu: "), false,
+                "Console tab contains no riscv-emu-own diagnostic line at all, even with the GDB stub running alongside the guest",
+                $" (actual console: {gdbLiveConsole.Replace("\n", "\\n")})");
+            Console.WriteLine(bareMetalService.ForceStop(gdbLiveVm));
+            bareMetalService.Delete(gdbLiveVm);
+        }
+
+        // Regression test (2026-12-28, round 2 of the repo owner's own
+        // manual test of #52): the data itself (GetConsoleBuffer/
+        // GetLastRunInfo) was already proven clean by the check above, but
+        // using attach-spin.elf only - the repo owner's own manual test
+        // used hello.elf specifically (the fixture the original splice was
+        // first found with) and still saw "hello from bare-metal RISC-V"
+        // indented by roughly the length of the removed GDB status line,
+        // even though the line itself was gone. Root cause turned out to
+        // be entirely on the JS side, not in any C# buffer: terminal.html's
+        // "clear" handler called xterm.js's own term.clear(), which
+        // promotes whatever row the cursor is on to row 0 but never resets
+        // the cursor's own COLUMN - any earlier write that left the cursor
+        // mid-line (not just this bug; anything not ending in a real
+        // newline) made every later Clear() (every Attach, and
+        // RefreshConsoleTab's own Stopped->Running transition) carry that
+        // stale column forward indefinitely, indenting the next run's
+        // first real line - confirmed directly by deliberately dirtying a
+        // second VM's own console (Force-Stopped mid "waiting for a GDB/
+        // lldb connection..." - a line with nothing properly newline-
+        // terminated written after it) and then switching the shared
+        // TerminalControl to this VM, whose own line was NOT indented
+        // once terminal.html's "clear" handler was switched to term.reset()
+        // (a true VT reset - cursor home, fresh buffers - instead of
+        // promoting a row while leaving its column as-is). This check
+        // only re-confirms the DATA stays clean for this exact fixture
+        // (hello.elf) in both the live buffer and the persisted last-run
+        // buffer - no UHP.SelfTest check can exercise terminal.html's own
+        // xterm.js state at all (this test never touches a WebView2
+        // control), which is exactly why this category of bug needed a
+        // live, manual check in the real running app to catch (see
+        // CLAUDE.md's own manual-UI-verification rule) rather than being
+        // caught here first.
+        Console.WriteLine("\n--- Console/last-run buffer for a GDB no-wait run is byte-exact, hello.elf (roadmap item 3b, round 2) ---");
+        {
+            var helloGdbVm = new EnvironmentConfig
+            {
+                EngineId = "RiscvEmu",
+                Name = "selftest-gdb-hello-byte-exact",
+                Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
+                Debug = new DebugConfiguration { GdbEnabled = true, GdbWaitForDebugger = false },
+            };
+            Console.WriteLine(await bareMetalService.StartAsync(helloGdbVm, bareMetalSettings));
+            var helloDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < helloDeadline && bareMetalService.IsRunning(helloGdbVm)) await Task.Delay(10);
+            const string expectedStart = "hello from bare-metal RISC-V\r\n";
+            var helloConsole = bareMetalService.GetConsoleBuffer(helloGdbVm.Id);
+            Check(helloConsole.StartsWith(expectedStart, StringComparison.Ordinal), true,
+                "Live console buffer starts byte-for-byte with the guest's own first line - no spaces, escape sequences, or any other byte before it",
+                $" (actual first 60 chars: {(helloConsole.Length > 60 ? helloConsole[..60] : helloConsole).Replace("\n", "\\n").Replace("\r", "\\r")})");
+            var helloLastRun = bareMetalService.GetLastRunInfo(helloGdbVm);
+            var helloLastRunOutput = helloLastRun?.Output ?? "";
+            Check(helloLastRunOutput.StartsWith(expectedStart, StringComparison.Ordinal), true,
+                "Persisted last-run buffer (GetLastRunInfo.Output - what the Stopped Console tab replays) also starts byte-for-byte with the guest's own first line",
+                $" (actual first 60 chars: {(helloLastRunOutput.Length > 60 ? helloLastRunOutput[..60] : helloLastRunOutput).Replace("\n", "\\n").Replace("\r", "\\r")})");
+            bareMetalService.ForceStop(helloGdbVm);
+            bareMetalService.Delete(helloGdbVm);
+        }
 
         if (QemuLocator.LooksLikeQemuDir(qemuDir))
         {

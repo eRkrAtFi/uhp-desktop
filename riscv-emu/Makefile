@@ -124,6 +124,21 @@ examples/baremetal-hello/hello.elf: examples/baremetal-hello/start.S examples/ba
 
 baremetal-hello: examples/baremetal-hello/hello.elf
 
+# roadmap item 3b's own example: a bare-metal program that just spins
+# for a few seconds (LOOP_ITERATIONS, calibrated - see spin.c's own
+# comment) instead of finishing almost instantly like hello.elf above
+# (confirmed directly: hello.elf runs in ~2500 instructions, nowhere
+# near long enough in real wall-clock time for scripts/gdb-test.py's
+# own "attach to an already-running guest" scenario to reliably land a
+# connection before the guest is already done). Same build flags as
+# baremetal-hello, its own linker script.
+examples/attach-spin/spin.elf: examples/attach-spin/start.S examples/attach-spin/spin.c examples/attach-spin/link.ld
+	$(CLANG) --target=riscv64-unknown-elf -march=rv64im -mabi=lp64 -mcmodel=medany -mno-relax \
+	         -g -O0 -nostdlib -static -Wl,-T,examples/attach-spin/link.ld -fuse-ld=lld \
+	         -o $@ examples/attach-spin/start.S examples/attach-spin/spin.c
+
+attach-spin: examples/attach-spin/spin.elf
+
 # M2's own differential test: the identical ELF, loaded by our own --elf
 # (PT_LOAD/e_entry, no firmware/kernel) vs real qemu-system-riscv64's
 # ELF loader (-bios none -kernel <elf> respects e_entry regardless of
@@ -137,12 +152,18 @@ baremetal-compare: $(BIN) examples/baremetal-hello/hello.elf
 
 # M3's own differential test: the same breakpoint-on-main/continue/
 # register-read scenario driven through lldb against riscv-emu's own
-# GDB stub and against real QEMU's - see scripts/gdb-test.py's own top
-# comment. Skips cleanly (exit 0) if lldb or qemu-system-riscv64 are not
-# on PATH, rather than failing the whole suite over a missing optional
-# tool - not folded into test-all for that reason (test-all's own
-# promise is "everything here failed or didn't" with no silent skips).
-gdb-test: $(BIN) examples/baremetal-hello/hello.elf
+# GDB stub and against real QEMU's, plus (roadmap item 3b) an attach-
+# while-already-running + repeated-attach scenario against riscv-emu's
+# own stub alone - see scripts/gdb-test.py's own top comment. Skips
+# cleanly (exit 0) if lldb or qemu-system-riscv64 are not on PATH,
+# rather than failing the whole suite over a missing optional tool.
+# Folded into test-all despite that skip (test-all's own promise is
+# "everything here failed or didn't", with no silent skips, which this
+# used to be excluded over) - CI's own skip (README's own Status
+# section: choco's lldb crashes on GitHub's Windows runner) is
+# unaffected either way, and this is real regression coverage for
+# everyone running test-all locally, where lldb works.
+gdb-test: $(BIN) examples/baremetal-hello/hello.elf examples/attach-spin/spin.elf
 	python3 scripts/gdb-test.py
 
 # Phase 6's virtio-blk differential test: unlike every other test here, it
@@ -285,8 +306,10 @@ burst-test: $(BIN)
 # Everything that does not need multiple minutes of real wall-clock time
 # for a full Linux boot - the fast, "does the last change still work"
 # suite. boot-test/interactive-test/fs-compare are deliberately not part
-# of this.
-test-all: compare virtio-compare integration-compare baremetal-compare
+# of this. gdb-test is (its own longest leg, attach-spin, is ~1-2s, not
+# minutes) - see its own comment for why it is included despite its own
+# conditional skip.
+test-all: compare virtio-compare integration-compare baremetal-compare gdb-test
 	@echo "unit + differential + integration: all passed"
 
 clean:
@@ -296,4 +319,4 @@ clean:
 .PHONY: all test compare trace clean firmware virtio-test virtio-compare \
         integration integration-compare boot-test interactive-test \
         fs-compare burst-test test-all baremetal-hello baremetal-compare \
-        gdb-test
+        gdb-test attach-spin
