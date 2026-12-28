@@ -415,16 +415,37 @@ jobs:
       # not interleaved with everything else UHP.SelfTest prints. Same
       # "capture the evidence before the runner is torn down" reasoning as
       # emulator's own fs_compare_last_run upload below. UHP.SelfTest fixes
-      # UHP_DATA_DIR to %TEMP%\UHPSelfTestData (see its own Program.cs) -
-      # runner.temp is GitHub's own documented equivalent of %TEMP% on a
-      # Windows runner, so this does not depend on guessing the real path.
+      # UHP_DATA_DIR to Path.GetTempPath() + "UHPSelfTestData" (see its own
+      # Program.cs) - confirmed directly (2026-12-28, a real failed run)
+      # that this is NOT runner.temp (GitHub's own dedicated D:\a\_temp on
+      # a Windows runner): .NET's Path.GetTempPath() reads the OS-level
+      # %TEMP%, which on a windows-latest runner is the runneradmin user's
+      # own C:\Users\runneradmin\AppData\Local\Temp - a different directory
+      # that this step's own upload-artifact path never actually pointed
+      # at, so every past failure silently uploaded nothing ("No files
+      # were found with the provided path") instead of ever actually
+      # surfacing a log. %TEMP% is a real process environment variable on
+      # the runner, but not one GitHub's own `env` expression context
+      # exposes without being told to - resolved explicitly into
+      # $GITHUB_ENV first so the upload step below can reference it the
+      # same way as any other workflow-level value.
+      - name: Resolve the real OS temp dir (on failure)
+        if: failure()
+        run: echo "OS_TEMP_DIR=$env:TEMP" >> $env:GITHUB_ENV
+        shell: pwsh
+
       - name: Upload EngineLogService logs (on failure)
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: UHPSelfTestData_logs
-          path: ${{ runner.temp }}/UHPSelfTestData/logs/
-          if-no-files-found: ignore
+          path: ${{ env.OS_TEMP_DIR }}\UHPSelfTestData\logs\
+          # Loud on purpose (not "ignore"): this exists specifically to
+          # catch the next time this path silently stops matching
+          # anything, the same way it already did once - a quietly empty
+          # artifact is exactly as useless as no artifact at all, but
+          # looks like success instead of failure.
+          if-no-files-found: error
 
   # The one actual required status check (see repo Settings -> Branches)
   # - "emulator"/"emulator-linux"/"app" themselves are not, since a
