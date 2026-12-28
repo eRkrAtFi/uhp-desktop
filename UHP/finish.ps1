@@ -158,9 +158,23 @@ Write-Host "`n=== Build riscv-emu ===" -ForegroundColor Cyan
 # check that it even matches this branch's own riscv-emu/ sources at
 # all. Rebuilt fresh here every run instead, the same way ci.yml's own
 # "app" job already does it (`make` in riscv-emu/, confirmed via its
-# own "Build riscv-emu" step) - riscv-emu's own Makefile only
-# recompiles what actually changed, so a tree that is already
-# up to date costs one quick check, not a full rebuild every time.
+# own "Build riscv-emu" step). riscv-emu.exe is deleted first, then
+# `make` is run rather than relying on its own file-timestamp-based
+# incremental rebuild: confirmed directly that this is necessary, not
+# just extra caution - the Makefile's own single `cc ... -o
+# riscv-emu.exe $(SRC)` recipe compiles every source file in one
+# command with no intermediate per-file .o caching at all, so a full
+# rebuild (~5s locally) costs no more than `make` would have spent
+# anyway whenever it actually decides to run that recipe; the real
+# problem `make` alone cannot catch is that GIT_COMMIT/GIT_VERSION are
+# baked in via a `$(shell git ...)`-computed command-line macro, not a
+# file `make` has any dependency on - committing something elsewhere in
+# this same repo (anything outside riscv-emu/ entirely included, since
+# HEAD still moves) changes what GIT_COMMIT should say without
+# touching a single riscv-emu/ source file's own mtime, so `make` alone
+# reported "Nothing to be done" and happily kept serving an
+# accurate-looking but stale-commit binary the one time this was
+# tested without the delete-first step.
 # tools/w64devkit is this machine's own documented GCC+make (see
 # SETUP.md) - gitignored, so not guaranteed on every checkout, same as
 # finish.ps1's own existing hard dependency on a specific Git Bash path
@@ -174,6 +188,8 @@ if (-not (Test-Path $RiscvEmuDir)) {
     throw "RiscvEmuDir '$RiscvEmuDir' does not exist - pass -RiscvEmuDir explicitly if riscv-emu is not checked out next to this repo."
 }
 $riscvEmuDirResolved = (Resolve-Path $RiscvEmuDir).Path
+$riscvEmuExeForRebuild = Join-Path $riscvEmuDirResolved "riscv-emu.exe"
+if (Test-Path $riscvEmuExeForRebuild) { Remove-Item $riscvEmuExeForRebuild -Force }
 # make itself only needs gcc on PATH (see riscv-emu/Makefile's own
 # CC ?= gcc) - prepended, not replacing $env:Path outright, so anything
 # else make's own recipes might resolve through PATH still works.
