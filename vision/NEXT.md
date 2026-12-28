@@ -1425,3 +1425,35 @@ shown publicly:
   Reddit, and a Hacker News submission (Show HN) - in that order,
   after there is something real to point people at (a working README,
   screenshots, a release), not before.
+
+## Open items: manual test feedback on #50 (2026-12-28)
+
+Found by the repo owner's own manual test of #50 after it merged -
+small enough not to hold up #51/#52, recorded here instead.
+
+1. **UEFI console on reattach: previous screen content is missing, and
+   the UEFI Shell then writes at absolute cursor positions** (e.g.
+   "ver" appears indented with no visible "Shell>" prompt in front of
+   it). Likely related to `TtyTerm`/the terminal's own server-side
+   state not being restored (or not being re-sent) across a reattach,
+   the same general area as "Open item: UEFI terminal type TtyTerm
+   (Option A)" above - probably the same underlying gap, not
+   investigated together yet.
+2. **Save accepts a Machine type the engine then refuses at Power On**
+   (reported case: Machine type `"xyz"` with an OVMF profile set -
+   `DeveloperEditorModel.TryApplyTo`/`ClassicEditorModel.TryApplyTo`
+   let it save, but `VmProcessManager`'s own start-time check - "OVMF
+   needs Architecture = x86_64 and Machine type = q35" - rejects it).
+   Two independent validation implementations that can disagree, same
+   class of problem as "Open item: DeveloperEditor's command preview
+   is a second, simplified implementation" above. Save and Power On
+   should run the same validation, not two that can drift apart.
+3. **A Recent Tasks tooltip with a long error message overflows past
+   the screen edge** - needs a `MaxWidth` and text wrapping, same
+   reasoning as the GDB card layout fix (#44): a tooltip/control that
+   can hold arbitrarily long text needs an explicit bound, not an
+   assumption that it will always be short.
+4. **A failed start produces two Recent Tasks rows** ("Power On: Could
+   not start..." and "Exited: Exit code 1") where one might be enough -
+   worth deciding whether the second row adds real information or is
+   just noise once the first already explains what happened.
