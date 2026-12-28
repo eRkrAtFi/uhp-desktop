@@ -358,6 +358,14 @@ public class RiscvEmuProcessManager : IEngine
     /// means false, same convention as _lastExitCode.</summary>
     private readonly Dictionary<string, bool> _waitingForDebugger = new();
 
+    /// <summary>Backs GetGdbStatusText - same lifecycle/clear sites as
+    /// _waitingForDebugger immediately above (ShutdownGracefullyAsync,
+    /// ForceStop, OnProcessExited), for the identical reason: a banner
+    /// reading this through the State-gated GetGdbStatusText below must
+    /// never show a stale status for a VM that is no longer really
+    /// running.</summary>
+    private readonly Dictionary<string, string> _gdbStatusText = new();
+
     /// <summary>False whenever this VM is not in RiscvEmuRunState.Running -
     /// derived from state, not just the dictionary above, so a caller can
     /// never observe a stale "true" for a VM that has already started
@@ -372,6 +380,13 @@ public class RiscvEmuProcessManager : IEngine
     public bool IsWaitingForDebugger(string vmId) =>
         _running.TryGetValue(vmId, out var running) && running.State == RiscvEmuRunState.Running &&
         _waitingForDebugger.TryGetValue(vmId, out var w) && w;
+
+    /// <summary>See IEngine.GetGdbStatusText's own remarks. Same
+    /// derive-from-State guard as IsWaitingForDebugger immediately above,
+    /// for the identical reason.</summary>
+    public string? GetGdbStatusText(string vmId) =>
+        _running.TryGetValue(vmId, out var running) && running.State == RiscvEmuRunState.Running &&
+        _gdbStatusText.TryGetValue(vmId, out var text) ? text : null;
 
     /// <summary>Sends raw bytes to the guest's console input (riscv-emu's
     /// UART now has a real receive side - see riscv-emu/README.md's
@@ -489,6 +504,7 @@ public class RiscvEmuProcessManager : IEngine
         // keeps _waitingForDebugger itself from momentarily disagreeing
         // with reality for any other reader of the raw dictionary).
         _waitingForDebugger.Remove(vm.Id);
+        _gdbStatusText.Remove(vm.Id);
         StateChanged?.Invoke();
 
         SendInput(vm.Id, Encoding.UTF8.GetBytes(vm.Workload.ShutdownCommand + "\n"));
@@ -535,6 +551,7 @@ public class RiscvEmuProcessManager : IEngine
             // OnProcessExited tail does, later), so without this a caller
             // right after ForceStop returns could still read back "true".
             _waitingForDebugger.Remove(vm.Id);
+            _gdbStatusText.Remove(vm.Id);
             return "Terminated.";
         }
         catch (Exception ex)
@@ -589,6 +606,7 @@ public class RiscvEmuProcessManager : IEngine
             _running.Remove(vmId);
         }
         _waitingForDebugger.Remove(vmId);
+        _gdbStatusText.Remove(vmId);
         RuntimeStateStore.Delete(vmId);
         // See VmProcessManager.OnProcessExited's own identical remarks on
         // SafeEventInvoke - same async-void-with-nothing-awaiting risk.
@@ -695,43 +713,52 @@ public class RiscvEmuProcessManager : IEngine
 
     /// <summary>stderr carries only riscv-emu's own text (never guest UART
     /// bytes - see Start's own remarks), so this reads it as text, not raw
-    /// bytes. Five kinds of line come through here: the machine-readable
-    /// "riscv-emu: stats ..." sample (src/main.c), which is parsed and
-    /// raised as StatsReceived, not shown; the older, purely human-
-    /// readable "riscv-emu: NNN insns, ... pc=..." progress line printed
-    /// right next to it (same numbers, different format - see src/main.c's
-    /// own comment on why both exist), which is redundant with the one
-    /// above and is dropped; a short, fixed allowlist of known-safe,
-    /// always-informational lines (IsKnownInformationalLine - "loaded ...",
-    /// "generated dtb...", "attached disk...", "virtio-net attached"),
-    /// which go to EngineLogService instead of OutputReceived (see
-    /// vision/NEXT.md's "UART interleaving" entry - this stream and the
-    /// guest's own real UART (PumpAsync, stdout) are two independent,
-    /// unsynchronized pumps feeding the same OutputReceived event with no
-    /// ordering between them at all; confirmed directly, twice, splicing
-    /// one of these exact lines mid-word into the guest's own banner text
-    /// in the Console tab's own buffer - a real, user-visible bug, not
-    /// just a SelfTest artifact); gdbstub's own two connect-lifecycle lines
-    /// (IsGdbWaitLine/IsGdbConnectedLine), which go to EngineLogService
-    /// AND still reach OutputReceived, unlike every other line in the
-    /// first allowlist - they represent an ongoing wait state the Console
-    /// tab must keep explaining, not a one-off fact already redundant with
-    /// "visibly Running" (see IsGdbWaitLine's own remarks for the
-    /// regression this fixes); and everything else NOT on either allowlist -
-    /// "unknown option", a bad --kernel/--disk path's bare perror() line,
-    /// the instruction-limit-reached notice, and any future/unrecognized
-    /// stderr text - which keeps going to OutputReceived exactly as before.
+    /// bytes. Several kinds of line come through here: the machine-
+    /// readable "riscv-emu: stats ..." sample (src/main.c), which is
+    /// parsed and raised as StatsReceived, not shown; the older, purely
+    /// human-readable "riscv-emu: NNN insns, ... pc=..." progress line
+    /// printed right next to it (same numbers, different format - see
+    /// src/main.c's own comment on why both exist), which is redundant
+    /// with the one above and is dropped; a short, fixed allowlist of
+    /// known-safe, always-informational lines (IsKnownInformationalLine -
+    /// "loaded ...", "generated dtb...", "attached disk...", "virtio-net
+    /// attached"); and every GDB stub lifecycle line (IsGdbWaitLine/
+    /// IsGdbConnectedLine/IsGdbRunningCanAttachLine/
+    /// IsGdbAttachedWhileRunningLine/IsGdbDetachedLine/
+    /// IsGdbEmptyConnectionLine) - all of these go to EngineLogService
+    /// instead of OutputReceived, and the GDB ones also update
+    /// _gdbStatusText (GetGdbStatusText), the UI's own banner above the
+    /// Console tab (MainWindow.RefreshConsoleTab/ConsoleWindow.RefreshState),
+    /// which exists for exactly the reason none of these lines are allowed
+    /// to reach OutputReceived at all: this stream and the guest's own
+    /// real UART (PumpAsync, stdout) are two independent, unsynchronized
+    /// pumps feeding the same OutputReceived event with no ordering
+    /// between them at all (see vision/NEXT.md's "UART interleaving"
+    /// entry) - confirmed directly, three times now, splicing one of
+    /// these exact lines mid-word into the guest's own output in the
+    /// Console tab's own buffer (most recently 2026-12-28: the live-attach
+    /// "running, can attach" line split the guest's own first word,
+    /// "hello", into "h" + the diagnostic line + "ello", in the repo
+    /// owner's own manual test of #52). A GDB wait/running/attached/
+    /// detached state used to additionally stay visible in the Console
+    /// tab on top of going to the log (unlike IsKnownInformationalLine's
+    /// own lines) specifically so a silently-blocked guest was never a
+    /// mystery - the banner now carries that same explanation instead,
+    /// without the splicing risk of also writing it into the shared
+    /// buffer. Everything else NOT on either allowlist - "unknown
+    /// option", a bad --kernel/--disk path's bare perror() line, the
+    /// instruction-limit-reached notice, and any future/unrecognized
+    /// stderr text - keeps going to OutputReceived exactly as before.
     /// That last category is deliberately allowlist-based the other way
-    /// around from the known-safe one: anything NOT explicitly recognized
+    /// around from the known-safe ones: anything NOT explicitly recognized
     /// as safe-to-hide stays visible by default, so a genuine error (or
     /// anything this file's own author never anticipated) can never
     /// silently disappear into the log only - a guest that never produces
     /// any of its own stdout (a kernel Image that fails to even start)
     /// still has its own real diagnostic text in the Console tab, same as
-    /// before this change; only the handful of lines proven to always be
-    /// redundant with "the guest is now visibly running" (which Recent
-    /// Tasks/the main list's own Running state already shows regardless of
-    /// Console tab content) move to the log alone.</summary>
+    /// before this change; only lines proven to always be either redundant
+    /// with "the guest is now visibly running" or now covered by the GDB
+    /// status banner move to the log alone.</summary>
     private async Task ReadStderrAsync(string vmId, StreamReader reader)
     {
         try
@@ -742,8 +769,39 @@ public class RiscvEmuProcessManager : IEngine
                 if (stats is { } s) { StatsReceived?.Invoke(vmId, s); continue; }
                 if (IsNoisyProgressLine(line)) continue;
                 if (IsKnownInformationalLine(line)) { EngineLogService.AppendLine(vmId, line); continue; }
-                if (IsGdbWaitLine(line)) { EngineLogService.AppendLine(vmId, line); _waitingForDebugger[vmId] = true; }
-                else if (IsGdbConnectedLine(line)) { EngineLogService.AppendLine(vmId, line); _waitingForDebugger[vmId] = false; }
+                if (IsGdbWaitLine(line))
+                {
+                    EngineLogService.AppendLine(vmId, line);
+                    _waitingForDebugger[vmId] = true;
+                    _gdbStatusText[vmId] = "Waiting for a GDB/lldb connection - the guest has not started running yet.";
+                    continue;
+                }
+                if (IsGdbConnectedLine(line))
+                {
+                    EngineLogService.AppendLine(vmId, line);
+                    _waitingForDebugger[vmId] = false;
+                    _gdbStatusText[vmId] = "Debugger connected - guest execution is now controlled by the debugger.";
+                    continue;
+                }
+                if (IsGdbRunningCanAttachLine(line))
+                {
+                    EngineLogService.AppendLine(vmId, line);
+                    _gdbStatusText[vmId] = "The guest is running - a GDB/lldb client can attach at any time.";
+                    continue;
+                }
+                if (IsGdbAttachedWhileRunningLine(line))
+                {
+                    EngineLogService.AppendLine(vmId, line);
+                    _gdbStatusText[vmId] = "Debugger attached - guest execution is paused.";
+                    continue;
+                }
+                if (IsGdbDetachedLine(line))
+                {
+                    EngineLogService.AppendLine(vmId, line);
+                    _gdbStatusText[vmId] = "Debugger detached - the guest is running again, a GDB/lldb client can attach at any time.";
+                    continue;
+                }
+                if (IsGdbEmptyConnectionLine(line)) { EngineLogService.AppendLine(vmId, line); continue; }
                 OutputReceived?.Invoke(vmId, Encoding.UTF8.GetBytes(line + "\n"));
             }
         }
@@ -778,29 +836,52 @@ public class RiscvEmuProcessManager : IEngine
         line.StartsWith("riscv-emu: attached disk ", StringComparison.Ordinal) ||
         line.StartsWith("riscv-emu: virtio-net attached", StringComparison.Ordinal);
 
-    /// <summary>NOT part of IsKnownInformationalLine above - unlike those
-    /// four, a GDB wait is an ongoing state the Console tab must keep
-    /// explaining, not a one-off fact already redundant with "visibly
-    /// Running" (see IsKnownInformationalLine's own remarks on that
-    /// distinction). Confirmed directly as a real regression (2026-12-19):
-    /// moving this line to the log only, same as the other four, left a
-    /// bare-metal Environment with "GDB stub" on sitting Running with an
-    /// empty Console and no visible reason why - the only trace was this
-    /// exact line, now only in a log file nobody was told to check. Stays
-    /// visible in the Console tab AND goes to the log (unlike the default
-    /// OutputReceived-only path every other unrecognized line takes) so it
-    /// survives a "Open engine log" look too. See IEngine.IsWaitingForDebugger
-    /// for the further, structured status this line also now drives.</summary>
+    /// <summary>NOT part of IsKnownInformationalLine above - a GDB wait is
+    /// an ongoing state that needs explaining (see IsKnownInformationalLine's
+    /// own remarks on that distinction), not a one-off fact already
+    /// redundant with "visibly Running". Originally (2026-12-19) this also
+    /// stayed visible directly in the Console tab, on top of the log, so a
+    /// silently-blocked guest was never a mystery; since 2026-12-28 that
+    /// explanation lives in the GetGdbStatusText banner instead (see
+    /// ReadStderrAsync's own remarks) - still goes to the log and still
+    /// drives IEngine.IsWaitingForDebugger, just no longer written into the
+    /// Console tab's own shared buffer.</summary>
     private static bool IsGdbWaitLine(string line) =>
         line.StartsWith("riscv-emu: waiting for a GDB/lldb connection", StringComparison.Ordinal);
 
     /// <summary>The GDB-wait line's own counterpart - clears
-    /// IsWaitingForDebugger and, same reasoning as IsGdbWaitLine, stays
-    /// visible in the Console tab (confirms to whoever was staring at that
-    /// "nothing is happening" Console that it just started happening)
-    /// as well as the log.</summary>
+    /// IsWaitingForDebugger. See IsGdbWaitLine's own remarks on why this no
+    /// longer also reaches the Console tab directly since 2026-12-28.</summary>
     private static bool IsGdbConnectedLine(string line) =>
         line == "riscv-emu: debugger connected";
+
+    /// <summary>Printed once, right after the GDB listen socket comes up
+    /// without --gdb-wait (UX-5b/#52's own live-attach mode) - the guest
+    /// runs immediately and a debugger may attach at any later point. See
+    /// ReadStderrAsync's own remarks for why this one is what first
+    /// surfaced the UART-splicing bug that moved every GDB line here to
+    /// the status banner instead of OutputReceived.</summary>
+    private static bool IsGdbRunningCanAttachLine(string line) =>
+        line.StartsWith("riscv-emu: running - a GDB/lldb client can attach on ", StringComparison.Ordinal);
+
+    /// <summary>A debugger connected to an already-running guest (UX-5b's
+    /// live-attach mode, as opposed to IsGdbConnectedLine's --gdb-wait
+    /// case) - execution is paused for the duration of that GDB session.</summary>
+    private static bool IsGdbAttachedWhileRunningLine(string line) =>
+        line == "riscv-emu: debugger attached while running";
+
+    /// <summary>A live-attach GDB session ended with `D` (detach) or the
+    /// connection simply closing after real commands were exchanged - the
+    /// guest resumes running and remains attachable again at any time.</summary>
+    private static bool IsGdbDetachedLine(string line) =>
+        line == "riscv-emu: debugger detached, resuming";
+
+    /// <summary>A bare connect-then-close with no real RSP traffic (e.g. a
+    /// readiness probe) - not a real attach/detach cycle, so this
+    /// deliberately leaves _gdbStatusText as whatever it already was
+    /// ("running, can attach") rather than overwriting it with anything.</summary>
+    private static bool IsGdbEmptyConnectionLine(string line) =>
+        line == "riscv-emu: connection closed with nothing sent (not a real attach), still running";
 
     private static RiscvEmuStats? TryParseStats(string line)
     {

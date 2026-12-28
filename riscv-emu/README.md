@@ -64,6 +64,14 @@ device set - which is exactly why hobbyist "boot real Linux" emulators
     passes locally) and `UHP/README.md` for the UHP-side half
     of it.
 
+    Since then (2026-12-28, roadmap item 3b): without `--gdb-wait`, the
+    guest now runs immediately rather than blocking on the very first
+    `accept()` - a debugger can attach (and detach, and reattach) at
+    any point while it runs, matching a real `gdbserver`'s own
+    `--attach`. `--gdb-wait` is unchanged. `make gdb-test` now also
+    covers this directly (attach-while-running + a repeated attach) and
+    is part of `make test-all`.
+
 This was a multi-session project; see "Phase 5, done", "Phase 6", "Phase
 7", "Phase 9", "Phase 10", and "Where this stands" below for the full
 path there (the last of those predates Phase 9/10 and `--elf`/GDB - it

@@ -9,23 +9,34 @@ the same differential-testing principle every other guest program in
 this repo already follows (see Makefile's compare/baremetal-compare),
 just driven through the GDB protocol instead of comparing stdout.
 
+Also (roadmap item 3b): attaching to an already-running riscv-emu guest
+(no --gdb-wait), and attaching a SECOND time after detaching - pure
+riscv-emu protocol-level checks via a minimal raw RSP client, not a
+differential comparison against QEMU, since this is riscv-emu's own new
+behavior being verified directly (see run_attach_while_running_scenario).
+
 Skips (prints why, exits 0 - not a failure) rather than fails outright
 if lldb or qemu-system-riscv64 are not on PATH - CI may not always have
 both, and this is the one test in the suite that needs an actual
-external debugger client, not just riscv-emu and QEMU themselves.
+external debugger client, not just riscv-emu and QEMU themselves. The
+attach-while-running scenario needs neither (it speaks RSP directly),
+so it always actually runs rather than skipping.
 """
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ELF = os.path.join(ROOT, "examples", "baremetal-hello", "hello.elf")
+SPIN_ELF = os.path.join(ROOT, "examples", "attach-spin", "spin.elf")
 RISCV_EMU = os.path.join(ROOT, "riscv-emu.exe")
 RISCV_EMU_PORT = 42424
 QEMU_PORT = 42425
+ATTACH_PORT = 42426
 # Generous, not tight: a loaded CI runner (this step follows the rest of
 # `make test-all`, including the slower kernel-boot-shaped tests) can
 # take noticeably longer than this same scenario does on a quiet dev
@@ -34,16 +45,140 @@ QEMU_PORT = 42425
 # previous, tighter values).
 LLDB_TIMEOUT_SECONDS = 60
 PROCESS_EXIT_TIMEOUT_SECONDS = 20
-# A real probe connection cannot be used to wait for either server's own
-# listening socket to come up: riscv-emu's own GDB stub accepts exactly
-# one connection, ever (see src/gdbstub.c) - a probe that succeeds would
-# itself BE that one connection, leaving lldb's own real attempt right
-# after it with nothing left to accept (confirmed directly: lldb hung
-# waiting for a stop-reply that was never coming, from a session that
-# had already been silently closed out from under it). A short, fixed
-# wait is simpler and sufficient - both servers' own listen() call
-# completes near-instantly after the process starts.
-STARTUP_WAIT_SECONDS = 1.5
+# How long to poll wait_for_port for before giving up - generous for the
+# same loaded-CI-runner reason as LLDB_TIMEOUT_SECONDS above, even though
+# a real wait is almost always near-instant (see wait_for_port's own
+# comment for what used to make a plain connect-and-close probe unsafe
+# here, and why it no longer is).
+STARTUP_TIMEOUT_SECONDS = 10.0
+
+
+def wait_for_port(host, port, timeout):
+    """Polls host:port with a real TCP connect, closing it again
+    immediately, until it succeeds or timeout elapses - true readiness,
+    not a guess. This used to be unsafe for riscv-emu's own GDB stub,
+    which accepted exactly one connection, ever (see src/gdbstub.c's old
+    top comment): a probe that succeeded would itself BE that one
+    connection, leaving a real client's attempt right after it with
+    nothing left to accept (confirmed directly: lldb hung waiting for a
+    stop-reply that was never coming, from a session already silently
+    closed out from under it). Both the repeated-attach support AND the
+    GDB_SESSION_EMPTY distinction (gdbstub.c's own gdbstub_session) added
+    together specifically make a bare connect-then-close safe now: it is
+    never treated as a real debugger attaching and leaving, so it can
+    never wake a --gdb-wait target early or consume the one session an
+    old-style stub only ever served once. Real QEMU's own gdbstub has
+    never had either limitation, so this was always safe for it."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            probe = socket.create_connection((host, port), timeout=0.5)
+            probe.close()
+            return True
+        except OSError:
+            time.sleep(0.05)
+    return False
+
+
+def rsp_frame(payload):
+    checksum = sum(payload.encode()) & 0xff
+    return ("$%s#%02x" % (payload, checksum)).encode()
+
+
+def rsp_roundtrip(sock, payload, timeout=5.0):
+    """Sends one RSP packet and returns the stub's own reply payload
+    (without the leading '$'/trailing checksum), or None if no complete
+    reply arrived within timeout. Tolerant of the leading '+' ack byte
+    the stub sends before its real reply (see src/gdbstub.c's own
+    gdb_recv_unit) - this is a minimal client for exactly the packets
+    run_attach_while_running_scenario below sends, not a general RSP
+    implementation."""
+    sock.settimeout(timeout)
+    sock.sendall(rsp_frame(payload))
+    buf = b""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            chunk = sock.recv(4096)
+        except socket.timeout:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if re.search(rb"\$[^#]*#[0-9a-fA-F]{2}", buf):
+            break
+    m = re.search(rb"\$([^#]*)#[0-9a-fA-F]{2}", buf)
+    return m.group(1).decode(errors="replace") if m else None
+
+
+def run_attach_while_running_scenario():
+    """roadmap item 3b: without --gdb-wait, riscv-emu's own guest runs
+    immediately - examples/attach-spin/spin.elf spins for a couple of
+    real seconds specifically so this has a reliable window to attach
+    within (examples/baremetal-hello/hello.elf finishes in ~2500
+    instructions - confirmed directly via --dump - nowhere near enough
+    real time for this). Confirms: attaching while running stops the
+    target and answers '?' with S02 (SIGINT - the conventional "stopped
+    because you just attached" reason, not a real trap, matching a real
+    gdbserver's own "--attach"); 'D' detaches cleanly (OK) and the target
+    resumes; a SECOND attach after that works identically, not just the
+    first one; 'k' ends the whole emulation (the process actually exits
+    on its own, not just because this function's own cleanup kills it)."""
+    if not os.path.exists(RISCV_EMU):
+        print("gdb-test: %s not built - run `make` first" % RISCV_EMU)
+        return 1
+    if not os.path.exists(SPIN_ELF):
+        print("gdb-test: %s not built - run `make attach-spin` first" % SPIN_ELF)
+        return 1
+
+    proc = subprocess.Popen(
+        [RISCV_EMU, "--deterministic-time", "--gdb", str(ATTACH_PORT), "--elf", SPIN_ELF],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ok = True
+    try:
+        if not wait_for_port("127.0.0.1", ATTACH_PORT, STARTUP_TIMEOUT_SECONDS):
+            print("gdb-test: FAIL - riscv-emu's own GDB port never came up (attach-while-running scenario)")
+            return 1
+
+        sock1 = socket.create_connection(("127.0.0.1", ATTACH_PORT), timeout=5)
+        reply1 = rsp_roundtrip(sock1, "?")
+        print("gdb-test: attach-while-running: first attach '?' -> %r (expected S02)" % reply1)
+        if reply1 != "S02":
+            print("gdb-test: FAIL - expected S02 (SIGINT) on first attach")
+            ok = False
+        detach1 = rsp_roundtrip(sock1, "D")
+        if detach1 != "OK":
+            print("gdb-test: FAIL - expected OK for D (detach), got %r" % detach1)
+            ok = False
+        sock1.close()
+
+        time.sleep(0.2)  # let the target actually resume before reattaching
+
+        sock2 = socket.create_connection(("127.0.0.1", ATTACH_PORT), timeout=5)
+        reply2 = rsp_roundtrip(sock2, "?")
+        print("gdb-test: attach-while-running: repeated (second) attach '?' -> %r (expected S02)" % reply2)
+        if reply2 != "S02":
+            print("gdb-test: FAIL - expected S02 on a REPEATED attach")
+            ok = False
+        sock2.sendall(rsp_frame("k"))  # no reply expected, per RSP
+        sock2.close()
+
+        try:
+            proc.wait(timeout=5)
+            print("gdb-test: 'k' ended the whole emulation on its own: OK")
+        except subprocess.TimeoutExpired:
+            print("gdb-test: FAIL - 'k' did not end the emulation within 5s")
+            ok = False
+
+        if ok:
+            print("gdb-test: attach-while-running + repeated attach: riscv-emu matches the expected gdbserver-style --attach protocol")
+        return 0 if ok else 1
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=PROCESS_EXIT_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
 
 def run_lldb(port, reg_names):
@@ -120,16 +255,24 @@ def extract_variable(lldb_output, name):
 
 
 def main():
-    if shutil.which("lldb") is None:
-        print("gdb-test: lldb not found on PATH - skipping (install LLVM's lldb to run this test locally; CI may not always have it either)")
-        return 0
-    qemu = shutil.which("qemu-system-riscv64")
-    if qemu is None:
-        print("gdb-test: qemu-system-riscv64 not found on PATH - skipping (nothing to differentially compare riscv-emu's own GDB stub against)")
-        return 0
     if not os.path.exists(RISCV_EMU):
         print("gdb-test: %s not built - run `make` first" % RISCV_EMU)
         return 1
+
+    # Always runs - needs neither lldb nor QEMU, since it verifies
+    # riscv-emu's own new behavior directly rather than comparing
+    # against anything else. Everything below this is the pre-existing
+    # lldb-driven differential scenario, which does skip (not fail) when
+    # either optional tool is missing.
+    overall_ok = (run_attach_while_running_scenario() == 0)
+
+    if shutil.which("lldb") is None:
+        print("gdb-test: lldb not found on PATH - skipping the differential (lldb-driven) scenario (install LLVM's lldb to run it locally; CI may not always have it either)")
+        return 0 if overall_ok else 1
+    qemu = shutil.which("qemu-system-riscv64")
+    if qemu is None:
+        print("gdb-test: qemu-system-riscv64 not found on PATH - skipping the differential scenario (nothing to differentially compare riscv-emu's own GDB stub against)")
+        return 0 if overall_ok else 1
     if not os.path.exists(ELF):
         print("gdb-test: %s not built - run `make baremetal-hello` first" % ELF)
         return 1
@@ -140,7 +283,9 @@ def main():
         [RISCV_EMU, "--deterministic-time", "--gdb", str(RISCV_EMU_PORT), "--gdb-wait", "--elf", ELF],
         cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        time.sleep(STARTUP_WAIT_SECONDS)
+        if not wait_for_port("127.0.0.1", RISCV_EMU_PORT, STARTUP_TIMEOUT_SECONDS):
+            print("gdb-test: FAIL - riscv-emu's own GDB port never came up (differential scenario)")
+            return 1
         riscv_rc, riscv_out = run_lldb(RISCV_EMU_PORT, ["x1", "x2", "x10", "pc"])
     finally:
         # By this point the guest has already run to completion and
@@ -163,7 +308,7 @@ def main():
     if not is_lldb_output_sane(riscv_out):
         print("gdb-test: lldb ran (exit %d) but produced no real session output in this environment - skipping, not failing (see is_lldb_output_sane's own remarks):\n%s"
               % (riscv_rc, riscv_out))
-        return 0
+        return 0 if overall_ok else 1
 
     # --- QEMU leg: real ABI register names (ra/sp/a0/pc) - QEMU's own
     # gdbstub reports a different target.xml than ours, but the same
@@ -175,7 +320,9 @@ def main():
          "-gdb", "tcp::%d" % QEMU_PORT, "-S"],
         cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        time.sleep(STARTUP_WAIT_SECONDS)
+        if not wait_for_port("127.0.0.1", QEMU_PORT, STARTUP_TIMEOUT_SECONDS):
+            print("gdb-test: FAIL - QEMU's own GDB port never came up")
+            return 1
         qemu_rc, qemu_out = run_lldb(QEMU_PORT, ["ra", "sp", "a0", "pc"])
     finally:
         qemu_proc.terminate()
@@ -187,7 +334,7 @@ def main():
     if not is_lldb_output_sane(qemu_out):
         print("gdb-test: lldb ran (exit %d) but produced no real session output against QEMU - skipping, not failing:\n%s"
               % (qemu_rc, qemu_out))
-        return 0
+        return 0 if overall_ok else 1
 
     riscv_vals = extract_values(riscv_out, ["x1", "x2", "x10", "pc"])
     qemu_vals = extract_values(qemu_out, ["ra", "sp", "a0", "pc"])
@@ -230,7 +377,7 @@ def main():
         print("gdb-test: FAIL - register/variable/alignment state differs between riscv-emu and QEMU, or sp is misaligned")
         return 1
     print("gdb-test: riscv-emu matches QEMU (registers, a source-level local variable, and sp alignment, all at the breakpoint stop on main)")
-    return 0
+    return 0 if overall_ok else 1
 
 
 if __name__ == "__main__":
