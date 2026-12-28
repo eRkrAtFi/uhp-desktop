@@ -104,20 +104,29 @@ placeholder:
 - A QEMU guest that exits fast enough (well under a second) could
   previously lose its own last few lines of output: QEMU's console
   socket closing abruptly (RST) before this app finished reading
-  whatever was already sitting in the OS receive buffer. QEMU now also
-  writes the guest's serial output straight to a local file
-  (`-chardev ...,logfile=...`), which this app reads back once a run
-  ends to fill in anything the live socket missed - both the Console
-  tab and the persisted last-run snapshot for a Stopped VM are
-  complete either way now. That file has no size cap of its own (QEMU
-  cannot be told to rotate or reconfigure it live, confirmed - see
-  `VmProcessManager.ConsoleLogSizeWarningThresholdBytes`'s own
-  remarks), so a long-running VM's console output keeps accumulating
-  in it for its entire session; past 32 MiB this app logs a one-time
-  warning (Monitor tab - "Open engine log"), and past 64 MiB it stops
-  attempting the recovery read altogether rather than ever loading a
-  file that large into memory - the file itself is deleted fresh on
-  every Power On either way.
+  whatever was already sitting in the OS receive buffer. An earlier
+  fix for this (QEMU's own `-chardev ...,logfile=...` tap, read back
+  after the process exited) was replaced after it was confirmed to
+  recover actively corrupted output under this exact fast-output
+  pattern. QEMU is now started with `-no-shutdown`: a guest shutdown
+  request only pauses the machine (rather than ending the process)
+  until this app's own console pump has calmly drained everything over
+  the still-open socket, at which point this app itself asks QEMU to
+  quit (`VmProcessManager.WatchForGuestShutdownAsync`) - there is no
+  RST to lose anything to in the first place, so both the Console tab
+  and the persisted last-run snapshot for a Stopped VM are always
+  complete. A second, unrelated corruption source was found while
+  verifying this fix (a VM with 2+ CPU cores running a bare-metal ELF
+  guest still showed scrambled output, with no RST involved at all):
+  QEMU starts every hart at the ELF's own entry point on RISC-V `virt`
+  with `-bios none`, so a bare-metal program that never checks
+  `mhartid` and parks its secondary harts runs once per hart, all
+  racing on the same UART - not a QEMU bug. Fixed in this repo's own
+  example programs (`examples/baremetal-hello`, `examples/attach-spin`);
+  a bare-metal ELF a user brings that does the same thing will still
+  show this, which is why the Developer editor's CPU field shows an
+  inline note for `CpuCores > 1` under that workload type rather than
+  this app silently clamping it.
 - riscv-emu's own GDB stub can now be attached to while the guest is
   already running, not just at the very first instruction
   (Debug.GdbWaitForDebugger off): the listen socket is polled, not

@@ -2587,23 +2587,32 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
                 $" (log file: {EngineLogService.LogFilePathFor(riscvVm.Id)})");
 
             // fix/qemu-console-logfile: a guest that exits as fast as
-            // hello.elf does lets QEMU close its console chardev socket
-            // (RST) before this app's own TCP pump has read everything
-            // already sitting in the OS receive buffer - confirmed
-            // directly, 2026-12-28, from a real CI run's own diagnostic
-            // log: QEMU's own console pump ended via an IOException
-            // ("forcibly closed by the remote host") after only ~48 of
-            // the guest's real bytes, missing "count=2" through
-            // "count=4" entirely, which is exactly what made the
-            // uartMatches check above fail that run. The fix
-            // (VmProcessManager.OnProcessExited reading QEMU's own
-            // "-chardev ...,logfile=..." capture to fill in whatever the
-            // live socket missed) is covered indirectly by uartMatches
-            // above already passing - this is a second, direct check of
-            // the actual guarantee ("the guest's own last line always
-            // makes it into both buffers, however the pump itself
-            // fared") plus the raw logfile's own overwrite-on-next-start
-            // behavior, which nothing else here exercises at all.
+            // hello.elf does used to let QEMU close its console chardev
+            // socket (RST) before this app's own TCP pump had read
+            // everything already sitting in the OS receive buffer -
+            // confirmed directly, 2026-12-28, from a real CI run's own
+            // diagnostic log: QEMU's own console pump ended via an
+            // IOException ("forcibly closed by the remote host") after
+            // only ~48 of the guest's real bytes, missing "count=2"
+            // through "count=4" entirely, which is exactly what made the
+            // uartMatches check above fail that run. An earlier fix for
+            // this (reading a QEMU chardev logfile= tap back after the
+            // process exited) was abandoned - confirmed directly, same
+            // date, to recover actively corrupted data under this exact
+            // fast-output pattern. The fix instead keeps QEMU's own
+            // process alive (-no-shutdown) until this app's own pump has
+            // calmly drained the still-open socket, then quits it itself
+            // (VmProcessManager.WatchForGuestShutdownAsync) - no RST ever
+            // happens for this guest any more, so there is nothing left
+            // to recover after the fact at all. The corruption itself
+            // was NOT a QEMU chardev bug, confirmed the same day, after
+            // -no-shutdown still showed it with CpuCores = 2: QEMU starts
+            // every hart at the ELF's own entry point on RISC-V virt with
+            // -bios none, so examples/baremetal-hello's own start.S used
+            // to run on every hart, racing on the UART under -smp >= 2 -
+            // see the "run N/8 (CpuCores=2)" stress loop further below,
+            // and examples/baremetal-hello/start.S's own remarks for the
+            // actual fix (parking every hart but 0).
             Check(qemuOutput.Contains("count=4"), true,
                 "QEMU's own persisted last-run output (what the Stopped Console tab replays) contains the guest's own LAST line, not just whatever the live TCP pump managed to read before QEMU's own RST - this is exactly the line a fast-exiting guest's own RST used to truncate away",
                 $" (actual: {qemuOutput.Replace("\n", "\\n")})");
@@ -2612,77 +2621,65 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
                 "...and the same is true of GetLastRunInfo.Output specifically (not just the live buffer this VM instance already read into qemuOutput above) - this is the one a freshly reopened app actually reads for a Stopped VM",
                 $" (actual: {qemuLastRunOutput.Replace("\n", "\\n")})");
 
-            var consoleRawLogPath = Path.Combine(AppPaths.ConsoleRawLogsDir, qemuVm.Id + ".raw");
-            var firstRunRawLogLength = File.Exists(consoleRawLogPath) ? new FileInfo(consoleRawLogPath).Length : -1;
-            Check(firstRunRawLogLength > 0, true,
-                "QEMU's own raw console logfile (the one OnProcessExited reads back) actually exists and is non-empty after this run",
-                $" (path: {consoleRawLogPath}, length: {firstRunRawLogLength})");
-
-            // Run the SAME VM a second time - StartAsync must delete/
-            // truncate this logfile before the new QEMU process opens it,
-            // never append to the previous run's own content, or a long-
-            // lived Environment's raw logfile would grow forever and a
-            // later OnProcessExited could misread a previous run's own
-            // trailing bytes as this run's "missing tail".
-            var qemuOutputSecondRun = await RunToCompletion(qemuVm, "QEMU (second run, same VM)");
-            var secondRunRawLogLength = File.Exists(consoleRawLogPath) ? new FileInfo(consoleRawLogPath).Length : -1;
-            Check(qemuOutputSecondRun.Contains(expectedBanner) && qemuOutputSecondRun.Contains("count=4"), true,
-                "A second run of the same VM also completes with the guest's own full output - not just the first run",
-                $" (actual: {qemuOutputSecondRun.Replace("\n", "\\n")})");
-            Check(secondRunRawLogLength > 0 && secondRunRawLogLength < firstRunRawLogLength * 2, true,
-                "The raw console logfile was overwritten for the second run, not appended to (its length did not roughly double) - proves StartAsync's own delete-before-start actually ran",
-                $" (actual: first run {firstRunRawLogLength} byte(s), second run {secondRunRawLogLength} byte(s))");
+            Console.WriteLine("\n--- fix/qemu-console-logfile follow-up: a fast-exiting QEMU guest's last run always has its FULL, UNCORRUPTED output, 20 runs in a row ---");
+            {
+                // Exact equality, not just Contains("count=4") - the
+                // original bug this -no-shutdown fix replaced (a QEMU
+                // chardev logfile= tap) could produce output that
+                // CONTAINED "count=4" while still being scrambled
+                // elsewhere ("eelo flro bare-metal RISC-Vm" for "Hello
+                // from bare-metal RISC-V") - only a full, byte-for-byte
+                // match against the guest's own known-good output can
+                // catch that class of corruption, not a substring check.
+                const string expectedFull = "hello from bare-metal RISC-V\r\ncount=0\r\ncount=1\r\ncount=2\r\ncount=3\r\ncount=4\r\n";
+                for (var run = 1; run <= 20; run++)
+                {
+                    var thisRunOutput = await RunToCompletion(qemuVm, $"QEMU (run {run}/20)");
+                    var thisRunLastRunOutput = bareMetalService.GetLastRunInfo(qemuVm)?.Output ?? "";
+                    Check(thisRunOutput == expectedFull && thisRunLastRunOutput == expectedFull, true,
+                        $"run {run}/20: both the live console buffer and GetLastRunInfo.Output exactly match the guest's own known-good output - no missing tail, no corruption",
+                        $" (actual live: {thisRunOutput.Replace("\n", "\\n")}, actual last-run: {thisRunLastRunOutput.Replace("\n", "\\n")})");
+                }
+            }
 
             bareMetalService.Delete(qemuVm);
 
-            Console.WriteLine("\n--- fix/qemu-console-logfile follow-up: a console logfile over the recovery-skip cap is never read into memory wholesale ---");
+            Console.WriteLine("\n--- fix/qemu-console-logfile follow-up: a 2-vCPU bare-metal guest's UART output is still clean, 8 runs in a row ---");
             {
-                // Direct, deterministic unit-style check against a fresh
-                // VmProcessManager instance - no real QEMU process needed,
-                // since FillMissingConsoleOutputFromLogFile only ever reads
-                // a plain file path and dispatches through OutputReceived;
-                // this is exactly why that method (and the two threshold
-                // constants below) were made internal rather than private
-                // (see this file's own InternalsVisibleTo at the top).
-                var vpm = new VmProcessManager();
-                var skipTestVmId = $"selftest-console-log-skip-{Guid.NewGuid():N}";
-                var skipTestLogPath = Path.Combine(AppPaths.ConsoleRawLogsDir, skipTestVmId + ".raw");
-                var dispatched = new List<byte[]>();
-                vpm.OutputReceived += (id, bytes) => { if (id == skipTestVmId) dispatched.Add(bytes); };
-                try
+                // A SEPARATE corruption source from the RST-loss bug
+                // above, found while live-UI-testing this same fix with
+                // a VM configured for 2 CPUs (a perfectly ordinary,
+                // user-facing setting - confirmed directly, 2026-12-28).
+                // QEMU's RISC-V virt machine starts every hart at the
+                // ELF's own entry point under -bios none; examples/
+                // baremetal-hello/hello.c's own start.S used to run on
+                // EVERY hart, all racing on the same UART (not a QEMU or
+                // UHP bug - two copies of the same program writing to one
+                // MMIO register). Fixed by parking every hart but 0
+                // (mhartid != 0) in a wfi loop - this check guards that
+                // fix, not -no-shutdown, which this specific scenario
+                // does not even exercise (the guest still exits via
+                // sifive_test fast enough that RST-loss would apply too,
+                // but a passing run here with CpuCores = 2 specifically
+                // rules out the hart-racing corruption coming back).
+                var qemuSmpVm = new EnvironmentConfig
                 {
-                    Directory.CreateDirectory(AppPaths.ConsoleRawLogsDir);
-
-                    // Below the cap: the ordinary path this whole feature
-                    // already relies on (covered end-to-end via a real QEMU
-                    // run above) - exercised here too, directly, so this one
-                    // test proves both sides of the same threshold rather
-                    // than only the new one.
-                    var smallContent = System.Text.Encoding.ASCII.GetBytes("hello\r\r\nworld\r\r\n");
-                    File.WriteAllBytes(skipTestLogPath, smallContent);
-                    vpm.FillMissingConsoleOutputFromLogFile(skipTestVmId, skipTestLogPath, 0);
-                    var smallDispatchedText = dispatched.Count > 0 ? System.Text.Encoding.ASCII.GetString(dispatched[^1]) : "";
-                    Check(dispatched.Count == 1 && smallDispatchedText == "hello\r\nworld\r\n", true,
-                        "a logfile below the recovery-skip cap is still read and normalized exactly as before (sanity check on the test setup, not a new behavior)",
-                        $" (actual: {dispatched.Count} dispatch(es), content '{smallDispatchedText.Replace("\r", "\\r").Replace("\n", "\\n")}')");
-
-                    // Over the cap: FillMissingConsoleOutputFromLogFile must
-                    // skip recovery entirely, never read this file's content
-                    // into memory at all. SetLength alone (no real write)
-                    // creates a file this large without this test itself
-                    // needing to spend time or disk writing real bytes.
-                    dispatched.Clear();
-                    using (var fs = new FileStream(skipTestLogPath, FileMode.Create))
-                        fs.SetLength(VmProcessManager.ConsoleLogRecoverySkipThresholdBytes + 1024);
-                    vpm.FillMissingConsoleOutputFromLogFile(skipTestVmId, skipTestLogPath, 0);
-                    Check(dispatched.Count == 0, true,
-                        "a logfile OVER the recovery-skip cap is never dispatched through OutputReceived at all - recovery is skipped rather than ever reading a file this large into memory",
-                        $" (actual: {dispatched.Count} dispatch(es), file length {new FileInfo(skipTestLogPath).Length})");
-                }
-                finally
+                    EngineId = "Qemu",
+                    Name = "selftest-baremetal-qemu-smp2",
+                    Platform = new Platform { Architecture = "riscv64", MachineType = "virt", MemoryMB = 128, CpuCores = 2 },
+                    Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
+                    Debug = new DebugConfiguration { Display = "console" },
+                };
+                const string expectedFull = "hello from bare-metal RISC-V\r\ncount=0\r\ncount=1\r\ncount=2\r\ncount=3\r\ncount=4\r\n";
+                for (var run = 1; run <= 8; run++)
                 {
-                    try { File.Delete(skipTestLogPath); } catch { }
+                    var thisRunOutput = await RunToCompletion(qemuSmpVm, $"QEMU -smp 2 (run {run}/8)");
+                    var thisRunLastRunOutput = bareMetalService.GetLastRunInfo(qemuSmpVm)?.Output ?? "";
+                    Check(thisRunOutput == expectedFull && thisRunLastRunOutput == expectedFull, true,
+                        $"run {run}/8 (CpuCores=2): both the live console buffer and GetLastRunInfo.Output exactly match the guest's own known-good output - no hart-racing corruption",
+                        $" (actual live: {thisRunOutput.Replace("\n", "\\n")}, actual last-run: {thisRunLastRunOutput.Replace("\n", "\\n")})");
                 }
+                bareMetalService.Delete(qemuSmpVm);
             }
         }
         else

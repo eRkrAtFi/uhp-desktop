@@ -974,6 +974,66 @@ capture section) for the regression coverage, and this PR's own
 "Decisions to review" for how far that normalization's own assumptions
 were checked.
 
+**Since then (2026-12-28, later the same day, same PR)**: the
+chardev-`logfile=` fix above was itself replaced, not kept as a
+fallback. Investigating the console logfile's own unbounded disk-
+growth risk (a separate, later ask on this same PR) led to testing the
+RST-recovery read with a long, diacritic-containing data-directory
+path, which surfaced actual byte-level corruption in the recovered
+output (`"Hello from bare-metal RISC-V"` came back as `"eelo flro
+bare-metal RISC-Vm"`) - not just the already-known-and-handled extra
+`\r` noted below. Confirmed directly, in order: (1) not a two-writer
+race on this app's own side - a single `qemu-system-riscv64w.exe`
+invocation with no UHP code involved at all reproduced the same kind
+of corruption; (2) not a guest-side UART transmit overrun either -
+`examples/baremetal-hello/hello.c` was changed to poll `LSR.THRE`
+before every write to `THR`, rebuilt, and retested the same way, with
+no change in outcome, because QEMU's own 16550 model reports `THRE`
+available effectively instantly. The corruption is therefore intrinsic
+to QEMU 11.1.0's own chardev fan-out between a live socket and a
+`logfile=` tap on Windows, for this exact fast-output pattern - not
+fixable from this app's own side. Replaced with `-no-shutdown`:
+`VmProcessManager.BuildArguments` no longer passes `logfile=` at all;
+QEMU is instead told never to exit the process on its own, so a guest
+shutdown request only pauses the machine (confirmed directly to still
+carry the guest's own pass/fail exit code through to the real process
+exit once this app itself asks QEMU to quit) until
+`VmProcessManager.WatchForGuestShutdownAsync` has let the console pump
+fully drain the still-open socket. `NormalizeConsoleLogFileBytes`,
+`FillMissingConsoleOutputFromLogFile`, and `AppPaths.ConsoleRawLogsDir`
+were all removed outright along with it - there is no socket RST left
+to recover from after the fact any more, so there is nothing left for
+any of that code to do.
+
+**Correction, same day, same PR**: the paragraph above's own conclusion
+("intrinsic to QEMU 11.1.0's own chardev fan-out... not fixable from
+this app's own side") was wrong about *why* the corruption happened,
+even though `-no-shutdown` itself was still the right fix for the
+separate RST-loss problem. Live-UI-testing the `-no-shutdown` fix with
+a VM configured for `CpuCores = 2` (an ordinary, user-facing setting)
+still showed the same kind of scrambled output on the still-open live
+socket, with no RST involved at all - `-no-shutdown` cannot have been
+masking this, since the corruption reproduced independent of it.
+Standalone, UHP-free testing confirmed the real cause directly: on
+RISC-V `virt` with `-bios none`, QEMU starts *every* hart at the ELF's
+own entry point - there is no firmware to park secondary ones first.
+`examples/baremetal-hello/start.S` ran on every hart, so `-smp 2` ran
+two live copies of the same program, both writing to the same UART at
+once (`0/8` corrupted at `-smp 1`, `8/8` at `-smp 2`, in a direct,
+no-UHP repro). Not a QEMU bug, and not fixable from the host side at
+all - fixed by parking every hart but 0 (`mhartid != 0`) in a `wfi`
+loop in both `examples/baremetal-hello/start.S` and
+`examples/attach-spin/start.S`, confirmed clean afterward at `-smp 2`
+(8/8) and `-smp 4` (4/4). `riscv-emu` only ever models one hart, which
+is why this never showed up there. CPU count itself is intentionally
+left unclamped for bare-metal ELF - `DeveloperEditor`'s own CPU field
+shows an inline note instead when `CpuCores > 1` for that workload
+type, since this is a property of the guest program, not something
+UHP can safely guess is wrong for every bare-metal ELF a user might
+bring. `UHP.SelfTest`'s own 20-runs-in-a-row regression check (added
+for the RST-loss fix above) got an `-smp 2` sibling, 8 runs, to guard
+this specific failure mode too.
+
 ## Known issue: riscv-emu's own stderr diagnostics can interleave mid-stream into the guest's UART output (product bug, not a SelfTest artifact)
 
 Observed 2026-12-17 via `finish.ps1` on `fix/ux2-polish` (commit

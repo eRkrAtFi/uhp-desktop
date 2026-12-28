@@ -64,31 +64,12 @@ public class RunningVm
     /// ReadAsync.</summary>
     public Task<long>? ConsolePumpTask { get; set; }
 
-    /// <summary>Set to QEMU's own "-chardev ...,logfile=..." path
-    /// (AppPaths.ConsoleRawLogsDir) whenever ConsoleMode is true - QEMU
-    /// writes the guest's serial output here directly, independent of
-    /// whether this app's own TCP console socket is connected or even
-    /// still open, so OnProcessExited can use it to recover whatever the
-    /// live pump missed. Null for a non-console-mode VM.</summary>
-    public string? ConsoleLogFilePath { get; init; }
-
     /// <summary>True once this RunningVm was reconnected via TryReattach
-    /// rather than started fresh by this app instance. OnProcessExited's
-    /// own console-logfile recovery (see ConsoleLogFilePath) only applies
-    /// to a fresh run, where ConsolePumpTask's own byte count lines up
-    /// with the logfile from its very first byte - a reattached pump
-    /// only ever sees bytes written after the reconnect, a suffix of the
-    /// logfile starting from an unknown offset, not from 0, so the same
-    /// byte-count-based slicing would misalign and must not run.</summary>
+    /// rather than started fresh by this app instance - TryReattach
+    /// starts its own fresh WatchForGuestShutdownAsync for it either way,
+    /// since the original app instance's own watcher (if any) is long
+    /// gone by the time a reattach happens.</summary>
     public bool WasReattached { get; set; }
-
-    /// <summary>Set once ConsoleLogSizeWatchdog has already logged its
-    /// one warning for this run about ConsoleLogFilePath growing past
-    /// VmProcessManager.ConsoleLogSizeWarningThresholdBytes - so a VM
-    /// that stays up for a long time after crossing it gets exactly one
-    /// warning, not one on every watchdog tick for the rest of its
-    /// life.</summary>
-    public bool ConsoleLogSizeWarningLogged { get; set; }
 
     /// <summary>Set when this VM was started with Display == "vnc" - QEMU
     /// was given "-display none -vnc 127.0.0.1:&lt;port - 5900&gt;" instead of
@@ -208,47 +189,6 @@ public class VmProcessManager : IEngine
     /// exited" check) but was previously only ever embedded in a message
     /// string instead of surfaced structurally. See GetLastExitCode.</summary>
     private readonly Dictionary<string, int> _lastExitCode = new();
-
-    /// <summary>fix/qemu-console-logfile follow-up: periodically checks
-    /// every running console-mode VM's own ConsoleLogFilePath against
-    /// ConsoleLogSizeWarningThresholdBytes - see that constant's own
-    /// remarks for why this only ever logs a warning, never truncates,
-    /// rotates, or stops anything automatically. 60s is frequent enough
-    /// that the warning shows up promptly once a VM's console output
-    /// genuinely becomes unusual, without re-stat'ing every running VM's
-    /// logfile on some much tighter cadence for no real benefit. Never
-    /// disposed (same as this class's own _running dictionary never
-    /// being torn down) - this instance lives for the app's lifetime.</summary>
-    private readonly Timer _consoleLogSizeWatchdogTimer;
-
-    public VmProcessManager()
-    {
-        _consoleLogSizeWatchdogTimer = new Timer(_ => CheckConsoleLogSizes(), null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
-    }
-
-    private void CheckConsoleLogSizes()
-    {
-        foreach (var (vmId, running) in _running.ToList())
-        {
-            if (running.ConsoleLogSizeWarningLogged || running.ConsoleLogFilePath == null) continue;
-            try
-            {
-                if (running.Process.HasExited) continue;
-                var info = new FileInfo(running.ConsoleLogFilePath);
-                if (!info.Exists || info.Length <= ConsoleLogSizeWarningThresholdBytes) continue;
-                running.ConsoleLogSizeWarningLogged = true;
-                EngineLogService.AppendLine(vmId, $"VmProcessManager.CheckConsoleLogSizes: '{running.ConsoleLogFilePath}' has grown to {info.Length} byte(s), past the {ConsoleLogSizeWarningThresholdBytes}-byte warning threshold. This file only exists to recover a few bytes an RST might otherwise lose at guest exit - it has no size cap of its own (QEMU has no way to reconfigure a live chardev's own logfile, see ConsoleLogSizeWarningThresholdBytes's own remarks), so a long-running VM's console output keeps accumulating here for its entire session. Not a bug by itself, but worth knowing if disk space matters - the file is deleted and a fresh one started the next time this Environment is powered on.");
-            }
-            catch (Exception)
-            {
-                // Best-effort monitoring, same reasoning as
-                // FillMissingConsoleOutputFromLogFile's own catch - a
-                // transient failure to stat one VM's logfile must never
-                // affect any other VM's own check this tick, let alone
-                // anything about the VM actually running.
-            }
-        }
-    }
 
     public event Action? StateChanged;
 
@@ -543,18 +483,7 @@ public class VmProcessManager : IEngine
         // as vncPort above - resolved once here, at Start time, never
         // written back into the saved Environment.
         var gdbPort = vm.Debug.GdbEnabled ? (vm.Debug.GdbPort != 0 ? vm.Debug.GdbPort : GetFreeTcpPort()) : (int?)null;
-        // fix/qemu-console-logfile: deleted (not just truncated by QEMU's
-        // own logappend=off below) before this run starts, so a stale
-        // file from several runs ago can never be misread as this run's
-        // own complete output if, for whatever reason, this run's own
-        // chardev never opens it at all.
-        string? consoleLogPath = null;
-        if (consoleMode)
-        {
-            consoleLogPath = Path.Combine(AppPaths.ConsoleRawLogsDir, vm.Id + ".raw");
-            try { File.Delete(consoleLogPath); } catch (Exception) { }
-        }
-        var args = BuildArguments(vm, qmpPort, vncPort, gdbPort, consolePort, uefiNvramPath, uefiFatBootDir, consoleLogPath);
+        var args = BuildArguments(vm, qmpPort, vncPort, gdbPort, consolePort, uefiNvramPath, uefiFatBootDir);
 
         var psi = new ProcessStartInfo
         {
@@ -590,7 +519,7 @@ public class VmProcessManager : IEngine
             return new StartResult(StartOutcome.Failed, $"Failed to start QEMU: {ex.Message}");
         }
 
-        var running = new RunningVm { Process = process, QmpPort = qmpPort, State = VmRunState.Starting, ConsoleMode = consoleMode, ConsolePort = consolePort, ConsoleLogFilePath = consoleLogPath, VncPort = vncPort, GdbPort = gdbPort, IsUefiProfile = HasUefiProfile(vm) };
+        var running = new RunningVm { Process = process, QmpPort = qmpPort, State = VmRunState.Starting, ConsoleMode = consoleMode, ConsolePort = consolePort, VncPort = vncPort, GdbPort = gdbPort, IsUefiProfile = HasUefiProfile(vm) };
         _running[vm.Id] = running;
         process.ErrorDataReceived += (_, e) => running.Stderr.Append(e.Data);
         process.Exited += (_, _) => OnProcessExited(vm.Id);
@@ -746,6 +675,7 @@ public class VmProcessManager : IEngine
 
         running.State = VmRunState.Running;
         StateChanged?.Invoke();
+        _ = WatchForGuestShutdownAsync(vm.Id, qmpPort, process);
         return new StartResult(StartOutcome.Started, "Started." + vncSuffix);
     }
 
@@ -946,10 +876,7 @@ public class VmProcessManager : IEngine
     }
 
     /// <summary>Returns the total byte count actually dispatched through
-    /// OutputReceived - fix/qemu-console-logfile's own OnProcessExited
-    /// uses this as the offset into ConsoleLogFilePath's content to know
-    /// how much of it is already accounted for, so it can fill in only
-    /// the missing tail rather than duplicating anything.</summary>
+    /// OutputReceived.</summary>
     private async Task<long> PumpAsync(string vmId, Stream stream)
     {
         var buffer = new byte[4096];
@@ -983,11 +910,19 @@ public class VmProcessManager : IEngine
             // pump took 50ms to resolve after process-exit where every
             // other run's took 0ms, and this exact catch block previously
             // had no way to say whether that 50ms ended in a clean EOF or
-            // an exception, let alone which one. fix/qemu-console-logfile:
-            // this is exactly the RST case - whatever was still unread in
-            // the OS receive buffer at this point is gone for good from
-            // this socket, which is why OnProcessExited falls back to
-            // ConsoleLogFilePath instead of trying to recover it here.
+            // an exception, let alone which one. This is exactly the RST
+            // case an earlier fix/qemu-console-logfile attempt tried to
+            // recover from after the fact (reading a QEMU chardev logfile=
+            // tap back once the process exited) - abandoned once that
+            // recovery was confirmed to return actively corrupted data,
+            // not just missing data (a QEMU-internal bug, not anything on
+            // this app's own side - see BuildArguments' own "-no-shutdown"
+            // remarks). The actual fix instead keeps QEMU's own process
+            // alive long enough (WatchForGuestShutdownAsync) that this
+            // RST never happens in the first place - whatever was still
+            // unread in the OS receive buffer at this point is gone for
+            // good from this socket either way, there is just nothing
+            // left unread by the time it closes now.
             var socketError = (ex as SocketException)?.SocketErrorCode;
             EngineLogService.AppendLine(vmId, $"VmProcessManager.PumpAsync: console pump ended via exception after {totalBytes} byte(s) total - {ex.GetType().Name}: {ex.Message}" + (socketError != null ? $" (SocketErrorCode={socketError})" : "") + ".");
         }
@@ -1139,16 +1074,6 @@ public class VmProcessManager : IEngine
                 else
                 {
                     EngineLogService.AppendLine(vmId, $"VmProcessManager.OnProcessExited: console pump finished {sw.ElapsedMilliseconds} ms after the process exited.");
-                    // fix/qemu-console-logfile: only for a fresh run (see
-                    // RunningVm.WasReattached's own remarks on why a
-                    // reattached run's byte count cannot be used as a
-                    // logfile offset), and only once the pump task has
-                    // actually finished (not merely timed out above) -
-                    // otherwise ConsolePumpTask.Result could still be
-                    // concurrently changing while PumpAsync's own loop is
-                    // still running, read here from a different thread.
-                    if (!running.WasReattached && running.ConsoleLogFilePath != null)
-                        FillMissingConsoleOutputFromLogFile(vmId, running.ConsoleLogFilePath, running.ConsolePumpTask.Result);
                 }
             }
 
@@ -1178,128 +1103,96 @@ public class VmProcessManager : IEngine
         SafeEventInvoke.Invoke(ProcessExited, vmId, nameof(ProcessExited));
     }
 
-    /// <summary>fix/qemu-console-logfile: dispatches whatever
-    /// logFilePath has beyond bytesAlreadyPumped through OutputReceived,
-    /// as one extra chunk - the same event VmService's own
-    /// AppendToConsoleBuffer already subscribes to, so this lands in
-    /// both the live console buffer and (since it runs from inside
-    /// OnProcessExited, before BeforeStopped fires) the persisted
-    /// last-run snapshot, with no separate code path needed for either.
-    /// Relies on QEMU's chardev logfile and this app's own TCP console
-    /// socket being fed the exact same byte stream from the exact same
-    /// starting point - true for a fresh run (this method's only
-    /// caller already excludes a reattached one, see
-    /// RunningVm.WasReattached) - so logFilePath's own first
-    /// bytesAlreadyPumped bytes are always identical to what
-    /// OutputReceived already dispatched (once normalized, see
-    /// NormalizeConsoleLogFileBytes), and only the tail beyond that is
-    /// ever new. Never throws: this is a best-effort recovery on top of
-    /// a stop that is already otherwise complete, not something that
-    /// should ever block or fail it.</summary>
-    internal void FillMissingConsoleOutputFromLogFile(string vmId, string logFilePath, long bytesAlreadyPumped)
+    /// <summary>How often WatchForGuestShutdownAsync polls QMP's own
+    /// query-status while a VM is running, looking for "shutdown" -
+    /// frequent enough that a guest stopping is reflected promptly
+    /// (imperceptible to a person watching the UI), without reconnecting
+    /// or round-tripping QMP so often it could plausibly matter for a VM
+    /// that stays up for hours.</summary>
+    private const int ShutdownPollIntervalMs = 150;
+
+    /// <summary>How long WatchForGuestShutdownAsync waits after first
+    /// seeing "shutdown" before actually asking QEMU to quit - the
+    /// guest's own vCPUs are already halted at that point (query-status
+    /// says so), so no more console bytes can ever arrive after this;
+    /// this is purely a safety margin for whatever QEMU already wrote
+    /// into the OS socket send buffer to actually reach this app's own
+    /// pump over loopback TCP, which is normally a matter of microseconds,
+    /// not milliseconds.</summary>
+    private const int ShutdownDrainGraceMs = 300;
+
+    /// <summary>fix/qemu-console-logfile: the real fix for a fast-exiting
+    /// guest losing its own last console bytes to an RST - see
+    /// BuildArguments' own "-no-shutdown" remarks for why an earlier
+    /// approach (reading a QEMU chardev logfile= tap back after the
+    /// process exited) was abandoned instead of kept as a fallback: it
+    /// recovered actively wrong (corrupted) data, not just missing data,
+    /// confirmed directly to be a QEMU-internal chardev fan-out bug, not
+    /// anything on this app's own side. With "-no-shutdown" in effect, a
+    /// guest shutdown request only pauses the machine (QMP query-status
+    /// reports "shutdown") rather than ending the process - this loop
+    /// notices that, waits long enough for the console pump to finish
+    /// draining the now-permanently-quiet socket, and only then actually
+    /// quits QEMU itself (QuitViaQmpAsync), so OnProcessExited's own
+    /// process.Exited handler still fires exactly as before, just later
+    /// and with nothing left to lose by the time it does. A guest reboot
+    /// (sifive_test's own RESET pattern, or any other) never reaches
+    /// "shutdown" at all - confirmed directly, 2026-12-28, as a
+    /// completely separate "RESET" QMP event - so this loop simply never
+    /// fires for one and keeps polling. Stops on its own, without any
+    /// explicit cancellation, once the process it was watching has
+    /// actually exited (via this method's own quit call, Force Stop, or
+    /// any other reason) - a later Start for the same vmId creates a new
+    /// RunningVm with its own new watcher, never reusing this one.</summary>
+    private async Task WatchForGuestShutdownAsync(string vmId, int qmpPort, Process process)
     {
         try
         {
-            if (!File.Exists(logFilePath)) return;
-            // ConsoleLogRecoverySkipThresholdBytes's own remarks: a fresh,
-            // never-reattached run's bytesAlreadyPumped already tracks
-            // close to this file's own full length for the entire
-            // session (barring the narrow RST-at-exit gap this exists to
-            // recover), so this file growing past the threshold below
-            // signals something has gone wrong with that invariant, not
-            // "a long session legitimately needs a bigger read" - reading
-            // a whole file this large into memory just to recover what
-            // should only ever be a small tail is the real risk, not a
-            // correctness need.
-            var length = new FileInfo(logFilePath).Length;
-            if (length > ConsoleLogRecoverySkipThresholdBytes)
+            while (!process.HasExited)
             {
-                EngineLogService.AppendLine(vmId, $"VmProcessManager.FillMissingConsoleOutputFromLogFile: console logfile is {length} byte(s), over the {ConsoleLogRecoverySkipThresholdBytes}-byte recovery cap - skipping recovery entirely rather than reading it all into memory ({bytesAlreadyPumped} byte(s) already reached OutputReceived via the live socket; see ConsoleLogSizeWatchdog's own warning in this same log for why this file grew this large in the first place).");
+                await Task.Delay(ShutdownPollIntervalMs);
+                if (process.HasExited) return;
+
+                // A fresh connection per poll, used once and disposed
+                // immediately - the same pattern every other QMP caller in
+                // this class already uses (QueryGuestStatusAsync,
+                // QuitViaQmpAsync, StopGracefullyAsync, ...), not a
+                // connection held open for this VM's entire session. Tried
+                // the latter first; it made QuitViaQmpAsync itself hang
+                // for a concurrently-running VM in UHP.SelfTest's own
+                // NVRAM-persistence check (confirmed directly, 2026-12-28:
+                // that VM's own QEMU process was still alive 10+ seconds
+                // after a clean-quit request, something no code change on
+                // the quitting side explains) - this QEMU build's own QMP
+                // server evidently does not expect a second, long-lived
+                // client connection to coexist cleanly with the
+                // short-lived ones every other caller already relies on.
+                string status;
+                try
+                {
+                    await using var qmp = new QmpClient();
+                    await qmp.ConnectAsync(qmpPort);
+                    status = await qmp.QueryStatusAsync();
+                }
+                catch (Exception)
+                {
+                    // Transient (QEMU momentarily busy, or this exact poll
+                    // lost a race against the process actually exiting a
+                    // moment ago) - the loop condition re-checks HasExited
+                    // on the very next iteration either way.
+                    continue;
+                }
+                if (status != "shutdown") continue;
+
+                await Task.Delay(ShutdownDrainGraceMs);
+                if (!process.HasExited) await QuitViaQmpAsync(vmId);
                 return;
             }
-            var logBytes = NormalizeConsoleLogFileBytes(File.ReadAllBytes(logFilePath));
-            if (logBytes.LongLength <= bytesAlreadyPumped) return;
-            var missingLength = logBytes.LongLength - bytesAlreadyPumped;
-            var missing = new byte[missingLength];
-            Array.Copy(logBytes, bytesAlreadyPumped, missing, 0, missingLength);
-            EngineLogService.AppendLine(vmId, $"VmProcessManager.FillMissingConsoleOutputFromLogFile: console logfile has {logBytes.LongLength} byte(s) (after normalization), {bytesAlreadyPumped} already reached OutputReceived via the live socket - filling in {missingLength} missing byte(s) from '{logFilePath}'.");
-            OutputReceived?.Invoke(vmId, missing);
         }
         catch (Exception ex)
         {
-            EngineLogService.AppendLine(vmId, $"VmProcessManager.FillMissingConsoleOutputFromLogFile: failed to read '{logFilePath}' - {ex.GetType().Name}: {ex.Message}.");
+            EngineLogService.AppendLine(vmId, $"VmProcessManager.WatchForGuestShutdownAsync: stopped watching - {ex.GetType().Name}: {ex.Message}.");
         }
-    }
-
-    /// <summary>fix/qemu-console-logfile follow-up: how large
-    /// ConsoleLogSizeWatchdog lets a running VM's own console logfile
-    /// grow before it logs a (one-time-per-run) warning that it is no
-    /// longer behaving like the small RST-recovery buffer it exists to
-    /// be. Deliberately NOT an automatic truncation/rotation/stop: QEMU
-    /// has no QMP command to reconfigure a live chardev's own logfile in
-    /// this build (confirmed: "chardev-change" does not exist in this
-    /// QEMU's own qemu-qmp-ref documentation; "chardev-remove" refuses
-    /// while a frontend is still attached to it, which this chardev
-    /// always is for the VM's entire session) and externally truncating
-    /// or renaming a file QEMU still has open does not actually free the
-    /// disk space either - Windows either refuses the operation outright
-    /// (a sharing violation, if QEMU's own open handle does not grant
-    /// FILE_SHARE_DELETE, which a plain fopen()-style open typically does
-    /// not) or, if it somehow succeeded, QEMU's next write would resume
-    /// at its own handle's remembered file position regardless of the
-    /// file's new, smaller length - extending the file straight back out
-    /// past that position again (zero-filling the gap on an ordinary,
-    /// non-sparse file) rather than ever truly shrinking it. 32 MiB is
-    /// comfortably past anything this buffer's real job (a few KB to
-    /// recover a guest's own last gasp of output before an RST) could
-    /// ever need - crossing it means this run has been going, and
-    /// logging real guest console output, for a long time, which is a
-    /// "worth telling someone" event, not a "this is now broken" one.</summary>
-    internal const long ConsoleLogSizeWarningThresholdBytes = 32L * 1024 * 1024;
-
-    /// <summary>fix/qemu-console-logfile follow-up: the point past which
-    /// FillMissingConsoleOutputFromLogFile above refuses to even attempt
-    /// recovery, rather than ever reading an unbounded amount of this
-    /// file into memory at VM-stop time. Set well above
-    /// ConsoleLogSizeWarningThresholdBytes - by the time a file reaches
-    /// this size, ConsoleLogSizeWatchdog has already logged its own
-    /// warning for this run, so a skipped recovery here is never a
-    /// silent surprise on top of that.</summary>
-    internal const long ConsoleLogRecoverySkipThresholdBytes = 64L * 1024 * 1024;
-
-
-    /// <summary>fix/qemu-console-logfile: QEMU's own "-chardev
-    /// ...,logfile=..." tap writes one EXTRA 0x0D immediately before
-    /// every 0x0A, regardless of whether a 0x0D was already there -
-    /// confirmed directly, 2026-12-28, byte-for-byte, by comparing a
-    /// real run's own logfile against the SAME run's own live
-    /// TCP-delivered bytes (RunningVm.ConsolePumpTask's own capture):
-    /// "count=4\r\n" on the live socket became "count=4\r\r\n" in that
-    /// same run's own logfile, consistently, for every single line.
-    /// Collapsing any run of 2+ 0x0D immediately before a 0x0A down to
-    /// exactly one undoes this - a lone 0x0D before 0x0A (the normal
-    /// case) or a bare 0x0A with no 0x0D at all both pass through
-    /// completely unchanged, so this never invents or removes a byte
-    /// the guest did not actually send UNLESS the guest's own original
-    /// line ending had zero or two-or-more 0x0D before 0x0A to begin
-    /// with - not something any example/fixture in this codebase
-    /// actually does today (every one already uses a single \r\n), so
-    /// this is the one confirmed, directly-evidenced case, not a
-    /// speculative general CRLF rule.</summary>
-    private static byte[] NormalizeConsoleLogFileBytes(byte[] raw)
-    {
-        var result = new List<byte>(raw.Length);
-        var i = 0;
-        while (i < raw.Length)
-        {
-            if (raw[i] != (byte)'\r') { result.Add(raw[i]); i++; continue; }
-            var crRun = 0;
-            while (i < raw.Length && raw[i] == (byte)'\r') { crRun++; i++; }
-            var followedByLf = i < raw.Length && raw[i] == (byte)'\n';
-            var crToKeep = followedByLf && crRun >= 2 ? 1 : crRun;
-            for (var k = 0; k < crToKeep; k++) result.Add((byte)'\r');
-        }
-        return result.ToArray();
     }
 
     /// <summary>The real OS exit code of this VM's last run, or null if it
@@ -1445,10 +1338,6 @@ public class VmProcessManager : IEngine
             ConsoleMode = state.ConsolePort.HasValue,
             ConsolePort = state.ConsolePort,
             ConsoleClient = consoleClient,
-            // ConsoleLogFilePath deliberately left null here (not the
-            // original run's own path) - see WasReattached's own remarks
-            // on RunningVm for why a reattached pump's byte count could
-            // never be used as an offset into it anyway.
             WasReattached = true,
             VncPort = state.VncPort,
             GdbPort = state.GdbPort,
@@ -1479,6 +1368,13 @@ public class VmProcessManager : IEngine
         }
 
         StateChanged?.Invoke();
+        // The original app instance's own WatchForGuestShutdownAsync (if
+        // this process even had one - TryReattach also covers a process
+        // this app never started at all) is long gone by the time a
+        // reattach happens; this instance needs its own, same as a fresh
+        // Start gets, or a guest shutdown after a reattach would leave
+        // QEMU paused in "shutdown" forever with nobody left to quit it.
+        _ = WatchForGuestShutdownAsync(vm.Id, running.QmpPort, process);
         return true;
     }
 
@@ -1800,7 +1696,7 @@ public class VmProcessManager : IEngine
         }
     }
 
-    private static List<string> BuildArguments(EnvironmentConfig vm, int qmpPort, int? vncPort, int? gdbPort, int? consolePort, string? uefiNvramPath, string? uefiFatBootDir, string? consoleLogPath = null)
+    private static List<string> BuildArguments(EnvironmentConfig vm, int qmpPort, int? vncPort, int? gdbPort, int? consolePort, string? uefiNvramPath, string? uefiFatBootDir)
     {
         var args = new List<string>
         {
@@ -1820,6 +1716,38 @@ public class VmProcessManager : IEngine
             // connected in 10+ seconds of trying - not a slow QMP, a guest
             // that could never be seen running before it was already gone.
             "-S",
+            // fix/qemu-console-logfile: the actual fix for an RST losing a
+            // fast-exiting guest's own last console bytes (confirmed
+            // directly, 2026-12-28: Winsock discards unread data on an
+            // RST, which a fast guest's own process exit triggers the
+            // instant QEMU closes the socket). Replaces an earlier
+            // approach (a QEMU chardev "logfile=" tap read back after
+            // exit) that turned out to recover actively WRONG data, not
+            // just missing data - confirmed directly, same date, via a
+            // standalone QEMU invocation with no UHP code involved at all
+            // (no retry logic, no second writer): QEMU 11.1.0's own
+            // chardev fan-out between a live socket and a logfile tap
+            // corrupts (duplicates/transposes) bytes under this exact
+            // fast-output pattern, and a guest-side UART-discipline fix
+            // (polling LSR.THRE before every THR write, see examples/
+            // baremetal-hello/hello.c's own wait_for_thre) did not help
+            // either - QEMU's 16550 model reports THRE as available
+            // effectively instantly, so the corruption is not a guest
+            // transmit overrun. "-no-shutdown" instead stops QEMU from
+            // ever exiting the process on its own at all: a guest
+            // shutdown request (ACPI power-down, the sifive_test
+            // finisher, semihosting exit, ...) now only pauses the
+            // machine (QMP query-status reports "shutdown", confirmed
+            // directly to carry the guest's own pass/fail exit code
+            // through to the real process exit code once this app itself
+            // asks QEMU to "quit" - see WatchForGuestShutdownAsync) -
+            // the socket is never closed out from under a pump that has
+            // not finished draining it yet, so there is no RST left to
+            // recover from in the first place. A guest-initiated reboot
+            // (the sifive_test RESET pattern, or any other) is a
+            // completely separate QMP event ("RESET", not "SHUTDOWN")
+            // and is unaffected - confirmed directly, same date.
+            "-no-shutdown",
         };
 
         // Several architectures have no usable default machine type/firmware
@@ -1887,24 +1815,7 @@ public class VmProcessManager : IEngine
             // to multiplex onto this same chardev; QMP (above) is this
             // app's only control channel either way.
             args.Add("-display"); args.Add("none");
-            // fix/qemu-console-logfile: logfile=.../logappend=off makes
-            // QEMU itself write every byte that passes through this
-            // chardev straight to a local file, independent of this
-            // app's own TCP client ever connecting, staying connected,
-            // or reading fast enough - the actual fix for a guest that
-            // exits so quickly QEMU closes the socket (RST) before this
-            // app's own pump has read everything already sitting in the
-            // OS receive buffer (confirmed directly, 2026-12-28: Winsock
-            // discards unread data on an RST, which is exactly what a
-            // fast bare-metal ELF under QEMU triggered). See
-            // VmProcessManager.OnProcessExited for where this file gets
-            // read back to fill in whatever the live socket missed, and
-            // RunningVm.ConsoleLogFilePath/StartAsync for why it is
-            // deleted before every fresh run rather than left to grow
-            // (logappend=off also has QEMU itself truncate on open, so
-            // this is belt-and-suspenders, not the only guard).
             var chardev = $"socket,id=consolesock,host=127.0.0.1,port={consolePort},server=on,wait=off";
-            if (consoleLogPath != null) chardev += $",logfile={consoleLogPath},logappend=off";
             args.Add("-chardev"); args.Add(chardev);
             args.Add("-serial"); args.Add("chardev:consolesock");
             args.Add("-monitor"); args.Add("none");
