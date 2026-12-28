@@ -2483,6 +2483,56 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
                 $" (actual: first run {firstRunRawLogLength} byte(s), second run {secondRunRawLogLength} byte(s))");
 
             bareMetalService.Delete(qemuVm);
+
+            Console.WriteLine("\n--- fix/qemu-console-logfile follow-up: a console logfile over the recovery-skip cap is never read into memory wholesale ---");
+            {
+                // Direct, deterministic unit-style check against a fresh
+                // VmProcessManager instance - no real QEMU process needed,
+                // since FillMissingConsoleOutputFromLogFile only ever reads
+                // a plain file path and dispatches through OutputReceived;
+                // this is exactly why that method (and the two threshold
+                // constants below) were made internal rather than private
+                // (see this file's own InternalsVisibleTo at the top).
+                var vpm = new VmProcessManager();
+                var skipTestVmId = $"selftest-console-log-skip-{Guid.NewGuid():N}";
+                var skipTestLogPath = Path.Combine(AppPaths.ConsoleRawLogsDir, skipTestVmId + ".raw");
+                var dispatched = new List<byte[]>();
+                vpm.OutputReceived += (id, bytes) => { if (id == skipTestVmId) dispatched.Add(bytes); };
+                try
+                {
+                    Directory.CreateDirectory(AppPaths.ConsoleRawLogsDir);
+
+                    // Below the cap: the ordinary path this whole feature
+                    // already relies on (covered end-to-end via a real QEMU
+                    // run above) - exercised here too, directly, so this one
+                    // test proves both sides of the same threshold rather
+                    // than only the new one.
+                    var smallContent = System.Text.Encoding.ASCII.GetBytes("hello\r\r\nworld\r\r\n");
+                    File.WriteAllBytes(skipTestLogPath, smallContent);
+                    vpm.FillMissingConsoleOutputFromLogFile(skipTestVmId, skipTestLogPath, 0);
+                    var smallDispatchedText = dispatched.Count > 0 ? System.Text.Encoding.ASCII.GetString(dispatched[^1]) : "";
+                    Check(dispatched.Count == 1 && smallDispatchedText == "hello\r\nworld\r\n", true,
+                        "a logfile below the recovery-skip cap is still read and normalized exactly as before (sanity check on the test setup, not a new behavior)",
+                        $" (actual: {dispatched.Count} dispatch(es), content '{smallDispatchedText.Replace("\r", "\\r").Replace("\n", "\\n")}')");
+
+                    // Over the cap: FillMissingConsoleOutputFromLogFile must
+                    // skip recovery entirely, never read this file's content
+                    // into memory at all. SetLength alone (no real write)
+                    // creates a file this large without this test itself
+                    // needing to spend time or disk writing real bytes.
+                    dispatched.Clear();
+                    using (var fs = new FileStream(skipTestLogPath, FileMode.Create))
+                        fs.SetLength(VmProcessManager.ConsoleLogRecoverySkipThresholdBytes + 1024);
+                    vpm.FillMissingConsoleOutputFromLogFile(skipTestVmId, skipTestLogPath, 0);
+                    Check(dispatched.Count == 0, true,
+                        "a logfile OVER the recovery-skip cap is never dispatched through OutputReceived at all - recovery is skipped rather than ever reading a file this large into memory",
+                        $" (actual: {dispatched.Count} dispatch(es), file length {new FileInfo(skipTestLogPath).Length})");
+                }
+                finally
+                {
+                    try { File.Delete(skipTestLogPath); } catch { }
+                }
+            }
         }
         else
         {

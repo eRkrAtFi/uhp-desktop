@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using UHP.Core.Models;
 
@@ -80,6 +81,14 @@ public class RunningVm
     /// logfile starting from an unknown offset, not from 0, so the same
     /// byte-count-based slicing would misalign and must not run.</summary>
     public bool WasReattached { get; set; }
+
+    /// <summary>Set once ConsoleLogSizeWatchdog has already logged its
+    /// one warning for this run about ConsoleLogFilePath growing past
+    /// VmProcessManager.ConsoleLogSizeWarningThresholdBytes - so a VM
+    /// that stays up for a long time after crossing it gets exactly one
+    /// warning, not one on every watchdog tick for the rest of its
+    /// life.</summary>
+    public bool ConsoleLogSizeWarningLogged { get; set; }
 
     /// <summary>Set when this VM was started with Display == "vnc" - QEMU
     /// was given "-display none -vnc 127.0.0.1:&lt;port - 5900&gt;" instead of
@@ -199,6 +208,47 @@ public class VmProcessManager : IEngine
     /// exited" check) but was previously only ever embedded in a message
     /// string instead of surfaced structurally. See GetLastExitCode.</summary>
     private readonly Dictionary<string, int> _lastExitCode = new();
+
+    /// <summary>fix/qemu-console-logfile follow-up: periodically checks
+    /// every running console-mode VM's own ConsoleLogFilePath against
+    /// ConsoleLogSizeWarningThresholdBytes - see that constant's own
+    /// remarks for why this only ever logs a warning, never truncates,
+    /// rotates, or stops anything automatically. 60s is frequent enough
+    /// that the warning shows up promptly once a VM's console output
+    /// genuinely becomes unusual, without re-stat'ing every running VM's
+    /// logfile on some much tighter cadence for no real benefit. Never
+    /// disposed (same as this class's own _running dictionary never
+    /// being torn down) - this instance lives for the app's lifetime.</summary>
+    private readonly Timer _consoleLogSizeWatchdogTimer;
+
+    public VmProcessManager()
+    {
+        _consoleLogSizeWatchdogTimer = new Timer(_ => CheckConsoleLogSizes(), null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
+    }
+
+    private void CheckConsoleLogSizes()
+    {
+        foreach (var (vmId, running) in _running.ToList())
+        {
+            if (running.ConsoleLogSizeWarningLogged || running.ConsoleLogFilePath == null) continue;
+            try
+            {
+                if (running.Process.HasExited) continue;
+                var info = new FileInfo(running.ConsoleLogFilePath);
+                if (!info.Exists || info.Length <= ConsoleLogSizeWarningThresholdBytes) continue;
+                running.ConsoleLogSizeWarningLogged = true;
+                EngineLogService.AppendLine(vmId, $"VmProcessManager.CheckConsoleLogSizes: '{running.ConsoleLogFilePath}' has grown to {info.Length} byte(s), past the {ConsoleLogSizeWarningThresholdBytes}-byte warning threshold. This file only exists to recover a few bytes an RST might otherwise lose at guest exit - it has no size cap of its own (QEMU has no way to reconfigure a live chardev's own logfile, see ConsoleLogSizeWarningThresholdBytes's own remarks), so a long-running VM's console output keeps accumulating here for its entire session. Not a bug by itself, but worth knowing if disk space matters - the file is deleted and a fresh one started the next time this Environment is powered on.");
+            }
+            catch (Exception)
+            {
+                // Best-effort monitoring, same reasoning as
+                // FillMissingConsoleOutputFromLogFile's own catch - a
+                // transient failure to stat one VM's logfile must never
+                // affect any other VM's own check this tick, let alone
+                // anything about the VM actually running.
+            }
+        }
+    }
 
     public event Action? StateChanged;
 
@@ -1142,11 +1192,27 @@ public class VmProcessManager : IEngine
     /// ever new. Never throws: this is a best-effort recovery on top of
     /// a stop that is already otherwise complete, not something that
     /// should ever block or fail it.</summary>
-    private void FillMissingConsoleOutputFromLogFile(string vmId, string logFilePath, long bytesAlreadyPumped)
+    internal void FillMissingConsoleOutputFromLogFile(string vmId, string logFilePath, long bytesAlreadyPumped)
     {
         try
         {
             if (!File.Exists(logFilePath)) return;
+            // ConsoleLogRecoverySkipThresholdBytes's own remarks: a fresh,
+            // never-reattached run's bytesAlreadyPumped already tracks
+            // close to this file's own full length for the entire
+            // session (barring the narrow RST-at-exit gap this exists to
+            // recover), so this file growing past the threshold below
+            // signals something has gone wrong with that invariant, not
+            // "a long session legitimately needs a bigger read" - reading
+            // a whole file this large into memory just to recover what
+            // should only ever be a small tail is the real risk, not a
+            // correctness need.
+            var length = new FileInfo(logFilePath).Length;
+            if (length > ConsoleLogRecoverySkipThresholdBytes)
+            {
+                EngineLogService.AppendLine(vmId, $"VmProcessManager.FillMissingConsoleOutputFromLogFile: console logfile is {length} byte(s), over the {ConsoleLogRecoverySkipThresholdBytes}-byte recovery cap - skipping recovery entirely rather than reading it all into memory ({bytesAlreadyPumped} byte(s) already reached OutputReceived via the live socket; see ConsoleLogSizeWatchdog's own warning in this same log for why this file grew this large in the first place).");
+                return;
+            }
             var logBytes = NormalizeConsoleLogFileBytes(File.ReadAllBytes(logFilePath));
             if (logBytes.LongLength <= bytesAlreadyPumped) return;
             var missingLength = logBytes.LongLength - bytesAlreadyPumped;
@@ -1160,6 +1226,43 @@ public class VmProcessManager : IEngine
             EngineLogService.AppendLine(vmId, $"VmProcessManager.FillMissingConsoleOutputFromLogFile: failed to read '{logFilePath}' - {ex.GetType().Name}: {ex.Message}.");
         }
     }
+
+    /// <summary>fix/qemu-console-logfile follow-up: how large
+    /// ConsoleLogSizeWatchdog lets a running VM's own console logfile
+    /// grow before it logs a (one-time-per-run) warning that it is no
+    /// longer behaving like the small RST-recovery buffer it exists to
+    /// be. Deliberately NOT an automatic truncation/rotation/stop: QEMU
+    /// has no QMP command to reconfigure a live chardev's own logfile in
+    /// this build (confirmed: "chardev-change" does not exist in this
+    /// QEMU's own qemu-qmp-ref documentation; "chardev-remove" refuses
+    /// while a frontend is still attached to it, which this chardev
+    /// always is for the VM's entire session) and externally truncating
+    /// or renaming a file QEMU still has open does not actually free the
+    /// disk space either - Windows either refuses the operation outright
+    /// (a sharing violation, if QEMU's own open handle does not grant
+    /// FILE_SHARE_DELETE, which a plain fopen()-style open typically does
+    /// not) or, if it somehow succeeded, QEMU's next write would resume
+    /// at its own handle's remembered file position regardless of the
+    /// file's new, smaller length - extending the file straight back out
+    /// past that position again (zero-filling the gap on an ordinary,
+    /// non-sparse file) rather than ever truly shrinking it. 32 MiB is
+    /// comfortably past anything this buffer's real job (a few KB to
+    /// recover a guest's own last gasp of output before an RST) could
+    /// ever need - crossing it means this run has been going, and
+    /// logging real guest console output, for a long time, which is a
+    /// "worth telling someone" event, not a "this is now broken" one.</summary>
+    internal const long ConsoleLogSizeWarningThresholdBytes = 32L * 1024 * 1024;
+
+    /// <summary>fix/qemu-console-logfile follow-up: the point past which
+    /// FillMissingConsoleOutputFromLogFile above refuses to even attempt
+    /// recovery, rather than ever reading an unbounded amount of this
+    /// file into memory at VM-stop time. Set well above
+    /// ConsoleLogSizeWarningThresholdBytes - by the time a file reaches
+    /// this size, ConsoleLogSizeWatchdog has already logged its own
+    /// warning for this run, so a skipped recovery here is never a
+    /// silent surprise on top of that.</summary>
+    internal const long ConsoleLogRecoverySkipThresholdBytes = 64L * 1024 * 1024;
+
 
     /// <summary>fix/qemu-console-logfile: QEMU's own "-chardev
     /// ...,logfile=..." tap writes one EXTRA 0x0D immediately before
