@@ -494,6 +494,8 @@ public class VmService : IVmService, IDisposable
 
     public event Action<string, VmStats>? StatsReceived;
 
+    public IReadOnlyList<string> LastQuarantinedFiles => _store.LastQuarantinedFiles;
+
     public IReadOnlyList<EnvironmentConfig> LoadAll()
     {
         var loaded = _store.LoadAll();

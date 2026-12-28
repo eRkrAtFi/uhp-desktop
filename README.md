@@ -98,6 +98,17 @@ placeholder:
   guest's own console output staircases (each line starting one column
   further right than the last); off by default, since most guests
   already send a real CRLF and do not need it.
+- An Environment configuration file already in the current shape
+  (Platform/Firmware/Workload/Debug) but missing its SchemaVersion
+  property - a hand edit, a half-written file, or any other corruption
+  that leaves the rest of the shape intact - is quarantined on load
+  (left completely untouched on disk, a diagnostic ".bak" copy made
+  alongside it, never loaded) instead of being silently run through the
+  legacy pre-Environment migration, which would have deserialized it as
+  that old, unrelated flat shape and overwritten the real file with a
+  near-empty config built almost entirely from that shape's own
+  defaults. Reported via both a Recent Tasks entry and a startup dialog
+  naming every file this happened to.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway
