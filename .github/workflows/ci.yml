@@ -306,7 +306,14 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     steps:
+      # fetch-depth: 0 (full history, including tags) - without it, the
+      # UHP.Desktop build's own git-describe-based version can't reach
+      # the latest tag at all and silently falls back to 0.0.0 instead
+      # of the real one, confirmed directly in a real run's own
+      # ProductVersion line (0.0.0+cd103de, 2026-12-28).
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Cache build tools (gcc, LLVM, QEMU)
         id: tool-cache
