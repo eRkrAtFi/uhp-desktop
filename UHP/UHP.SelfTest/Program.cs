@@ -4105,7 +4105,7 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         // existed, and this fixture needs it to actually survive the
         // round trip below rather than being cleared back to automatic.
         Firmware = new Firmware { FirmwarePath = @"C:\firmware\bios.bin", ManualOverride = true },
-        Debug = new DebugConfiguration { Display = "console", GdbEnabled = true, GdbPort = 1234, GdbWaitForDebugger = true },
+        Debug = new DebugConfiguration { Display = "console", ConvertLfToCrlf = true, GdbEnabled = true, GdbPort = 1234, GdbWaitForDebugger = true },
     };
     Check(RoundTripsThroughDeveloper(qemuKernelEnv, out var kernelErr), true, $"QEMU direct kernel boot round-trips through DeveloperEditorModel unchanged ({kernelErr})");
 

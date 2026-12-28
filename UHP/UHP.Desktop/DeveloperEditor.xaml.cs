@@ -118,6 +118,7 @@ public partial class DeveloperEditor : UserControl
         FirmwareOverrideToggle.IsChecked = model.FirmwareOverrideEnabled;
 
         SelectComboItem(DisplayCombo, model.Display);
+        ConvertLfCheckBox.IsChecked = model.ConvertLfToCrlf;
         GdbPortBox.Text = model.GdbPort.ToString();
         GdbEnabledCheckBox.IsChecked = model.GdbEnabled;
         GdbWaitCheckBox.IsChecked = model.GdbWaitForDebugger;
@@ -216,6 +217,7 @@ public partial class DeveloperEditor : UserControl
         UefiCodePath = UefiCodePathBox.Text,
         UefiVarsTemplatePath = UefiVarsPathBox.Text,
         Display = (DisplayCombo.SelectedItem as ComboBoxItem)?.Content as string ?? _env.Debug.Display,
+        ConvertLfToCrlf = ConvertLfCheckBox.IsChecked == true,
         GdbEnabled = GdbEnabledCheckBox.IsChecked == true,
         GdbWaitForDebugger = GdbWaitCheckBox.IsChecked == true,
         GdbPort = int.TryParse(GdbPortBox.Text.Trim(), out var gdbPort) ? gdbPort : _env.Debug.GdbPort,
