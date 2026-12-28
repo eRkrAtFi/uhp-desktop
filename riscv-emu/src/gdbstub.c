@@ -24,10 +24,22 @@
  * reply means unsupported" response, which makes a client that prefers
  * vCont (lldb, by default) fall back to plain c/s.
  *
- * One client at a time, no reconnect: once a debugger detaches (D) or
- * its connection drops, the target just keeps running on its own to
- * completion (same as the non-gdb loop) rather than waiting for another
- * one to attach - nothing in roadmap item 3 needs more than that.
+ * One client at a time, but reconnect IS supported (vision/VISION.md
+ * roadmap item 3b): without --gdb-wait, the target runs from the very
+ * first instruction - never blocked waiting for a debugger - and the
+ * listen socket is polled, non-blocking, on the same cadence as
+ * net_poll (see gdbstub_run's own free-running loop). Attaching while
+ * already running works like a real gdbserver's own "--attach": the
+ * target is stopped immediately and '?' is answered S02 (SIGINT, the
+ * conventional "stopped because you just attached" reason, not a real
+ * trap) rather than running to its own next natural stop first, which
+ * is what an earlier version of this file did. After a detach (D) or
+ * the connection simply dropping, the target resumes running on its
+ * own and the listen socket starts polling again - a second (or third,
+ * ...) attach works the same way as the first. --gdb-wait is unchanged:
+ * a blocking accept() before the target runs at all, stopped at the
+ * reset vector, '?' answered S05 (SIGTRAP) same as always. Either way,
+ * 'k' ends the whole emulation, not just the current connection.
  */
 #include "sockcompat.h"
 #include "emu.h"
@@ -145,19 +157,6 @@ static int gdb_recv_unit(GdbConn *gc, char *buf, size_t bufsize, int *out_is_bre
         *out_is_break = 0;
         return 1;
     }
-}
-
-/* Non-blocking: 1 if the socket has a byte waiting right now, 0 if not
- * (or on error) - select() with a zero timeout, portable to both
- * Winsock and BSD sockets, used only to poll for an asynchronous Ctrl-C
- * while 'c'/'s' are actually running the target (see gdb_run_until_stop). */
-static int gdb_has_pending_byte(SOCKET sock)
-{
-    fd_set rfds;
-    struct timeval tv = {0, 0};
-    FD_ZERO(&rfds);
-    FD_SET(sock, &rfds);
-    return select((int)sock + 1, &rfds, NULL, NULL, &tv) > 0;
 }
 
 /* --- hex helpers ------------------------------------------------------ */
@@ -287,7 +286,10 @@ static int gdb_mem_write(Machine *m, uint64_t va, const uint8_t *data, uint64_t 
  * Ctrl-C (one instruction cannot run long enough to need interrupting).
  * Returns a GDB stop-reply payload (without the leading '$'/trailing
  * checksum - gdb_send_packet adds those) into reply, sized
- * reply_cap. */
+ * reply_cap. gc->sock must already be non-blocking (the caller
+ * - gdb_dispatch's own 'c'/'s' handling - sets it so right before
+ * calling this and back to blocking right after, since every other
+ * use of this socket expects its familiar blocking read behavior). */
 static void gdb_run_until_stop(Machine *m, GdbConn *gc, BreakpointTable *bp,
                                uint64_t max_insns, int single_step,
                                char *reply, size_t reply_cap)
@@ -320,19 +322,27 @@ static void gdb_run_until_stop(Machine *m, GdbConn *gc, BreakpointTable *bp,
          * for a feature that only ever needs to notice a human pressing
          * Ctrl-C, which no host can physically do thousands of times a
          * second anyway - same reasoning as main.c's own net_poll
-         * cadence. */
-        if ((polls++ & 0xFFFull) == 0 && gdb_has_pending_byte(gc->sock)) {
+         * cadence. gc->sock is non-blocking here (see this function's
+         * own doc comment), so this recv() returns immediately either
+         * way instead of needing a select() call first to check. */
+        if ((polls++ & 0xFFFull) == 0) {
             unsigned char ch;
             int n = recv(gc->sock, (char *)&ch, 1, 0);
             if (n > 0 && ch == 0x03) {
                 snprintf(reply, reply_cap, "S%02x", GDB_SIGINT);
                 return;
             }
-            /* Anything else arriving here is unexpected (a client only
-             * ever sends a bare 0x03 asynchronously while the target is
-             * running) - dropped rather than risking desyncing the
-             * packet framer on a byte that was never a real packet
-             * start. */
+            /* n <= 0 covers both "nothing waiting" (the overwhelmingly
+             * common case - WSAEWOULDBLOCK/EWOULDBLOCK/EAGAIN) and the
+             * connection actually dropping out from under us; either
+             * way there is nothing to act on here - a genuine disconnect
+             * is noticed the normal way, the next time this session
+             * tries to read the client's actual next command. Anything
+             * else received here besides a bare 0x03 is unexpected too
+             * (a client only ever sends that one byte asynchronously
+             * while the target is running) - dropped rather than risking
+             * desyncing the packet framer on a byte that was never a
+             * real packet start. */
         }
     }
 }
@@ -550,7 +560,14 @@ static int gdb_dispatch(Machine *m, GdbConn *gc, BreakpointTable *bp,
     } else if (pkt[0] == 'c' || pkt[0] == 's') {
         int single_step = (pkt[0] == 's');
         if (pkt[1] != '\0') m->cpu.pc = strtoull(pkt + 1, NULL, 16); /* optional resume address */
+        /* Non-blocking only for the duration of the actual run, so the
+         * Ctrl-C poll inside can use a plain recv() instead of select()
+         * (see gdb_run_until_stop's own doc comment) - every other read
+         * on this socket (gdb_recv_unit, for the next command once this
+         * one replies) expects its familiar blocking behavior. */
+        sock_set_nonblocking(gc->sock, 1);
         gdb_run_until_stop(m, gc, bp, max_insns, single_step, reply, sizeof(reply));
+        sock_set_nonblocking(gc->sock, 0);
         gdb_send_packet(gc, reply);
         if (reply[0] == 'W') *halted_after_dispatch = 1;
     } else if (!strncmp(pkt, "Z0,", 3) || !strncmp(pkt, "z0,", 3)) {
@@ -575,24 +592,97 @@ static int gdb_dispatch(Machine *m, GdbConn *gc, BreakpointTable *bp,
     return 1;
 }
 
-/* --- entry point --------------------------------------------------------
- * Owns the instruction-stepping loop for the whole lifetime of a --gdb
- * session: accepts exactly one connection (blocking - a debugger is
- * expected to actually attach, same as QEMU's own -gdb), then either
- * sits stopped (wait_for_debugger, matching QEMU's -S) or starts
- * running immediately (an implicit first 'c') until the client's first
- * real command. After the client detaches or its connection drops, the
- * target keeps running unmonitored to completion exactly like main.c's
- * own non-gdb loop would. */
+/* --- per-connection session ----------------------------------------------
+ * Handles one attached debugger from its first packet through to D
+ * (detach), the connection dropping, 'k' (kill), or the target running
+ * to completion ('c'/'s' producing a 'W' stop-reply) - the single
+ * connection gdbstub_run used to handle inline, factored out so it can
+ * be called again for a second (or third, ...) attach after a detach.
+ * first_stop_signal is what the very first '?' of this session replies
+ * with - S05/SIGTRAP for --gdb-wait (the target has not executed
+ * anything yet) or S02/SIGINT for an attach while already running (the
+ * conventional "stopped because you just attached" reason a real
+ * gdbserver's own "--attach" uses, not an actual trap); every '?' after
+ * the first one in the same session still gets gdb_dispatch's own
+ * unconditional SIGTRAP reply, same as before this existed. bp and
+ * fpu_enabled_session persist across sessions (breakpoints and the
+ * decided FPU-register-set both describe the target, not the
+ * connection) - the caller owns their storage. client_sock is always
+ * closed before this returns.
+ *
+ * A connection that closes having sent not even one byte (a bare TCP
+ * connect-then-disconnect, like a health check or a port scan - exactly
+ * what scripts/gdb-test.py's own readiness probe deliberately does, now
+ * that this stub supports more than one attach) is reported as
+ * GDB_SESSION_EMPTY rather than GDB_SESSION_DETACHED: the caller must
+ * NOT treat this as a real debugger detaching, since that would wake a
+ * --gdb-wait target that is supposed to stay stopped until an actual
+ * debugger attaches, not until the first stray connection does. */
+typedef enum {
+    GDB_SESSION_DETACHED, /* D, or a connection that sent at least one real unit, dropping */
+    GDB_SESSION_EMPTY,    /* connection closed having sent nothing at all - never really attached */
+    GDB_SESSION_HALTED,   /* target ran to completion - nothing left to debug */
+    GDB_SESSION_KILLED,   /* k - the whole emulation ends now */
+} GdbSessionOutcome;
+
+static GdbSessionOutcome gdbstub_session(Machine *m, SOCKET client_sock, BreakpointTable *bp,
+                                          int *fpu_enabled_session, int first_stop_signal,
+                                          uint64_t max_insns)
+{
+    GdbConn gc;
+    char pkt[GDB_PACKET_BUF];
+    int first_query_pending = 1;
+    int ever_processed_a_unit = 0;
+
+    gc.sock = client_sock;
+    gc.last_reply_len = 0;
+
+    for (;;) {
+        int is_break;
+        int halted = 0;
+        if (!gdb_recv_unit(&gc, pkt, sizeof(pkt), &is_break)) {
+            closesocket(client_sock);
+            return ever_processed_a_unit ? GDB_SESSION_DETACHED : GDB_SESSION_EMPTY;
+        }
+        ever_processed_a_unit = 1;
+        if (is_break) {
+            /* A Ctrl-C with nothing running yet (still mid-handshake,
+             * or --gdb-wait and no 'c' sent yet) - real gdbservers
+             * simply ignore this; there is nothing to interrupt. */
+            continue;
+        }
+        if (first_query_pending && !strcmp(pkt, "?")) {
+            char reply[8];
+            first_query_pending = 0;
+            snprintf(reply, sizeof(reply), "S%02x", first_stop_signal);
+            gdb_send_packet(&gc, reply);
+            continue;
+        }
+        first_query_pending = 0;
+        {
+            int rc = gdb_dispatch(m, &gc, bp, max_insns, fpu_enabled_session, pkt, &halted);
+            if (rc == 0) { closesocket(client_sock); return GDB_SESSION_KILLED; }   /* k */
+            if (rc == 2) { closesocket(client_sock); return GDB_SESSION_DETACHED; } /* D */
+        }
+        if (halted) { closesocket(client_sock); return GDB_SESSION_HALTED; } /* a 'W' stop-reply was just sent */
+    }
+}
+
+/* --- entry point ----------------------------------------------------------
+ * See this file's own top comment for the --gdb-wait vs. default
+ * behavior. Ends only on 'k' (the whole emulation stops) or the target
+ * running to completion with nobody attached at that moment - a detach
+ * (or a dropped connection) always falls back to running free with the
+ * listen socket polled again, never ends gdbstub_run itself. */
 void gdbstub_run(Machine *m, int port, int wait_for_debugger, uint64_t max_insns)
 {
-    SOCKET listen_sock, client_sock;
+    SOCKET listen_sock;
     struct sockaddr_in addr;
-    socklen_t addr_len;
-    GdbConn gc;
     BreakpointTable bp;
-    int fpu_enabled_session = -1; /* decided on the first qXfer:features:read */
-    char pkt[GDB_PACKET_BUF];
+    /* Decided on the first qXfer:features:read/qRegisterInfo - persists
+     * across a reattach, since it describes the target (mstatus.FS at
+     * that moment), not the connection. */
+    int fpu_enabled_session = -1;
 
     if (!net_sockets_init()) {
         fprintf(stderr, "riscv-emu: WSAStartup failed, --gdb ignored\n");
@@ -627,74 +717,101 @@ void gdbstub_run(Machine *m, int port, int wait_for_debugger, uint64_t max_insns
         closesocket(listen_sock);
         return;
     }
-    fprintf(stderr, "riscv-emu: waiting for a GDB/lldb connection on 127.0.0.1:%d ...\n", port);
-    addr_len = sizeof(addr);
-    client_sock = accept(listen_sock, (struct sockaddr *)&addr, &addr_len);
-    closesocket(listen_sock); /* one client, ever - no point keeping this open */
-    if (client_sock == INVALID_SOCKET) {
-        fprintf(stderr, "riscv-emu: --gdb: accept() failed\n");
-        return;
-    }
-    fprintf(stderr, "riscv-emu: debugger connected\n");
-    gc.sock = client_sock;
-    gc.last_reply_len = 0;
 
-    /* Without --gdb-wait, the target runs immediately rather than
-     * sitting stopped at the reset vector until the client's first
-     * explicit 'c' - but a reply must never be sent before the client
-     * has sent its OWN first byte (an unsolicited reply that early
-     * confuses a real client's handshake state machine - confirmed
-     * directly), and every client's own handshake queries (qSupported,
-     * qXfer:features:read, ...) still need answering normally and
-     * promptly rather than being silently dropped or blocked behind a
-     * long run. Every real client (confirmed against lldb) asks '?' at
-     * a fixed point in its own handshake, after everything that must
-     * stay fast - that is the one point where running the target for
-     * the first time, then answering with its *real* resulting stop
-     * reason, is both correct and expected: this is intended for a
-     * short bare-metal program (examples/baremetal-hello) that reaches
-     * its own natural stop quickly, not a multi-second/many-instruction
-     * boot - that would instead run into the client's own reply-timeout
-     * for this one query, a separate concern from this run itself;
-     * --gdb-wait (or a Ctrl-C sent while this is running, via the same
-     * polling gdb_run_until_stop always does) is the way to attach to a
-     * longer-running target instead. */
-    {
-        int auto_run_pending = !wait_for_debugger;
-
+    if (wait_for_debugger) {
+        /* Matches QEMU's own -S: blocking accept() before the target
+         * runs at all, stopped at the reset vector. Loops on accept()
+         * again for a GDB_SESSION_EMPTY outcome (a bare connect-then-
+         * disconnect, e.g. a readiness probe) - that must never count
+         * as "the debugger attached and left", which would wake the
+         * target before any real debugger ever showed up. */
         for (;;) {
-            int is_break;
-            int halted = 0;
-            if (!gdb_recv_unit(&gc, pkt, sizeof(pkt), &is_break)) { closesocket(client_sock); return; }
-            if (is_break) {
-                /* A Ctrl-C with nothing running yet (still mid-
-                 * handshake, or --gdb-wait and no 'c' sent yet) - real
-                 * gdbservers simply ignore this; there is nothing to
-                 * interrupt. */
+            SOCKET client_sock;
+            struct sockaddr_in client_addr;
+            socklen_t addr_len = sizeof(client_addr);
+            GdbSessionOutcome outcome;
+
+            fprintf(stderr, "riscv-emu: waiting for a GDB/lldb connection on 127.0.0.1:%d ...\n", port);
+            client_sock = accept(listen_sock, (struct sockaddr *)&client_addr, &addr_len);
+            if (client_sock == INVALID_SOCKET) {
+                fprintf(stderr, "riscv-emu: --gdb: accept() failed\n");
+                closesocket(listen_sock);
+                return;
+            }
+            fprintf(stderr, "riscv-emu: debugger connected\n");
+            sock_set_nonblocking(client_sock, 0); /* belt and suspenders - see the live-attach accept()'s own identical call for why */
+            /* Non-blocking from here on, same as the default path below -
+             * a detach falling through to the free-run loop needs the
+             * listen socket already in that state to poll for a reattach. */
+            if (!sock_set_nonblocking(listen_sock, 1))
+                fprintf(stderr, "riscv-emu: --gdb: could not make the listen socket non-blocking, a later reattach will not work\n");
+
+            outcome = gdbstub_session(m, client_sock, &bp, &fpu_enabled_session, GDB_SIGTRAP, max_insns);
+            if (outcome == GDB_SESSION_KILLED || outcome == GDB_SESSION_HALTED) {
+                closesocket(listen_sock);
+                return;
+            }
+            if (outcome == GDB_SESSION_EMPTY) {
+                /* Not a real attach - the listen socket is already
+                 * non-blocking now, so go back to a genuinely blocking
+                 * wait for it explicitly rather than busy-polling. */
+                sock_set_nonblocking(listen_sock, 0);
                 continue;
             }
-            if (auto_run_pending && !strcmp(pkt, "?")) {
-                char reply[GDB_PACKET_BUF];
-                auto_run_pending = 0;
-                gdb_run_until_stop(m, &gc, &bp, max_insns, 0, reply, sizeof(reply));
-                gdb_send_packet(&gc, reply);
-                if (reply[0] == 'W') { closesocket(client_sock); return; }
-                continue;
-            }
-            {
-                int rc = gdb_dispatch(m, &gc, &bp, max_insns, &fpu_enabled_session, pkt, &halted);
-                if (rc == 0) { closesocket(client_sock); return; }       /* k */
-                if (rc == 2) { closesocket(client_sock); goto run_free; } /* D */
-            }
-            if (halted) { closesocket(client_sock); return; } /* a 'W' stop-reply was just sent */
+            /* GDB_SESSION_DETACHED: fall through to running free below,
+             * same place the default (non-wait) path reaches after its
+             * own first attach. */
+            break;
         }
+    } else {
+        if (!sock_set_nonblocking(listen_sock, 1)) {
+            fprintf(stderr, "riscv-emu: --gdb: could not make the listen socket non-blocking, --gdb is ignored\n");
+            closesocket(listen_sock);
+            return;
+        }
+        fprintf(stderr, "riscv-emu: running - a GDB/lldb client can attach on 127.0.0.1:%d at any time\n", port);
     }
 
-run_free:
-    /* Detached: finish unmonitored, exactly like main.c's own ordinary
-     * (non-gdb) loop. */
+    /* Runs the target on its own (same as main.c's plain non-gdb loop),
+     * polling the listen socket for a new attach on the same cadence as
+     * net_poll/the Ctrl-C check in gdb_run_until_stop - an idle wait for
+     * a debugger costs nothing per-instruction-wise, same reasoning as
+     * those. */
     while (!m->cpu.halted && m->cpu.insns < max_insns) {
         cpu_step(m);
         if (m->net && (m->cpu.insns & 0xFFFull) == 0) net_poll(m);
+        if ((m->cpu.insns & 0xFFFull) == 0) {
+            struct sockaddr_in client_addr;
+            socklen_t addr_len = sizeof(client_addr);
+            SOCKET client_sock = accept(listen_sock, (struct sockaddr *)&client_addr, &addr_len);
+            if (client_sock != INVALID_SOCKET) {
+                GdbSessionOutcome outcome;
+                /* gdb_recv_unit's own per-byte reads assume a blocking
+                 * socket throughout (only gdb_dispatch's 'c'/'s' branch
+                 * ever toggles that, and only for its own duration) -
+                 * accept() on a non-blocking listen socket is not
+                 * guaranteed to hand back a blocking client socket on
+                 * every platform, confirmed directly to matter here. */
+                sock_set_nonblocking(client_sock, 0);
+                fprintf(stderr, "riscv-emu: debugger attached while running\n");
+                outcome = gdbstub_session(m, client_sock, &bp, &fpu_enabled_session, GDB_SIGINT, max_insns);
+                if (outcome == GDB_SESSION_KILLED || outcome == GDB_SESSION_HALTED) {
+                    closesocket(listen_sock);
+                    return;
+                }
+                if (outcome == GDB_SESSION_EMPTY)
+                    fprintf(stderr, "riscv-emu: connection closed with nothing sent (not a real attach), still running\n");
+                else
+                    fprintf(stderr, "riscv-emu: debugger detached, resuming\n");
+                /* Either way: keep running free below - the listen
+                 * socket was never closed between sessions, so it is
+                 * already accepting the next attach. */
+            }
+            /* client_sock == INVALID_SOCKET: no pending connection
+             * (WSAEWOULDBLOCK/EWOULDBLOCK/EAGAIN, the overwhelmingly
+             * common case) or a transient accept() error - either way,
+             * nothing to do but keep running and poll again next time. */
+        }
     }
+    closesocket(listen_sock);
 }
