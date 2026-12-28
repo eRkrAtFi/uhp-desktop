@@ -1843,6 +1843,65 @@ Console.WriteLine("\n--- EnvironmentStore: a riscv-emu VM saved before MemoryMB 
     }
 }
 
+Console.WriteLine("\n--- fix/migration-quarantine: a new-shape (Platform/Workload/Debug) file missing SchemaVersion must be quarantined, never run through the legacy migration ---");
+{
+    // Deliberately NOT the flat LegacyVmConfig shape the previous test
+    // block above exercises - a real, fully current-shape EnvironmentConfig
+    // (Platform/Firmware/Workload/Debug all present, non-default values
+    // in each) serialized, then with ONLY its own "SchemaVersion"
+    // property stripped out afterward - exactly what a hand-edited,
+    // half-written, or otherwise corrupted current-shape file on disk
+    // would look like. Before this fix, EnvironmentStore.LoadOne treated
+    // "no SchemaVersion property" as schemaVersion 0 unconditionally and
+    // handed this straight to EnvironmentMigration.MigrateFromJson, which
+    // deserializes it as the old flat LegacyVmConfig - every field below
+    // would have silently become that class's own hardcoded default
+    // (MemoryMB 2048, CpuCores 2, DiskPath "", ...) and the real file on
+    // disk would have been overwritten with a near-empty, wrong
+    // EnvironmentConfig built from those defaults.
+    var store = new EnvironmentStore();
+    var quarantineId = $"selftest-quarantine-new-shape-{Guid.NewGuid():N}";
+    var quarantinePath = Path.Combine(AppPaths.VmsDir, quarantineId + ".json");
+    var quarantineBakPath = quarantinePath + ".bak";
+    var originalEnv = new EnvironmentConfig
+    {
+        Id = quarantineId,
+        Name = "selftest-quarantine-new-shape",
+        EngineId = "Qemu",
+        Platform = new Platform { MemoryMB = 9191, CpuCores = 7 },
+        Workload = new Workload { DiskPath = @"C:\selftest-quarantine-new-shape\disk.qcow2" },
+        SchemaVersion = EnvironmentMigration.CurrentSchemaVersion,
+    };
+    var fullJson = System.Text.Json.JsonSerializer.Serialize(originalEnv, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+    var withoutSchemaVersionNode = System.Text.Json.Nodes.JsonNode.Parse(fullJson)!.AsObject();
+    withoutSchemaVersionNode.Remove(nameof(EnvironmentConfig.SchemaVersion));
+    var quarantineJson = withoutSchemaVersionNode.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+    try
+    {
+        Directory.CreateDirectory(AppPaths.VmsDir);
+        File.WriteAllText(quarantinePath, quarantineJson);
+        Check(!quarantineJson.Contains("SchemaVersion"), true, "the test file itself genuinely has no SchemaVersion property (sanity check on the test setup, not the fix)");
+
+        var loaded = store.LoadAll();
+        Check(loaded.Any(v => v.Id == quarantineId), false, "the quarantined Environment is NOT in the loaded list - never loaded, migrated, or exposed as usable");
+        Check(File.ReadAllText(quarantinePath) == quarantineJson, true, "the original file on disk is byte-for-byte unchanged - 'not loaded, not changed, not deleted'");
+        Check(File.Exists(quarantineBakPath), true, "a diagnostic .bak copy was made alongside the original (AtomicFile.QuarantineCorruptFile)");
+        Check(store.LastQuarantinedFiles.Contains(quarantinePath), true, "EnvironmentStore.LastQuarantinedFiles reports this exact file, for the UI to surface");
+
+        // Loading again must behave identically, not throw or escalate
+        // into something worse the second time around (e.g. the .bak
+        // copy itself ever being mistaken for a loadable config).
+        var loadedAgain = store.LoadAll();
+        Check(loadedAgain.Any(v => v.Id == quarantineId), false, "a second LoadAll() still does not load it");
+        Check(File.ReadAllText(quarantinePath) == quarantineJson, true, "a second LoadAll() still leaves the original file byte-for-byte unchanged");
+    }
+    finally
+    {
+        try { File.Delete(quarantinePath); } catch { }
+        try { File.Delete(quarantineBakPath); } catch { }
+    }
+}
+
 Console.WriteLine("\n--- EnvironmentMigration.MigrateV1ToV2: QEMU's -kernel/-initrd/-append extracted out of ExtraArgs (v0.4.1) ---");
 {
     // Direct unit-style check first: a quoted path with spaces, and

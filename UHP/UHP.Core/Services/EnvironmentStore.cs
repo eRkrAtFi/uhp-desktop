@@ -22,10 +22,21 @@ public class EnvironmentStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    /// <summary>fix/migration-quarantine: every file the most recent
+    /// LoadAll() quarantined instead of loading - a genuinely corrupt
+    /// file (the original reason this existed) as well as a new-shape
+    /// file missing SchemaVersion (see
+    /// EnvironmentMigration.LooksLikeNewShapeMissingSchemaVersion). Full
+    /// paths, for whatever UI surfaces this to format as it likes.
+    /// Overwritten, not accumulated, on every LoadAll() call - "what got
+    /// quarantined this run," not a running total.</summary>
+    public IReadOnlyList<string> LastQuarantinedFiles { get; private set; } = Array.Empty<string>();
+
     public List<EnvironmentConfig> LoadAll()
     {
         AppPaths.EnsureDirectories();
         var result = new List<EnvironmentConfig>();
+        var quarantined = new List<string>();
         foreach (var file in Directory.EnumerateFiles(AppPaths.VmsDir, "*.json"))
         {
             try
@@ -36,16 +47,19 @@ public class EnvironmentStore
             }
             catch (Exception)
             {
-                // Skip a file that does not parse rather than failing the
-                // whole list; one bad config should not hide the others.
-                // Quarantined first - nothing here re-saves this specific
-                // file on its own, but a future "clean up orphaned
-                // configs" pass or a hand edit easily could, and this one
-                // Environment's only copy should not depend on that never
-                // happening.
+                // Skip a file that does not parse (or - see LoadOne's own
+                // new-shape-missing-SchemaVersion check - that must not
+                // be migrated - rather than failing the whole list; one
+                // bad config should not hide the others. Quarantined
+                // first - nothing here re-saves this specific file on its
+                // own, but a future "clean up orphaned configs" pass or a
+                // hand edit easily could, and this one Environment's only
+                // copy should not depend on that never happening.
                 AtomicFile.QuarantineCorruptFile(file);
+                quarantined.Add(file);
             }
         }
+        LastQuarantinedFiles = quarantined;
         return result.OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
@@ -54,6 +68,11 @@ public class EnvironmentStore
         int schemaVersion;
         using (var doc = JsonDocument.Parse(json))
         {
+            if (EnvironmentMigration.LooksLikeNewShapeMissingSchemaVersion(doc.RootElement))
+                throw new InvalidDataException(
+                    $"'{file}' has the current Environment shape (a top-level Platform/Firmware/Workload/Debug object) but no SchemaVersion property - " +
+                    "refusing to run it through the legacy-VmConfig migration, which would silently discard every one of its real fields and overwrite it with defaults.");
+
             if (!EnvironmentMigration.NeedsMigration(doc.RootElement))
                 return JsonSerializer.Deserialize<EnvironmentConfig>(json);
 

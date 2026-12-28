@@ -126,6 +126,7 @@ public partial class MainWindow : Window
         });
 
         LoadVms();
+        ReportQuarantinedEnvironmentsIfAny();
         RefreshToolbarState();
         RefreshRecentTasks();
         QemuDirBox.Text = _settings.QemuDir;
@@ -150,6 +151,31 @@ public partial class MainWindow : Window
         // banner for the same stop.
         DetailConsoleTerminal.ShowStoppedBanner = false;
         _ = DetailConsoleTerminal.InitializeAsync();
+    }
+
+    /// <summary>fix/migration-quarantine: LoadVms() above just silently
+    /// drops whatever IVmService.LastQuarantinedFiles lists - a config
+    /// file EnvironmentStore refused to load or migrate (most
+    /// importantly, a new-shape file missing SchemaVersion that the old
+    /// migration path would otherwise have silently overwritten with
+    /// defaults - see EnvironmentMigration.LooksLikeNewShapeMissingSchemaVersion).
+    /// Without this, that Environment just does not appear in the list,
+    /// with no explanation at all. Recorded as a Recent Tasks entry too
+    /// (persists past this one dialog) and as a one-time startup notice -
+    /// same ConfirmDialog.ShowNotice this window already uses for the
+    /// "import legacy data" prompt a few lines above LoadVms().</summary>
+    private void ReportQuarantinedEnvironmentsIfAny()
+    {
+        var quarantined = _vmService.LastQuarantinedFiles;
+        if (quarantined.Count == 0) return;
+
+        var fileNames = string.Join(", ", quarantined.Select(Path.GetFileName));
+        _vmService.RecordTask("Quarantine", fileNames, false,
+            $"{quarantined.Count} Environment configuration file(s) could not be loaded safely and were left untouched on disk, not loaded: {fileNames}. A copy was made alongside each (same name with \".bak\" appended) for diagnosis.");
+        ConfirmDialog.ShowNotice(this,
+            $"{quarantined.Count} Environment configuration file(s) in the data folder could not be loaded safely, so they were left completely untouched (not loaded, not changed, not deleted):\n\n{fileNames}\n\n" +
+            "A diagnostic copy of each (same name with \".bak\" appended) was made alongside the original. See Recent Tasks for this note, and ask for help before editing or deleting either file by hand.",
+            "Environment configuration(s) quarantined");
     }
 
     private void LoadVms()

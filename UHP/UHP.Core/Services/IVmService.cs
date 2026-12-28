@@ -49,6 +49,15 @@ public interface IVmService : IConsoleSource, IDisposable
     /// (see TryReattach) before being returned.</summary>
     IReadOnlyList<EnvironmentConfig> LoadAll();
 
+    /// <summary>Every config file the most recent LoadAll() quarantined
+    /// (left untouched on disk, copied aside for diagnosis, not loaded)
+    /// rather than risk loading or migrating - see EnvironmentStore.
+    /// LastQuarantinedFiles's own remarks. Callers (MainWindow in
+    /// particular) should check this right after calling LoadAll() and
+    /// tell the user, since a quarantined Environment otherwise just
+    /// silently does not appear in the list with no explanation at all.</summary>
+    IReadOnlyList<string> LastQuarantinedFiles { get; }
+
     void Save(EnvironmentConfig vm);
     void Delete(EnvironmentConfig vm);
 
