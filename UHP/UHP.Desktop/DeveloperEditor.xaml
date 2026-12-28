@@ -325,6 +325,7 @@
                         <TextBlock Text="0 = automatic" Style="{StaticResource HintText3}"/>
                     </StackPanel>
                 </Grid>
+                <CheckBox x:Name="ConvertLfCheckBox" Content="Treat LF as CRLF" Margin="0,0,0,8"/>
                 <CheckBox x:Name="GdbEnabledCheckBox" Content="GDB stub on 127.0.0.1" Margin="0,0,0,8"/>
                 <CheckBox x:Name="GdbWaitCheckBox" Content="Wait for debugger before the first instruction"/>
             </StackPanel>

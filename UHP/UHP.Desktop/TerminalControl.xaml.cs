@@ -32,6 +32,7 @@ public partial class TerminalControl : UserControl, IDisposable
     private IConsoleSource? _source;
     private string? _vmId;
     private string _enterSends = "CR";
+    private bool _convertEol;
     private bool _jsReady;
     // Buffered until the JS side signals "ready" (term created, fit done) -
     // output can start arriving (OutputReceived) before WebView2 finishes
@@ -104,8 +105,10 @@ public partial class TerminalControl : UserControl, IDisposable
     /// send down this specific console - see its own remarks) - re-sent
     /// to terminal.html on every call since the detail page's own preview
     /// reuses one control across VMs that can each have a different
-    /// setting.</summary>
-    public void Attach(IConsoleSource source, string vmId, string alreadyCapturedBuffer, string enterSends = "CR")
+    /// setting. convertEol is that VM's own DebugConfiguration.
+    /// ConvertLfToCrlf - the opposite direction (guest console output,
+    /// not keyboard input) - same "re-sent on every Attach" reasoning.</summary>
+    public void Attach(IConsoleSource source, string vmId, string alreadyCapturedBuffer, string enterSends = "CR", bool convertEol = false)
     {
         // Clears whatever a previous VM's own Attach left behind first -
         // without this, switching the detail page between two VMs would
@@ -117,9 +120,11 @@ public partial class TerminalControl : UserControl, IDisposable
         _source = source;
         _vmId = vmId;
         _enterSends = enterSends;
+        _convertEol = convertEol;
         _source.OutputReceived += OnOutputReceived;
         _source.ProcessExited += OnProcessExited;
         SendEnterSends();
+        SendConvertEol();
 
         if (alreadyCapturedBuffer.Length > 0)
         {
@@ -236,6 +241,13 @@ public partial class TerminalControl : UserControl, IDisposable
         if (_jsReady) PostMessage(new { type = "enterSends", value = _enterSends });
     }
 
+    // Same "only meaningful once ready, re-sent from the 'ready' case
+    // below if Attach ran first" reasoning as SendEnterSends.
+    private void SendConvertEol()
+    {
+        if (_jsReady) PostMessage(new { type = "convertEol", value = _convertEol });
+    }
+
     private void PostMessage(object message)
     {
         if (Webview.CoreWebView2 == null) return;
@@ -251,6 +263,7 @@ public partial class TerminalControl : UserControl, IDisposable
             case "ready":
                 _jsReady = true;
                 SendEnterSends();
+                SendConvertEol();
                 SendReadOnly();
                 while (_pendingOutput.Count > 0) PostOutput(_pendingOutput.Dequeue());
                 break;

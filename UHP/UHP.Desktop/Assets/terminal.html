@@ -18,6 +18,12 @@
                 Attach, not just once at load, since the detail page's own
                 preview reuses one control across VMs that can each have a
                 different setting
+              {type:"convertEol", value:true|false} - this VM's own
+                Debug.ConvertLfToCrlf - xterm's own "convertEol" option,
+                for a guest console whose OUTPUT uses a bare line feed
+                with no carriage return (the opposite direction from
+                enterSends above, which is about keyboard input). Same
+                "sent on every Attach" reasoning as enterSends.
               {type:"setReadOnly", value:true|false} - live equivalent of
                 the one-time ?readonly=1 query string above, for the
                 Console tab's own Running<->Stopped transitions (see
@@ -202,6 +208,8 @@
       document.getElementById("stopped-banner").style.display = "none";
     } else if (msg.type === "enterSends") {
       enterSends = msg.value;
+    } else if (msg.type === "convertEol") {
+      term.options.convertEol = msg.value;
     } else if (msg.type === "setReadOnly") {
       readOnly = msg.value;
       term.options.disableStdin = msg.value;

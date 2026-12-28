@@ -75,6 +75,7 @@ public sealed class DeveloperEditorModel
     public string UefiVarsTemplatePath = "";
 
     public string Display = "";
+    public bool ConvertLfToCrlf;
     public int GdbPort;
     public bool GdbEnabled;
     public bool GdbWaitForDebugger;
@@ -126,6 +127,7 @@ public sealed class DeveloperEditorModel
             UefiCodePath = env.Firmware.UefiCodePath,
             UefiVarsTemplatePath = env.Firmware.UefiVarsTemplatePath,
             Display = env.Debug.Display,
+            ConvertLfToCrlf = env.Debug.ConvertLfToCrlf,
             GdbPort = env.Debug.GdbPort,
             GdbEnabled = env.Debug.GdbEnabled,
             GdbWaitForDebugger = env.Debug.GdbWaitForDebugger,
@@ -344,6 +346,7 @@ public sealed class DeveloperEditorModel
         }
 
         env.Debug.Display = isQemu ? Display : "console";
+        env.Debug.ConvertLfToCrlf = ConvertLfToCrlf;
         env.Debug.GdbEnabled = GdbEnabled;
         env.Debug.GdbWaitForDebugger = GdbWaitForDebugger;
         env.Debug.GdbPort = GdbPort;
