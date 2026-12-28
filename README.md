@@ -85,6 +85,12 @@ placeholder:
   hard to find). Both now go to a real per-Environment log file instead
   (Monitor tab - "Open engine log"); any genuine error, including a
   failed start, still reaches the Console tab unchanged.
+- The Developer editor's Debug section has a "Treat LF as CRLF" option
+  (Debug.ConvertLfToCrlf) for a guest whose own UART has no real line
+  discipline and only ever sends a bare line feed - without it, such a
+  guest's own console output staircases (each line starting one column
+  further right than the last); off by default, since most guests
+  already send a real CRLF and do not need it.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway
