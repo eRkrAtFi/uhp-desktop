@@ -92,7 +92,12 @@ function Invoke-StepWithTimeout {
         [Parameter(Mandatory)] [string]$StepName,
         [Parameter(Mandatory)] [string]$FilePath,
         [string[]]$ArgumentList = @(),
-        [Parameter(Mandatory)] [int]$TimeoutMinutes
+        [Parameter(Mandatory)] [int]$TimeoutMinutes,
+        # fix/finish-rebuild-riscv-emu: defaults to $PSScriptRoot (every
+        # existing call site's own actual behavior, unchanged) - the one
+        # new call site below needs riscv-emu's own directory instead,
+        # since that is where its Makefile actually lives.
+        [string]$WorkingDirectory = $PSScriptRoot
     )
     # Start-Process's own -RedirectStandardInput validates the path
     # through the FileSystem provider, which rejects the NUL device
@@ -117,7 +122,7 @@ function Invoke-StepWithTimeout {
     # was being resolved against whatever directory this script happened
     # to be *launched* from, not $PSScriptRoot - "Project file does not
     # exist" the one time this was actually launched from somewhere else.
-    $psi.WorkingDirectory = $PSScriptRoot
+    $psi.WorkingDirectory = $WorkingDirectory
     $proc = [System.Diagnostics.Process]::Start($psi)
     $proc.StandardInput.Close()
     $finished = $proc.WaitForExit($TimeoutMinutes * 60 * 1000)
@@ -143,6 +148,102 @@ Invoke-StepWithTimeout -StepName "SelfTest build" -TimeoutMinutes 5 -FilePath "d
     -ArgumentList @("build", $selfTestCsproj, "-c", "Release")
 Invoke-StepWithTimeout -StepName "UHP.Desktop build" -TimeoutMinutes 5 -FilePath "dotnet" `
     -ArgumentList @("build", $desktopCsproj, "-c", "Release")
+
+Write-Host "`n=== Build riscv-emu ===" -ForegroundColor Cyan
+# fix/finish-rebuild-riscv-emu: SelfTest's own QEMU-vs-riscv-emu
+# differential checks are only as trustworthy as whatever riscv-emu.exe
+# actually sits at $RiscvEmuDir when they run - this used to just take
+# that on faith (whatever was already built there, however stale, or
+# built from a different commit entirely), with no rebuild and no
+# check that it even matches this branch's own riscv-emu/ sources at
+# all. Rebuilt fresh here every run instead, the same way ci.yml's own
+# "app" job already does it (`make` in riscv-emu/, confirmed via its
+# own "Build riscv-emu" step). riscv-emu.exe is deleted first, then
+# `make` is run rather than relying on its own file-timestamp-based
+# incremental rebuild: confirmed directly that this is necessary, not
+# just extra caution - the Makefile's own single `cc ... -o
+# riscv-emu.exe $(SRC)` recipe compiles every source file in one
+# command with no intermediate per-file .o caching at all, so a full
+# rebuild (~5s locally) costs no more than `make` would have spent
+# anyway whenever it actually decides to run that recipe; the real
+# problem `make` alone cannot catch is that GIT_COMMIT/GIT_VERSION are
+# baked in via a `$(shell git ...)`-computed command-line macro, not a
+# file `make` has any dependency on - committing something elsewhere in
+# this same repo (anything outside riscv-emu/ entirely included, since
+# HEAD still moves) changes what GIT_COMMIT should say without
+# touching a single riscv-emu/ source file's own mtime, so `make` alone
+# reported "Nothing to be done" and happily kept serving an
+# accurate-looking but stale-commit binary the one time this was
+# tested without the delete-first step.
+# tools/w64devkit is this machine's own documented GCC+make (see
+# SETUP.md) - gitignored, so not guaranteed on every checkout, same as
+# finish.ps1's own existing hard dependency on a specific Git Bash path
+# a few lines below.
+$w64devkitBin = Join-Path $PSScriptRoot "..\tools\w64devkit\bin"
+$makeExe = Join-Path $w64devkitBin "make.exe"
+if (-not (Test-Path $makeExe)) {
+    throw "make.exe not found at '$makeExe' - see SETUP.md for how this project's own GCC+make (w64devkit) is set up locally."
+}
+if (-not (Test-Path $RiscvEmuDir)) {
+    throw "RiscvEmuDir '$RiscvEmuDir' does not exist - pass -RiscvEmuDir explicitly if riscv-emu is not checked out next to this repo."
+}
+$riscvEmuDirResolved = (Resolve-Path $RiscvEmuDir).Path
+$riscvEmuExeForRebuild = Join-Path $riscvEmuDirResolved "riscv-emu.exe"
+if (Test-Path $riscvEmuExeForRebuild) { Remove-Item $riscvEmuExeForRebuild -Force }
+# make itself only needs gcc on PATH (see riscv-emu/Makefile's own
+# CC ?= gcc) - prepended, not replacing $env:Path outright, so anything
+# else make's own recipes might resolve through PATH still works.
+# Restored in a finally below regardless of how the build step below
+# finishes, so this never leaks into anything that runs after it.
+$prevPath = $env:Path
+try {
+    $env:Path = "$w64devkitBin;$env:Path"
+    Invoke-StepWithTimeout -StepName "riscv-emu build" -TimeoutMinutes 5 -FilePath $makeExe `
+        -WorkingDirectory $riscvEmuDirResolved
+} finally {
+    $env:Path = $prevPath
+}
+
+# riscv-emu.exe --version prints its own embedded git commit (see
+# src/main.c/Makefile's own GIT_COMMIT) - read directly here (not
+# through Invoke-StepWithTimeout, which deliberately never captures
+# stdout) and both printed and checked against this same repo's own
+# current HEAD, so a stale/mismatched riscv-emu.exe - built fresh above
+# or not - is never silently used for SelfTest's own differential
+# checks. Bounded and killed explicitly by its own PID like any other
+# ad-hoc riscv-emu invocation (CLAUDE.md), even though --version itself
+# is documented (src/main.c) to do no real setup first and should
+# return instantly.
+$riscvEmuExe = Join-Path $riscvEmuDirResolved "riscv-emu.exe"
+if (-not (Test-Path $riscvEmuExe)) { throw "riscv-emu.exe does not exist at '$riscvEmuExe' after the build above." }
+$versionPsi = New-Object System.Diagnostics.ProcessStartInfo
+$versionPsi.FileName = $riscvEmuExe
+$versionPsi.ArgumentList.Add("--version")
+$versionPsi.RedirectStandardOutput = $true
+$versionPsi.RedirectStandardInput = $true
+$versionPsi.UseShellExecute = $false
+$versionPsi.WorkingDirectory = $riscvEmuDirResolved
+$versionProc = [System.Diagnostics.Process]::Start($versionPsi)
+$versionProc.StandardInput.Close()
+$riscvEmuVersionOutput = $versionProc.StandardOutput.ReadToEnd()
+$versionFinished = $versionProc.WaitForExit(10000)
+if (-not $versionFinished) {
+    $versionProc.Kill($true)
+    throw "riscv-emu.exe --version did not exit within 10s - this should be instant (see src/main.c's own remarks: no real setup happens before --version is handled)."
+}
+Write-Host "riscv-emu.exe --version: $($riscvEmuVersionOutput.Trim())" -ForegroundColor Green
+
+if (-not $AllowDirty) {
+    # Same guarantee, and same reasoning, as the UHP.Desktop.exe
+    # version/HEAD check further below - checked here too since
+    # riscv-emu.exe is built from a completely separate toolchain
+    # (gcc/make, not dotnet publish) with no shared code path with that
+    # later check at all.
+    $headShortRiscv = (git rev-parse --short HEAD).Trim()
+    if ($riscvEmuVersionOutput -notmatch [regex]::Escape($headShortRiscv)) {
+        throw "riscv-emu.exe --version reports '$($riscvEmuVersionOutput.Trim())', which does not contain the current branch HEAD ('$headShortRiscv') - a stale or out-of-tree riscv-emu.exe would otherwise be used for SelfTest's own differential checks without anyone noticing."
+    }
+}
 
 Write-Host "`n=== SelfTest ===" -ForegroundColor Cyan
 # SelfTest has a real pass/fail exit code (nonzero on any FAIL or an
