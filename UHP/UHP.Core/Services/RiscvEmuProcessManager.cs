@@ -167,6 +167,9 @@ public class RiscvEmuProcessManager : IEngine
             Get = e => e.Debug.EnterSends, Set = (e, v) => e.Debug.EnterSends = (string)v!,
             Choices = new[] { "CR", "LF", "CRLF" },
             Hint = "Change this only if Enter in the console does not submit a line - most guests need no change." },
+        new() { Key = "Debug.ConvertLfToCrlf", Label = "Treat LF as CRLF", Type = FieldType.Bool, Group = "Debug",
+            Get = e => e.Debug.ConvertLfToCrlf, Set = (e, v) => e.Debug.ConvertLfToCrlf = (bool)v!,
+            Hint = "Turn this on if the guest's own console output staircases (each line starting further right than the last) - its UART has no real line discipline and only ever sends a bare line feed, never a carriage return." },
         new() { Key = "Debug.GdbEnabled", Label = "GDB stub", Type = FieldType.Bool, Group = "Debug",
             Get = e => e.Debug.GdbEnabled, Set = (e, v) => e.Debug.GdbEnabled = (bool)v!,
             Hint = "Serve a GDB Remote Serial Protocol stub on 127.0.0.1 (loopback only, --gdb) - attach with lldb/gdb's own 'gdb-remote'/'target remote'." },
@@ -185,8 +188,15 @@ public class RiscvEmuProcessManager : IEngine
         _ => VmState.Stopped,
     };
 
-    public Task<StartResult> StartAsync(EnvironmentConfig vm, AppSettings settings) =>
-        Task.FromResult(Start(vm, settings.RiscvEmuDir));
+    public Task<StartResult> StartAsync(EnvironmentConfig vm, AppSettings settings)
+    {
+        // No comparable multi-second wait exists here (unlike QEMU's own
+        // QMP/console/chardev retry loops) - fired once, immediately, only
+        // so Recent Tasks' "Power On" row shows something other than the
+        // generic "Running..." placeholder for the brief moment this takes.
+        StartProgress?.Invoke(vm.Id, "Starting...");
+        return Task.FromResult(Start(vm, settings.RiscvEmuDir));
+    }
 
     public Task<ShutdownResult> ShutdownAsync(EnvironmentConfig vm, AppSettings settings) =>
         ShutdownGracefullyAsync(vm, TimeSpan.FromSeconds(Math.Max(1, settings.RiscvShutdownTimeoutSeconds)));
@@ -243,6 +253,7 @@ public class RiscvEmuProcessManager : IEngine
     public event Action<string, RiscvEmuStats>? StatsReceived;
     public event Action<string>? ProcessExited;
     public event Action<string>? BeforeStopped;
+    public event Action<string, string>? StartProgress;
 
     public RiscvEmuRunState GetState(string vmId) =>
         _running.TryGetValue(vmId, out var r) ? r.State : RiscvEmuRunState.Stopped;

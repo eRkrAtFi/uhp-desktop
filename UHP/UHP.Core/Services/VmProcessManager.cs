@@ -127,6 +127,41 @@ public class RunningVm
     /// WriteChainLock, not accessed directly.</summary>
     public Task WriteChain = Task.CompletedTask;
     public readonly object WriteChainLock = new();
+
+    /// <summary>Bounded tail of this run's own QEMU stderr, drained
+    /// continuously via Process.ErrorDataReceived - see StartAsync's own
+    /// remarks on RedirectStandardError for why this must always be
+    /// actively drained, never left to accumulate in the OS pipe buffer
+    /// unread. Only ever consulted if this run fails to come up, so a
+    /// returned StartResult.Message can say why QEMU exited instead of
+    /// just the bare exit code.</summary>
+    public BoundedTextBuffer Stderr { get; } = new();
+}
+
+/// <summary>A fixed-capacity tail of the most recent lines appended -
+/// older lines are dropped, never grows unbounded. Thread-safe: appended
+/// from Process.ErrorDataReceived's own callback thread, read from
+/// StartAsync's own async continuation.</summary>
+public sealed class BoundedTextBuffer
+{
+    private const int MaxLines = 50;
+    private readonly object _lock = new();
+    private readonly Queue<string> _lines = new();
+
+    public void Append(string? line)
+    {
+        if (line == null) return;
+        lock (_lock)
+        {
+            _lines.Enqueue(line);
+            while (_lines.Count > MaxLines) _lines.Dequeue();
+        }
+    }
+
+    public string Tail()
+    {
+        lock (_lock) return string.Join(Environment.NewLine, _lines);
+    }
 }
 
 /// <summary>
@@ -305,6 +340,9 @@ public class VmProcessManager : IEngine
             Get = e => e.Debug.EnterSends, Set = (e, v) => e.Debug.EnterSends = (string)v!,
             Choices = new[] { "CR", "LF", "CRLF" },
             Hint = "Only matters with Display set to \"console\". Change this only if Enter in the console does not submit a line - most guests need no change." },
+        new() { Key = "Debug.ConvertLfToCrlf", Label = "Treat LF as CRLF", Type = FieldType.Bool, Group = "Debug",
+            Get = e => e.Debug.ConvertLfToCrlf, Set = (e, v) => e.Debug.ConvertLfToCrlf = (bool)v!,
+            Hint = "Only matters with Display set to \"console\". Turn this on if the guest's own console output staircases (each line starting further right than the last) - its UART has no real line discipline and only ever sends a bare line feed, never a carriage return." },
         new() { Key = "Debug.GdbEnabled", Label = "GDB stub", Type = FieldType.Bool, Group = "Debug",
             Get = e => e.Debug.GdbEnabled, Set = (e, v) => e.Debug.GdbEnabled = (bool)v!,
             Hint = "Serve a GDB Remote Serial Protocol stub on 127.0.0.1 (loopback only) - attach with lldb/gdb's own 'gdb-remote'/'target remote'." },
@@ -377,6 +415,7 @@ public class VmProcessManager : IEngine
     public event Action<string, byte[]>? OutputReceived;
     public event Action<string>? ProcessExited;
     public event Action<string>? BeforeStopped;
+    public event Action<string, string>? StartProgress;
 
     public VmRunState GetState(string vmId) =>
         _running.TryGetValue(vmId, out var r) ? r.State : VmRunState.Stopped;
@@ -386,6 +425,30 @@ public class VmProcessManager : IEngine
     public async Task<StartResult> StartAsync(EnvironmentConfig vm, string qemuDir)
     {
         if (IsRunning(vm.Id)) return new StartResult(StartOutcome.Started, "VM is already running.");
+
+        // Hypothesis from a past flaky NVRAM/ForceStop scenario: ForceStop
+        // only requests termination (Process.Kill, see its own remarks) and
+        // returns immediately, well before the OS has actually finished
+        // tearing the old process down - and _running.Remove for THIS vmId
+        // only happens inside OnProcessExited, which this exact
+        // VmProcessManager instance's own _running dictionary already
+        // guards against via the IsRunning check above. The gap this closes
+        // is cross-instance: RuntimeStateStore is a plain file (see its own
+        // remarks), so a DIFFERENT VmProcessManager instance for the same
+        // vm.Id (a second VmService, as UHP.SelfTest's own NVRAM-persistence
+        // round trip genuinely creates one per restart) has no idea the
+        // first instance's process might not have fully exited yet when it
+        // reaches here - its own _running dictionary never had an entry for
+        // it at all. Waiting on the real OS process (not just a dictionary)
+        // is what actually prevents Power On from racing the old process's
+        // still-held NVRAM pflash file lock. Bounded, not indefinite (same
+        // 10s precedent as OnProcessExited's own console-pump-drain wait) -
+        // if the old process is somehow still alive after that, proceeding
+        // anyway and letting the normal Process.Start/QEMU-own-failure path
+        // (with its own exit-code-plus-stderr-tail reporting, below) surface
+        // whatever is actually wrong is better than Power On refusing to
+        // even try.
+        await WaitForPreviousProcessToExitAsync(vm.Id);
 
         var binary = QemuLocator.SystemBinaryFor(qemuDir, vm.Platform.Architecture);
         if (binary == null)
@@ -420,6 +483,21 @@ public class VmProcessManager : IEngine
             UseShellExecute = false,
             CreateNoWindow = true,
             WorkingDirectory = qemuDir,
+            // Captured into RunningVm.Stderr, below - drained continuously
+            // via ErrorDataReceived/BeginErrorReadLine, never left to sit
+            // in the OS pipe buffer unread. That continuous draining is
+            // what makes this safe even after UHP itself closes: QEMU
+            // surviving UHP closing (TryReattach's whole reason to exist,
+            // see its own remarks) depends on a write to this pipe never
+            // blocking QEMU's own thread once nothing is reading it any
+            // more - and on Windows, a write to a pipe whose read end has
+            // actually been closed (what happens to this one the instant
+            // UHP's own process exits, as part of ordinary OS process
+            // teardown) fails fast (ERROR_NO_DATA) rather than blocking,
+            // so a redirected-but-undrained pipe is a correctness risk
+            // only while a reader could still exist but isn't reading -
+            // i.e. exactly the window this draining removes.
+            RedirectStandardError = true,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
 
@@ -435,8 +513,11 @@ public class VmProcessManager : IEngine
 
         var running = new RunningVm { Process = process, QmpPort = qmpPort, State = VmRunState.Starting, ConsoleMode = consoleMode, ConsolePort = consolePort, VncPort = vncPort, GdbPort = gdbPort, IsUefiProfile = HasUefiProfile(vm) };
         _running[vm.Id] = running;
+        process.ErrorDataReceived += (_, e) => running.Stderr.Append(e.Data);
         process.Exited += (_, _) => OnProcessExited(vm.Id);
         process.EnableRaisingEvents = true;
+        process.BeginErrorReadLine();
+        StartProgress?.Invoke(vm.Id, "Starting... waiting for QEMU");
 
         // fix/selftest-stability: this vmId's own GetState() just became
         // non-default (Stopped -> Starting) - notify now, not only once
@@ -526,36 +607,36 @@ public class VmProcessManager : IEngine
         // nothing can ever use to resume or control it.
         var qmp = await ConnectQmpWithRetryAsync(qmpPort, process);
         if (qmp == null)
-        {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
-            return new StartResult(StartOutcome.Failed, "Could not start: QEMU's QMP control channel never came up, so the guest was never resumed - the process has been terminated." + vncSuffix);
-        }
+            return DescribeStartFailure(process, running.Stderr, "QEMU's QMP control channel never came up, so the guest was never resumed", vncSuffix);
 
         // Confirm QEMU's own side has actually accepted the console
         // connection - not just this client's own ConnectAsync succeeding
         // above, which (see the remarks on startupSw) does not prove
         // QEMU's event loop has called accept() on it yet - before
-        // resuming the guest. Same 30x200ms retry budget as the connects
-        // above (a QEMU that is actually fine just needs a moment; one
-        // that never gets there within six seconds is broken the same
-        // way a QMP channel that never comes up is). If it never
-        // confirms, this VM must not be left paused forever on a
-        // console that cannot actually deliver the guest's output -
-        // same failure handling as the QMP-never-came-up case above.
+        // resuming the guest. Same 30s retry budget as the connects above
+        // (a QEMU that is actually fine just needs a moment; one that
+        // never gets there within that budget is broken the same way a
+        // QMP channel that never comes up is) - and, like both of those,
+        // checks HasExited on every attempt rather than only discovering
+        // a premature exit once the whole budget has been spent polling a
+        // process that is no longer there. If it never confirms, this VM
+        // must not be left paused forever on a console that cannot
+        // actually deliver the guest's output - same failure handling as
+        // the QMP-never-came-up case above.
         if (running.ConsoleClient != null)
         {
             var consoleAccepted = false;
-            for (var attempt = 0; attempt < 30; attempt++)
+            for (var attempt = 0; attempt < StartupRetryAttempts; attempt++)
             {
+                if (process.HasExited) break;
                 if (await qmp.IsChardevConnectedAsync("consolesock")) { consoleAccepted = true; break; }
-                await Task.Delay(200);
+                await Task.Delay(StartupRetryDelayMs);
             }
             EngineLogService.AppendLine(vm.Id, $"VmProcessManager.StartAsync: QEMU {(consoleAccepted ? "accepted" : "never accepted")} console {startupSw.ElapsedMilliseconds} ms after Process.Start.");
             if (!consoleAccepted)
             {
                 await qmp.DisposeAsync();
-                try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
-                return new StartResult(StartOutcome.Failed, "Could not start: QEMU never accepted the console connection, so the guest was never resumed - the process has been terminated." + vncSuffix);
+                return DescribeStartFailure(process, running.Stderr, "QEMU never accepted the console connection, so the guest was never resumed", vncSuffix);
             }
         }
 
@@ -567,8 +648,7 @@ public class VmProcessManager : IEngine
         catch (Exception ex)
         {
             await qmp.DisposeAsync();
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
-            return new StartResult(StartOutcome.Failed, $"Could not start: QMP connected but \"cont\" failed ({ex.Message}) - the process has been terminated." + vncSuffix);
+            return DescribeStartFailure(process, running.Stderr, $"QMP connected but \"cont\" failed ({ex.Message})", vncSuffix);
         }
         await qmp.DisposeAsync();
 
@@ -996,6 +1076,55 @@ public class VmProcessManager : IEngine
     /// started, or still running). See IEngine's own remarks.</summary>
     public int? GetLastExitCode(string vmId) => _lastExitCode.TryGetValue(vmId, out var code) ? code : null;
 
+    /// <summary>If RuntimeStateStore still has a runtime-state file for
+    /// vmId pointing at a real, currently-alive OS process (same PID/
+    /// ProcessName/StartTime match TryReattach itself uses, below - see
+    /// its own remarks on why ProcessName alone is not enough), waits up
+    /// to 10s for that process to actually exit before returning, so a
+    /// fresh Process.Start for the same vmId never races its own
+    /// predecessor's still-held NVRAM pflash file lock - see StartAsync's
+    /// own remarks on why this check is cross-instance, not just the
+    /// IsRunning check against this instance's own _running dictionary.
+    /// A stale file whose PID was recycled for something unrelated, or
+    /// that matches no live process at all, is deleted immediately and
+    /// this returns right away - nothing to wait for. Never throws, never
+    /// fails StartAsync by itself: if the old process is somehow still
+    /// alive after the full wait, this just returns, having logged how
+    /// long it waited - see StartAsync's own remarks on why it proceeds
+    /// anyway rather than failing Power On over this.</summary>
+    private static async Task WaitForPreviousProcessToExitAsync(string vmId)
+    {
+        var state = RuntimeStateStore.Load(vmId);
+        if (state == null) return;
+
+        Process previous;
+        try
+        {
+            previous = Process.GetProcessById(state.Pid);
+            if (!string.Equals(previous.ProcessName, state.ProcessName, StringComparison.OrdinalIgnoreCase)
+                || previous.StartTime.ToUniversalTime() != state.StartedUtc)
+            {
+                RuntimeStateStore.Delete(vmId);
+                return;
+            }
+        }
+        catch (ArgumentException)
+        {
+            RuntimeStateStore.Delete(vmId);
+            return;
+        }
+
+        if (previous.HasExited) return;
+
+        var sw = Stopwatch.StartNew();
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline && !previous.HasExited) await Task.Delay(100);
+        sw.Stop();
+        EngineLogService.AppendLine(vmId, previous.HasExited
+            ? $"VmProcessManager.StartAsync: previous process (PID {state.Pid}) exited after {sw.ElapsedMilliseconds} ms - proceeding."
+            : $"VmProcessManager.StartAsync: previous process (PID {state.Pid}) still alive after {sw.ElapsedMilliseconds} ms - proceeding anyway, a file/port conflict may surface below.");
+    }
+
     /// <summary>Called once per VM at app startup (see MainWindow.LoadVms):
     /// if a runtime-state file says this VM's process was still running the
     /// last time any instance of this app saw it, and a process with that
@@ -1117,6 +1246,37 @@ public class VmProcessManager : IEngine
         return true;
     }
 
+    /// <summary>Shared retry budget for every "QEMU needs a brief moment
+    /// after Process.Start" wait in StartAsync - QMP connect, console
+    /// connect, and the console-accepted query-chardev poll all use this
+    /// same 30s (StartupRetryAttempts x StartupRetryDelayMs), raised from
+    /// an earlier, unmeasured 6s budget that proved too tight on a loaded
+    /// CI runner/slower host. Success never waits out the rest of the
+    /// budget - every loop using these returns the instant it succeeds.</summary>
+    private const int StartupRetryAttempts = 150;
+    private const int StartupRetryDelayMs = 200;
+
+    /// <summary>Builds the StartResult for a startup wait that never
+    /// succeeded (QMP never came up, console never accepted, "cont"
+    /// itself failed) - if the process has already exited by this point,
+    /// reports the real exit code plus the tail of its own captured
+    /// stderr (see RunningVm.Stderr) instead of the generic "terminated"
+    /// message, which would otherwise claim credit for killing a process
+    /// that was already gone on its own. Kills the process only in the
+    /// still-alive case - killing an already-exited Process object is a
+    /// silent no-op anyway, but the branch makes the intent explicit.</summary>
+    private static StartResult DescribeStartFailure(Process process, BoundedTextBuffer stderr, string reason, string vncSuffix)
+    {
+        if (process.HasExited)
+        {
+            var tail = stderr.Tail();
+            var tailSuffix = string.IsNullOrWhiteSpace(tail) ? "" : $" QEMU stderr (tail): {tail}";
+            return new StartResult(StartOutcome.Failed, $"Could not start: QEMU exited prematurely (exit code {process.ExitCode}).{tailSuffix}" + vncSuffix);
+        }
+        try { process.Kill(entireProcessTree: true); } catch { }
+        return new StartResult(StartOutcome.Failed, $"Could not start: {reason} - the process has been terminated." + vncSuffix);
+    }
+
     /// <summary>Returns a connected, still-open QmpClient (the caller must
     /// dispose it once done, same as every other QMP call site in this
     /// class) rather than just a bool - StartAsync needs to send "cont" on
@@ -1124,7 +1284,7 @@ public class VmProcessManager : IEngine
     /// briefly possible and then throw it away.</summary>
     private static async Task<QmpClient?> ConnectQmpWithRetryAsync(int port, Process process)
     {
-        for (var attempt = 0; attempt < 30; attempt++)
+        for (var attempt = 0; attempt < StartupRetryAttempts; attempt++)
         {
             if (process.HasExited) return null;
             var probe = new QmpClient();
@@ -1136,7 +1296,7 @@ public class VmProcessManager : IEngine
             catch
             {
                 await probe.DisposeAsync();
-                await Task.Delay(200);
+                await Task.Delay(StartupRetryDelayMs);
             }
         }
         return null;
@@ -1146,13 +1306,13 @@ public class VmProcessManager : IEngine
     /// (passing the just-launched process, so a QEMU that fails to come
     /// up at all is not retried for the full budget pointlessly) or at
     /// TryReattach (no process handle needed there: the caller already
-    /// confirmed it is alive by PID). Same 30x200ms budget as
+    /// confirmed it is alive by PID). Same 30s budget as
     /// ConnectQmpWithRetryAsync, for the same reason (QEMU needs a
     /// brief moment to open each of its listeners after the process
     /// starts).</summary>
     private static async Task<TcpClient?> ConnectConsoleSocketWithRetryAsync(int port, Process? process)
     {
-        for (var attempt = 0; attempt < 30; attempt++)
+        for (var attempt = 0; attempt < StartupRetryAttempts; attempt++)
         {
             if (process?.HasExited == true) return null;
             try
@@ -1163,7 +1323,7 @@ public class VmProcessManager : IEngine
             }
             catch
             {
-                await Task.Delay(200);
+                await Task.Delay(StartupRetryDelayMs);
             }
         }
         return null;

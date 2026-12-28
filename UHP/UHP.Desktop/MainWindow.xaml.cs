@@ -1362,7 +1362,7 @@ public partial class MainWindow : Window
             var seedBuffer = running && !noLiveConsole
                 ? _vmService.GetConsoleBuffer(selectedVm.Config.Id)
                 : _vmService.GetLastRunInfo(selectedVm.Config)?.Output ?? _vmService.GetConsoleBuffer(selectedVm.Config.Id);
-            DetailConsoleTerminal.Attach(_vmService, selectedVm.Config.Id, seedBuffer, selectedVm.Config.Debug.EnterSends);
+            DetailConsoleTerminal.Attach(_vmService, selectedVm.Config.Id, seedBuffer, selectedVm.Config.Debug.EnterSends, selectedVm.Config.Debug.ConvertLfToCrlf);
             // Attach() always clears first on its own - this flag only
             // needs to reflect "what RefreshConsoleTab should compare
             // against next", not trigger a second clear here too.

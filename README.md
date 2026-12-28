@@ -69,7 +69,14 @@ placeholder:
   restart, not just held in memory). Power On's own Recent Tasks row
   and a later unexpected stop are both named from the engine's real
   exit code now, not a since-stale re-check of whether the VM still
-  happens to be running at that exact moment.
+  happens to be running at that exact moment. That same row now
+  updates live while a QEMU Environment is coming up ("Starting...
+  waiting for QEMU"), waits up to 30s (not 6s) for QEMU's own QMP/
+  console channels before giving up, and - if QEMU exits before
+  either comes up - reports its real exit code plus the tail of its
+  own captured stderr instead of a generic "terminated" message, and
+  Power On now waits for a just-ForceStopped QEMU process to actually
+  finish exiting before starting a new one for the same Environment.
 - Every window (main window, Console pop-out, Settings, and every
   other dialog) now has a dark title bar on Windows 10/11, matching
   the app's own dark theme instead of the OS default light one -
@@ -92,6 +99,12 @@ placeholder:
   (and detach, and reattach) at any point - matching a real gdbserver's
   own `--attach`. "Wait for debugger" is unchanged (the guest still
   sits stopped at the reset vector until a debugger connects).
+- The Developer editor's Debug section has a "Treat LF as CRLF" option
+  (Debug.ConvertLfToCrlf) for a guest whose own UART has no real line
+  discipline and only ever sends a bare line feed - without it, such a
+  guest's own console output staircases (each line starting one column
+  further right than the last); off by default, since most guests
+  already send a real CRLF and do not need it.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway
