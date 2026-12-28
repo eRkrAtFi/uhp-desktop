@@ -1393,3 +1393,35 @@ exercises a real ping today, so this did not newly break anything
 differentially verified - it just means Linux CI's own coverage has a
 known, deliberate gap here until someone actually wants real ping on
 Linux enough to implement it.
+
+## Open item: project visibility (once UHP is ready for public release)
+
+Added 2026-12-28, as a checklist to come back to across however many
+sessions it takes - not scoped to any current PR, and explicitly not
+to be started until the user says UHP itself is actually ready to be
+shown publicly:
+
+- Repository description and topics on GitHub (currently unset/
+  minimal) - a short description and a handful of topics (`riscv`,
+  `qemu`, `emulator`, `wpf`, ...) so the repo is findable and makes
+  sense at a glance from the GitHub repo list/search, not just from
+  reading the README.
+- A README that actually sells the project at a glance, with real
+  screenshots - same screenshot rule as everywhere else in this repo
+  (see CLAUDE.md's own "Screenshots and other images" section): Claude
+  prepares the app against an isolated `UHP_DATA_DIR`, the user takes
+  the actual screenshot and explicitly approves it ("screenshot
+  approved"/"screenshot schválený") before it is ever committed - this
+  item does not relax that rule, it is exactly the kind of case it
+  exists for.
+- A tagged GitHub release with real release notes (what the project
+  actually does today, not a phase-by-phase build log) - distinct from
+  the per-PR squash-merge history, a single entry point for someone
+  landing on the repo for the first time.
+- A GitHub Pages page for the project, plus registering it with Google
+  Search Console once it exists, so it is actually indexable/findable
+  rather than relying on GitHub's own search alone.
+- Once all of the above exists: a post to r/RISCV and r/emulation on
+  Reddit, and a Hacker News submission (Show HN) - in that order,
+  after there is something real to point people at (a working README,
+  screenshots, a release), not before.
