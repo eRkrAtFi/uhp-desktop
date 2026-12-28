@@ -2355,17 +2355,21 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
         // the engine log only by this same PR's own UART-interleaving fix,
         // with nothing else replacing it (caught by the repo owner's own
         // manual test of #41, not by SelfTest - this closes that gap).
-        // GdbWaitForDebugger is deliberately false here: riscv-emu's own
-        // --gdb currently blocks unconditionally regardless of that flag
-        // (a separate, already-tracked riscv-emu engine bug - vision/NEXT.md),
-        // so this reproduces the exact scenario reported, not a contrived one.
+        // GdbWaitForDebugger is deliberately true here (changed from false,
+        // roadmap item 3b): riscv-emu's own --gdb used to block
+        // unconditionally regardless of that flag - exactly the bug this
+        // scenario originally reproduced, now fixed. Without
+        // --gdb-wait/GdbWaitForDebugger the guest now runs immediately and
+        // never blocks at all, so reproducing the ORIGINAL "stuck waiting,
+        // empty Console" scenario this test guards needs the flag that
+        // actually still blocks.
         Console.WriteLine("\n--- GDB wait-state visibility regression (2026-12-19) ---");
         var gdbVm = new EnvironmentConfig
         {
             EngineId = "RiscvEmu",
             Name = "selftest-gdb-wait-visibility",
             Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
-            Debug = new DebugConfiguration { GdbEnabled = true, GdbWaitForDebugger = false },
+            Debug = new DebugConfiguration { GdbEnabled = true, GdbWaitForDebugger = true },
         };
         Console.WriteLine(await bareMetalService.StartAsync(gdbVm, bareMetalSettings));
         var sawWaiting = false;
@@ -2383,6 +2387,33 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
         Console.WriteLine(bareMetalService.ForceStop(gdbVm));
         Check(bareMetalService.IsWaitingForDebugger(gdbVm), false, "IsWaitingForDebugger clears once the VM is stopped", $" (actual: {bareMetalService.IsWaitingForDebugger(gdbVm)})");
         bareMetalService.Delete(gdbVm);
+
+        // Companion regression test (roadmap item 3b): without
+        // --gdb-wait, the guest now runs immediately rather than
+        // blocking - IsWaitingForDebugger must never flip true for this
+        // one, and the guest's own real output must still reach the
+        // Console tab (proving it actually ran, not that the check
+        // above is simply vacuous for this flag combination).
+        Console.WriteLine("\n--- GDB non-blocking mode never reports 'waiting for debugger' (roadmap item 3b) ---");
+        var gdbLiveVm = new EnvironmentConfig
+        {
+            EngineId = "RiscvEmu",
+            Name = "selftest-gdb-live-attach-no-wait-state",
+            Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = elfPath },
+            Debug = new DebugConfiguration { GdbEnabled = true, GdbWaitForDebugger = false },
+        };
+        Console.WriteLine(await bareMetalService.StartAsync(gdbLiveVm, bareMetalSettings));
+        var everWaited = false;
+        for (var i = 0; i < 25; i++)
+        {
+            await Task.Delay(200);
+            if (bareMetalService.IsWaitingForDebugger(gdbLiveVm)) everWaited = true;
+        }
+        Check(everWaited, false, "IsWaitingForDebugger never reports true for GdbWaitForDebugger=false", $" (actual: {everWaited})");
+        var gdbLiveConsole = bareMetalService.GetConsoleBuffer(gdbLiveVm.Id);
+        Check(gdbLiveConsole.Contains("hello from bare-metal RISC-V"), true, "...and the guest actually ran (its own real output reached the Console tab), not just silently idle", $" (actual console: {gdbLiveConsole.Replace("\n", "\\n")})");
+        Console.WriteLine(bareMetalService.ForceStop(gdbLiveVm));
+        bareMetalService.Delete(gdbLiveVm);
 
         if (QemuLocator.LooksLikeQemuDir(qemuDir))
         {
