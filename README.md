@@ -85,6 +85,13 @@ placeholder:
   hard to find). Both now go to a real per-Environment log file instead
   (Monitor tab - "Open engine log"); any genuine error, including a
   failed start, still reaches the Console tab unchanged.
+- riscv-emu's own GDB stub can now be attached to while the guest is
+  already running, not just at the very first instruction
+  (Debug.GdbWaitForDebugger off): the listen socket is polled, not
+  blocked on, so the guest runs immediately and a debugger can attach
+  (and detach, and reattach) at any point - matching a real gdbserver's
+  own `--attach`. "Wait for debugger" is unchanged (the guest still
+  sits stopped at the reset vector until a debugger connects).
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway
