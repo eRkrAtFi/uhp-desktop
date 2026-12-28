@@ -83,15 +83,17 @@ placeholder:
   applied centrally, so no future window needs to remember to do this
   itself; silently skipped on a system too old to support it.
 - The Console tab shows only the guest's own output now - riscv-emu's
-  own startup diagnostics (segment loads, virtio-net attach, ...) used
-  to get spliced into it (two confirmed incidents of a diagnostic line
-  landing mid-word inside the guest's own banner text) and are gone
-  from there, along with every startup/shutdown timing line either
+  own startup diagnostics (segment loads, virtio-net attach, ...) and
+  its GDB stub's own status lines (waiting/running/attached/detached)
+  used to get spliced into it (three confirmed incidents of a
+  diagnostic line landing mid-word inside the guest's own text) and are
+  gone from there, along with every startup/shutdown timing line either
   engine used to print only to a console window UHP.Desktop.exe never
   actually has (confirmed: that text was silently discarded, not just
-  hard to find). Both now go to a real per-Environment log file instead
-  (Monitor tab - "Open engine log"); any genuine error, including a
-  failed start, still reaches the Console tab unchanged.
+  hard to find). All of it now goes to a real per-Environment log file
+  instead (Monitor tab - "Open engine log"); the GDB status also shows
+  live in a banner above the Console tab itself; any genuine error,
+  including a failed start, still reaches the Console tab unchanged.
 - riscv-emu's own GDB stub can now be attached to while the guest is
   already running, not just at the very first instruction
   (Debug.GdbWaitForDebugger off): the listen socket is polled, not
