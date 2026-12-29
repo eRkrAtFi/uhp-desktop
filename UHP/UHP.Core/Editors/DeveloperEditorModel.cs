@@ -94,9 +94,32 @@ public sealed class DeveloperEditorModel
     /// QEMU can run. A tiny static, WPF-free function so UHP.SelfTest
     /// can exercise the exact decision DeveloperEditor's own
     /// EngineCombo_SelectionChanged makes, not a UI-only copy of
-    /// it.</summary>
-    public static string ArchitectureForEngine(string engineId, string lastQemuArchitecture, string lastRiscvArchitecture) =>
-        engineId == "RiscvEmu" ? lastRiscvArchitecture : lastQemuArchitecture;
+    /// it.
+    ///
+    /// <paramref name="lastQemuArchitecture"/> is null when Qemu has never
+    /// actually been visited for real in this editing session (a
+    /// riscv-emu-only draft, like the "Bare-metal / embedded" wizard card
+    /// produces, never had one) - in that case, rather than always
+    /// falling back to the hardcoded x86_64 placeholder, the architecture
+    /// just left behind (<paramref name="leavingArchitecture"/>) is kept
+    /// if this Qemu install actually ships a binary for it
+    /// (<paramref name="qemuArchitectures"/> - e.g. riscv-emu's own
+    /// riscv64 carries over to qemu-system-riscv64.exe). Manual test
+    /// feedback, 2026-12-29: without this, the "Bare-metal / embedded"
+    /// card's own riscv-emu draft switched to Qemu always landed on
+    /// x86_64 with Machine type blank, never the riscv64 it was already
+    /// running - not even an invalid combination, just a silently
+    /// discarded one.</summary>
+    public static string ArchitectureForEngine(string engineId, string? lastQemuArchitecture, string lastRiscvArchitecture,
+        string? leavingArchitecture = null, System.Collections.Generic.IReadOnlyList<string>? qemuArchitectures = null)
+    {
+        if (engineId == "RiscvEmu") return lastRiscvArchitecture;
+        if (!string.IsNullOrWhiteSpace(lastQemuArchitecture)) return lastQemuArchitecture;
+        if (leavingArchitecture != null && qemuArchitectures != null &&
+            qemuArchitectures.Contains(leavingArchitecture, StringComparer.OrdinalIgnoreCase))
+            return leavingArchitecture;
+        return "x86_64";
+    }
 
     public static DeveloperEditorModel FromConfig(EnvironmentConfig env)
     {

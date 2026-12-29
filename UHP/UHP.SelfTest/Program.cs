@@ -4800,6 +4800,54 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
             "...and the saved config is qemu-system-x86_64 with q35, not the invalid qemu-system-riscv64+q35 combination the live bug produced");
     }
 
+    // Manual test feedback, 2026-12-29 (PR #79's own manual test): the
+    // "Bare-metal / embedded" wizard card's own draft is riscv-emu-only -
+    // switching Engine to Qemu for the very first time in that editing
+    // session used to always land on x86_64/blank Machine type/
+    // Display="gtk" (ArchitectureForEngine's own lastQemuArchitecture had
+    // never been set to anything real), not qemu-system-riscv64 with the
+    // machine type it actually needs, nor this app's own in-app console.
+    // Exercises the exact fixed sequence DeveloperEditor.xaml.cs's own
+    // EngineCombo_SelectionChanged now makes.
+    if (QemuLocator.ListArchitectures(qemuDir).Contains("riscv64", StringComparer.OrdinalIgnoreCase))
+    {
+        var qemuArchitectures = QemuLocator.ListArchitectures(qemuDir);
+        var resolvedArch = DeveloperEditorModel.ArchitectureForEngine("Qemu", null, "riscv64", "riscv64", qemuArchitectures);
+        Check(resolvedArch == "riscv64", true,
+            "ArchitectureForEngine carries riscv64 over to Qemu when lastQemuArchitecture was never set and this Qemu install ships qemu-system-riscv64.exe",
+            $" (actual: {resolvedArch})");
+
+        var bareMetalToQemuModel = new DeveloperEditorModel
+        {
+            Name = "bare-metal-to-qemu",
+            EngineId = "Qemu",
+            Architecture = resolvedArch,
+            MachineType = "virt",
+            MemoryMB = 128,
+            CpuCores = 1,
+            WorkloadKind = WorkloadKind.BareMetalElf,
+            ElfPath = @"C:\fake\hello.elf",
+            Display = "console",
+        };
+        var bareMetalToQemuEnv = new EnvironmentConfig { EngineId = "Qemu" };
+        Check(bareMetalToQemuModel.TryApplyTo(bareMetalToQemuEnv, editorTestService, qemuDir, out _, out var bareMetalToQemuErr), true,
+            $"The riscv-emu-to-Qemu Bare-metal combination (riscv64 + \"virt\" + Display=\"console\") Saves successfully ({bareMetalToQemuErr})");
+
+        var bareMetalToQemuArgs = VmProcessManager.PreviewArguments(bareMetalToQemuEnv);
+        var machineIndex = bareMetalToQemuArgs.IndexOf("-M");
+        Check(machineIndex >= 0 && machineIndex + 1 < bareMetalToQemuArgs.Count && bareMetalToQemuArgs[machineIndex + 1] == "virt", true,
+            "...and the real argv targets Machine type \"virt\"", $" (actual: {string.Join(" ", bareMetalToQemuArgs)})");
+        var displayIndex = bareMetalToQemuArgs.IndexOf("-display");
+        Check(displayIndex >= 0 && displayIndex + 1 < bareMetalToQemuArgs.Count && bareMetalToQemuArgs[displayIndex + 1] == "none", true,
+            "...and uses -display none (the in-app serial console), never a separate window", $" (actual: {string.Join(" ", bareMetalToQemuArgs)})");
+        Check(bareMetalToQemuArgs.Contains("gtk"), false, "...and never renders \"gtk\" anywhere in the real argv");
+        Check(bareMetalToQemuEnv.Platform.Architecture == "riscv64", true, "...and the saved Architecture is riscv64 (qemu-system-riscv64.exe), not x86_64", $" (actual: {bareMetalToQemuEnv.Platform.Architecture})");
+    }
+    else
+    {
+        Skip("riscv-emu-to-Qemu Bare-metal engine-switch scenario", "qemu-system-riscv64.exe not found in this QEMU install.");
+    }
+
     // New Save-time validation (same bug report): QEMU machine types
     // q35/pc and OVMF (UEFI) firmware only exist for x86_64 - reject the
     // mismatch instead of silently saving an Environment that can never
@@ -4913,6 +4961,37 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
             $"Sanity check: an ordinary Automatic UEFI application (Machine type left blank) still Saves successfully ({autoUefiOkErr})");
         Check(autoUefiOkEnv.Firmware.UefiProfile == "OVMF" && autoUefiOkEnv.Platform.MachineType == "q35", true,
             "...and the effective firmware/machine type are the expected auto-derived OVMF/q35");
+
+        // Phase 1 PR 3 (vision/FEATURE-AUDIT.md item 5): the exact draft
+        // defaults MainWindow.NewButton_Click's own IsUefiDevelopment
+        // branch sets on a brand-new Environment for the fourth "UEFI
+        // development" wizard card - Workload.Kind=UefiApplication,
+        // Platform.Architecture="x86_64", Platform.MachineType="q35",
+        // Firmware.UefiProfile="OVMF" (ManualOverride left false,
+        // Automatic), Debug.Display="console". Proves this card's own
+        // defaults are a Save-accepted combination under the shared
+        // validation PR 2 unified, not a brand-new wizard card that fails
+        // on its very first Save. Display="console" added after manual
+        // test feedback (2026-12-29): without it, CreateDraft's own "gtk"
+        // default made the command preview show a separate QEMU window
+        // instead of this app's own serial console, unlike every existing
+        // real UEFI Environment - the Kernel/bootloader and Bare-metal
+        // cards need no equivalent fix, both being riscv-emu, which never
+        // reads Debug.Display at all (no separate-window concept to
+        // default into regardless of this field's value).
+        var uefiDevCardEnv = new EnvironmentConfig { EngineId = "Qemu", Name = "uefi-dev-card-defaults" };
+        uefiDevCardEnv.Workload.Kind = WorkloadKind.UefiApplication;
+        uefiDevCardEnv.Platform.Architecture = "x86_64";
+        uefiDevCardEnv.Platform.MachineType = "q35";
+        uefiDevCardEnv.Firmware.UefiProfile = "OVMF";
+        uefiDevCardEnv.Debug.Display = "console";
+        var uefiDevCardModel = DeveloperEditorModel.FromConfig(uefiDevCardEnv);
+        Check(uefiDevCardModel.TryApplyTo(uefiDevCardEnv, editorTestService, qemuDir, out _, out var uefiDevCardErr), true,
+            $"The \"UEFI development\" wizard card's own defaults Save successfully on the very first Save ({uefiDevCardErr})");
+        Check(uefiDevCardEnv.Firmware.UefiProfile == "OVMF" && uefiDevCardEnv.Platform.MachineType == "q35" && uefiDevCardEnv.Platform.Architecture == "x86_64", true,
+            "...and the saved Environment keeps exactly OVMF/q35/x86_64, the combination VmProcessManager.ValidateUefiCompatibility requires");
+        Check(uefiDevCardEnv.Debug.Display == "console", true,
+            "...and keeps Display=\"console\" (serial, in this app), not CreateDraft's own \"gtk\" default - command preview must not show a separate QEMU window");
 
         // Same combination, through ClassicEditorModel's own "Show
         // advanced" Machine type override (ClassicEditor.xaml's

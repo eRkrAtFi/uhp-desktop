@@ -313,7 +313,7 @@
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0">
                         <TextBlock Text="Console / display" Style="{StaticResource FieldLabel3}"/>
-                        <ComboBox x:Name="DisplayCombo" Visibility="Visible">
+                        <ComboBox x:Name="DisplayCombo" Visibility="Visible" SelectionChanged="DisplayCombo_SelectionChanged">
                             <ComboBoxItem Content="gtk"/>
                             <ComboBoxItem Content="sdl"/>
                             <ComboBoxItem Content="console"/>
