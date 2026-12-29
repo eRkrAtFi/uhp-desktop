@@ -274,7 +274,7 @@
                                 <Button x:Name="ForceStopButton" Content="Force Stop" Click="ForceStopButton_Click" Background="{StaticResource DangerBg}"/>
                                 <Button x:Name="ConsoleButton" Content="Console" Click="ConsoleButton_Click"/>
                                 <Rectangle Width="1" Fill="{StaticResource CardBorder}" Margin="4,2,12,2"/>
-                                <Button x:Name="EditButton" Content="Edit" Click="EditButton_Click"/>
+                                <Button x:Name="EditButton" Content="Settings" Click="EditButton_Click"/>
                                 <Button x:Name="DeleteButton" Content="Delete" Click="DeleteButton_Click"/>
                             </StackPanel>
                         </Border>
@@ -324,7 +324,7 @@
                                     <MenuItem x:Name="CtxForceStopItem" Header="Force Stop" Click="ForceStopButton_Click"/>
                                     <MenuItem x:Name="CtxConsoleItem" Header="Console" Click="ConsoleButton_Click"/>
                                     <Separator x:Name="CtxSeparator2"/>
-                                    <MenuItem x:Name="CtxEditItem" Header="Edit" Click="EditButton_Click"/>
+                                    <MenuItem x:Name="CtxEditItem" Header="Settings" Click="EditButton_Click"/>
                                     <MenuItem x:Name="CtxDeleteItem" Header="Delete" Click="DeleteButton_Click"/>
                                     <!-- Only for an Environment with Firmware.UefiProfile set - same
                                          condition as the General card's own ResetUefiVariablesButton,
@@ -422,14 +422,14 @@
                                 </StackPanel>
                                 <!-- No DetailConsoleButton here any more - Console is its own
                                      tab below (see Console.dc.html's own header: Power On/Shut
-                                     Down/Force Stop/Edit/Delete only). The list page's own
+                                     Down/Force Stop/Settings/Delete only). The list page's own
                                      ConsoleButton is unrelated and unchanged. -->
                                 <StackPanel Orientation="Horizontal">
                                     <Button x:Name="DetailStartButton" Content="▶  Power On" Click="StartButton_Click" Background="{StaticResource SuccessBg}"/>
                                     <Button x:Name="DetailStopButton" Content="Shut Down" Click="StopButton_Click" ToolTipService.ShowOnDisabled="True"/>
                                     <Button x:Name="DetailForceStopButton" Content="Force Stop" Click="ForceStopButton_Click" Background="{StaticResource DangerBg}"/>
                                     <Rectangle Width="1" Fill="{StaticResource CardBorder}" Margin="4,2,12,2"/>
-                                    <Button x:Name="DetailEditButton" Content="Edit" Click="EditButton_Click"/>
+                                    <Button x:Name="DetailEditButton" Content="Settings" Click="EditButton_Click"/>
                                     <Button x:Name="DetailDeleteButton" Content="Delete" Click="DeleteButton_Click"/>
                                 </StackPanel>
                             </StackPanel>
@@ -546,38 +546,14 @@
                                             </StackPanel>
                                         </StackPanel>
 
-                                        <!-- Stopped: no live stats exist, so show what IS still true (the
-                                             VM's own configuration) instead of a wall of "-" tiles that used
-                                             to be here. -->
-                                        <StackPanel Visibility="{Binding IsRunning, Converter={StaticResource InverseBoolToVis}}">
-                                            <TextBlock Text="This Environment is stopped - showing its configuration, not live stats." Foreground="{StaticResource TextDim}" Margin="0,0,0,12" TextWrapping="Wrap"/>
-                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,20">
-                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110">
-                                                    <StackPanel>
-                                                        <TextBlock Text="CPU" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                        <TextBlock Text="{Binding Hardware.CpuDescription}" FontSize="16" FontWeight="Bold"/>
-                                                    </StackPanel>
-                                                </Border>
-                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="110">
-                                                    <StackPanel>
-                                                        <TextBlock Text="Memory" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                        <TextBlock Text="{Binding Hardware.MemoryDescription}" FontSize="16" FontWeight="Bold"/>
-                                                    </StackPanel>
-                                                </Border>
-                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,10,0" MinWidth="140">
-                                                    <StackPanel>
-                                                        <TextBlock Text="Disk" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                        <TextBlock Text="{Binding Hardware.DiskDescription}" FontSize="16" FontWeight="Bold" TextWrapping="Wrap"/>
-                                                    </StackPanel>
-                                                </Border>
-                                                <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,10" MinWidth="140">
-                                                    <StackPanel>
-                                                        <TextBlock Text="Network" FontSize="11" Foreground="{StaticResource TextDim}"/>
-                                                        <TextBlock Text="{Binding Hardware.NetworkDescription}" FontSize="16" FontWeight="Bold"/>
-                                                    </StackPanel>
-                                                </Border>
-                                            </StackPanel>
-                                        </StackPanel>
+                                        <!-- Stopped: no live stats exist. Used to repeat a
+                                             CPU/Memory/Disk/Network tile row here too, right above the
+                                             Hardware card below that already shows the exact same four
+                                             facts (FEATURE-AUDIT.md merge item 1) - removed instead of
+                                             duplicated; this line is now the only thing shown here while
+                                             stopped. -->
+                                        <TextBlock Visibility="{Binding IsRunning, Converter={StaticResource InverseBoolToVis}}"
+                                                    Text="This Environment is stopped - showing its configuration, not live stats." Foreground="{StaticResource TextDim}" Margin="0,0,0,20" TextWrapping="Wrap"/>
 
                                         <TextBlock Text="General" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
                                         <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16" Margin="0,0,0,20">
@@ -590,37 +566,35 @@
                                                     <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
                                                     <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
                                                     <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
-                                                    <RowDefinition Height="Auto"/> <RowDefinition Height="Auto"/>
                                                 </Grid.RowDefinitions>
-                                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Engine" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
-                                                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Hardware.EngineDisplayName}" Margin="0,0,0,8"/>
-                                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Architecture" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
-                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Architecture}" Margin="0,0,0,8"/>
-                                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Created" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
-                                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,8"/>
-                                                <TextBlock Grid.Row="3" Grid.Column="0" Text="Config file" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
-                                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding ConfigFilePath}" Margin="0,0,0,8" TextWrapping="Wrap"/>
+                                                <!-- Engine/Architecture removed from here (FEATURE-AUDIT.md
+                                                     merge item 2) - the Hardware card directly below already
+                                                     shows both; General keeps only what Hardware doesn't. -->
+                                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Created" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
+                                                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,8"/>
+                                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Config file" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
+                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ConfigFilePath}" Margin="0,0,0,8" TextWrapping="Wrap"/>
                                                 <!-- Only shows up once an Environment actually has one -
                                                      EnvironmentConfig.Description defaults to "" for every
                                                      pre-existing Environment (see VmListItem.HasDescription). -->
-                                                <TextBlock Grid.Row="4" Grid.Column="0" Text="Description" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"
+                                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Description" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"
                                                            Visibility="{Binding HasDescription, Converter={StaticResource BoolToVis}}"/>
-                                                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding Config.Description}" Margin="0,0,0,8" TextWrapping="Wrap"
+                                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Config.Description}" Margin="0,0,0,8" TextWrapping="Wrap"
                                                            Visibility="{Binding HasDescription, Converter={StaticResource BoolToVis}}"/>
-                                                <TextBlock Grid.Row="5" Grid.Column="0" Text="Guest state (QMP)" Foreground="{StaticResource TextDim}"
+                                                <TextBlock Grid.Row="3" Grid.Column="0" Text="Guest state (QMP)" Foreground="{StaticResource TextDim}"
                                                            Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}"/>
-                                                <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding GuestDetail}"
+                                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding GuestDetail}"
                                                            Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}"/>
                                                 <!-- "Firmware / UEFI" template, roadmap item 4 - only ever
                                                      visible for an Environment with Firmware.UefiProfile set
                                                      (see VmListItem.HasUefiProfile). -->
-                                                <TextBlock Grid.Row="6" Grid.Column="0" Text="UEFI profile" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"
+                                                <TextBlock Grid.Row="4" Grid.Column="0" Text="UEFI profile" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"
                                                            Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
-                                                <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding Config.Firmware.UefiProfile}" Margin="0,0,0,8"
+                                                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding Config.Firmware.UefiProfile}" Margin="0,0,0,8"
                                                            Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
-                                                <TextBlock Grid.Row="7" Grid.Column="0" Text="UEFI NVRAM file" Foreground="{StaticResource TextDim}"
+                                                <TextBlock Grid.Row="5" Grid.Column="0" Text="UEFI NVRAM file" Foreground="{StaticResource TextDim}"
                                                            Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
-                                                <StackPanel Grid.Row="7" Grid.Column="1" Orientation="Horizontal"
+                                                <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal"
                                                             Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}">
                                                     <TextBlock Text="{Binding NvramFilePath}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
                                                     <Button x:Name="ResetUefiVariablesButton" Content="Reset UEFI variables" Click="ResetUefiVariablesButton_Click"
@@ -1057,11 +1031,17 @@
                              trash's own size" open item). -->
                         <Border x:Name="AppTrashCard" DockPanel.Dock="Top" Background="{StaticResource PanelBg}" Padding="16,10"
                                 BorderBrush="{StaticResource CardBorder}" BorderThickness="0,0,0,1">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="App trash:" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                                <TextBlock x:Name="AppTrashSizeText" Text="0 MB" VerticalAlignment="Center" Margin="0,0,16,0"/>
-                                <Button x:Name="OpenAppTrashButton" Content="Open" Click="OpenAppTrashButton_Click"/>
-                                <Button x:Name="EmptyAppTrashButton" Content="Empty" Click="EmptyAppTrashButton_Click" Background="{StaticResource DangerBg}"/>
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="App trash:" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="AppTrashSizeText" Text="0 MB" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                                    <Button x:Name="OpenAppTrashButton" Content="Open" Click="OpenAppTrashButton_Click"/>
+                                    <Button x:Name="EmptyAppTrashButton" Content="Empty" Click="EmptyAppTrashButton_Click" Background="{StaticResource DangerBg}"/>
+                                </StackPanel>
+                                <!-- FEATURE-AUDIT.md merge item 8: this card and the real Windows
+                                     Recycle Bin are two different fallback destinations - say so,
+                                     so "Empty" here is never mistaken for emptying the real one. -->
+                                <TextBlock Text="Separate from the Windows Recycle Bin - used when it isn't available." FontSize="11" Foreground="{StaticResource TextDim}" Margin="0,4,0,0"/>
                             </StackPanel>
                         </Border>
                         <DataGrid x:Name="DiskList" Margin="0" SelectionChanged="DiskList_SelectionChanged"

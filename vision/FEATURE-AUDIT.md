@@ -38,7 +38,7 @@ built for.
 |---|---|---|---|---|
 | New Environment | List toolbar "+ New Environment", or right-click empty space | Everyone | - | Keep |
 | Power On / Shut Down / Force Stop | List toolbar, detail page toolbar, context menu (all three places, same handlers) | Everyone | Three separate but consistent entry points to the same action | Keep - this triplication is deliberate and already consistent, not drift |
-| Console (list toolbar button) | List toolbar / context menu | Everyone | Opens the detail page's own Console tab, or (if no detail page is open and this isn't the selected VM) a separate pop-up `ConsoleWindow` | See "Console: two different windows for the same thing" below |
+| Console (list toolbar button) | List toolbar / context menu | Everyone | Already unified: always opens the detail page's own Console tab (`ConsoleButton_Click`'s `Stream` case) - `OpenConsoleWindow`'s only call site is the Console tab's own "Pop out" button, the one deliberate second window | **Correction (2026-12-29): this row was wrong** - see merge item 4 below, nothing left to fix |
 | Edit / Delete | List toolbar, detail page, context menu | Everyone | "Edit" now opens the Settings tab (not a dialog) - name kept from the old `EnvironmentEditWindow` era | Rename the button to "Settings" to match what it now opens (see merges) |
 | Reset UEFI variables | Context menu (only visible when `Firmware.UefiProfile` is set), and again as a button on the Summary tab's General card | Advanced (UEFI-firmware Environments only) | Two places, same action, same condition - not actually a duplicate implementation (one handler, `ResetUefiVariablesButton_Click`, reads `SelectedItem`) | Keep - this is "quick access from two places," not drift |
 | Sort/resize columns, column width persisted | Grid header | Everyone | - | Keep |
@@ -157,14 +157,15 @@ observed bug, revisit later. None of this is implemented yet - see
    from the `EnvironmentEditWindow` era; it has opened the Settings
    tab, not a dialog, since UX-2 PR 4. Purely a label fix - same
    handler, same behavior.
-4. **Approved. Make "Console" always open the same place.** Today,
-   Console from the list can either select the detail page's own
-   Console tab (if a detail page for that VM already exists) or pop
-   open a separate `ConsoleWindow` (if it doesn't) - two different UI
-   shapes for the same button depending on prior navigation state.
-   Decide on one (most likely: always go through the detail page's
-   Console tab, keeping "Pop out" as the one deliberate way to get a
-   second window) and remove the other path.
+4. **Correction (2026-12-29): this item was wrong, nothing to fix.**
+   Re-reading `ConsoleButton_Click` while implementing PR 1 of phase 1
+   (`fix/summary-settings-merges`) found that its `Stream` case already
+   unconditionally calls `OpenDetailPageFor(item)` then selects the
+   Console tab - `OpenConsoleWindow`'s only call site in the whole file
+   is `ConsolePopOutButton_Click` (the Console tab's own deliberate
+   "Pop out" button), not this handler. There never were two different
+   UI shapes for this button; the original audit entry was simply
+   mistaken. No code change made for this item.
 5. **Approved, with a specific resolution: a fourth wizard card.**
    Today, creating a brand-new UEFI application Environment means
    picking "Bare-metal / embedded" in the wizard, then switching the
