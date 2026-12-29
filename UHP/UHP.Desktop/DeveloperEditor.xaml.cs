@@ -48,10 +48,29 @@ public partial class DeveloperEditor : UserControl
     // without them, switching QEMU -> riscv-emu -> QEMU left Architecture
     // on "riscv64" forever, since QEMU also ships qemu-system-riscv64.exe
     // and "whatever the combo already shows" looked like a perfectly
-    // valid QEMU choice too.
-    private string _lastQemuArchitecture = "x86_64";
+    // valid QEMU choice too. _lastQemuArchitecture is null until Qemu has
+    // actually been visited for real in this editing session (either the
+    // Environment loaded as Qemu, or the user switched to it at least
+    // once) - see ArchitectureForEngine's own remarks for why that
+    // distinction matters (manual test feedback, 2026-12-29: a
+    // riscv-emu-only draft, like the "Bare-metal / embedded" wizard card
+    // produces, switching to Qemu for the very first time used to always
+    // fall back to the x86_64 placeholder below, never the riscv64 it
+    // was already running).
+    private string? _lastQemuArchitecture;
     private string _lastRiscvArchitecture = "riscv64";
     private string _priorEngineId = "Qemu";
+
+    // Same manual-test report: Debug.Display defaulted to CreateDraft's
+    // own "gtk" (a separate window) the first time Engine switched from
+    // riscv-emu to Qemu, unlike every other real Qemu Environment's own
+    // in-app serial console. _displayUserChanged, set only by a real
+    // selection in DisplayCombo (never by this editor's own programmatic
+    // writes - see _settingDisplayProgrammatically), is what lets the
+    // auto-default below respect a choice the user already made instead
+    // of overwriting it on every engine switch.
+    private bool _displayUserChanged;
+    private bool _settingDisplayProgrammatically;
 
     public DeveloperEditor(EnvironmentConfig env, AppSettings settings, IVmService vmService)
     {
@@ -242,19 +261,58 @@ public partial class DeveloperEditor : UserControl
         // and DeveloperEditorModel.ArchitectureForEngine's own remarks
         // for the live bug this fixes).
         var leavingArchitecture = ArchitectureCombo.SelectedItem as string;
+        var wasRiscvEmu = _priorEngineId == "RiscvEmu";
         if (leavingArchitecture != null)
         {
-            if (_priorEngineId == "RiscvEmu") _lastRiscvArchitecture = leavingArchitecture;
+            if (wasRiscvEmu) _lastRiscvArchitecture = leavingArchitecture;
             else _lastQemuArchitecture = leavingArchitecture;
         }
 
         var engineId = SelectedEngineId();
-        RefreshArchitectureChoices(engineId, DeveloperEditorModel.ArchitectureForEngine(engineId, _lastQemuArchitecture, _lastRiscvArchitecture));
+        var kind = SelectedWorkloadKind();
+        // UEFI's own Architecture requirement (always x86_64, enforced by
+        // VmProcessManager.ValidateUefiCompatibility regardless) must
+        // never be second-guessed by the riscv-emu-carryover case below -
+        // this switch is also how WorkloadTypeRadio_Checked forces Engine
+        // to Qemu when the user picks the UEFI workload radio, not just a
+        // real EngineCombo click.
+        var resolvedArchitecture = engineId == "Qemu" && kind != WorkloadKind.UefiApplication
+            ? DeveloperEditorModel.ArchitectureForEngine(engineId, _lastQemuArchitecture, _lastRiscvArchitecture, leavingArchitecture, _vmService.ListArchitectures("Qemu", _settings))
+            : DeveloperEditorModel.ArchitectureForEngine(engineId, _lastQemuArchitecture, _lastRiscvArchitecture);
+        RefreshArchitectureChoices(engineId, resolvedArchitecture);
+
+        // Manual test feedback, 2026-12-29: switching a riscv-emu-only
+        // draft (e.g. the "Bare-metal / embedded" wizard card) to Qemu for
+        // Kernel/Bare-metal left Debug.Display on "gtk" (a separate
+        // window, never -chardev/-serial) and Machine type blank - no
+        // real combination qemu-system-riscv64 can boot from, unlike
+        // every hand-built riscv64 QEMU Environment, which always needs
+        // "-M virt" explicitly (same reason armNoMachine/armWithMachine's
+        // own SelfTest fixtures exist for aarch64 - QEMU has no default
+        // machine for either). UEFI is excluded for the same reason as
+        // above: it always forces x86_64/q35 on its own, never riscv64.
+        if (engineId == "Qemu" && wasRiscvEmu && kind != WorkloadKind.UefiApplication)
+        {
+            if (!_displayUserChanged)
+            {
+                _settingDisplayProgrammatically = true;
+                SelectComboItem(DisplayCombo, "console");
+                _settingDisplayProgrammatically = false;
+            }
+            if (resolvedArchitecture == "riscv64" && string.IsNullOrWhiteSpace(MachineTypeBox.Text))
+                MachineTypeBox.Text = "virt";
+        }
+
         ShowEngineWarning(BuildModelFromControls().UnusedFieldsFor(engineId));
         _priorEngineId = engineId;
 
         UpdateSectionVisibility();
         UpdateCommandPreview();
+    }
+
+    private void DisplayCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initialized && !_settingDisplayProgrammatically) _displayUserChanged = true;
     }
 
     private void ShowEngineWarning(System.Collections.Generic.List<string> lostFields)
