@@ -1693,3 +1693,33 @@ this while running, and the row no longer has anything to show while
 stopped either way. `VmListItem.ShowGuestState` would then have no
 remaining caller and can go with it, unless something else grows a
 use for it first.
+
+## Resolved (2026-12-29): guest state (QMP) duplicate row
+
+Fixed in #80 (phase 1 PR 4), exactly as the fix above describes - the
+General card's "Guest state (QMP)" row and `VmListItem.ShowGuestState`
+are both gone.
+
+## Open item: "?" guide links open raw Markdown in Notepad, not a formatted page
+
+Phase 1 PR 5 (#81) wired the Developer/Classic editors' own "?" links
+to real `docs/*.md` content via `GuideLinks.Open` - notepad.exe,
+showing the file's raw Markdown source (`#`/`-`/`` ` `` characters and
+all), not a rendered page. This was the deliberate, low-risk choice
+for PR 5 itself (reusing `OpenEngineLogButton_Click`'s own existing
+notepad.exe pattern rather than building a new viewer), not an
+oversight - but it is not what a 1.0 release should ship as the final
+experience for a feature meant to read like a short in-app help
+article.
+
+Before 1.0, consider rendering these as a real formatted page instead
+- `WebView2` is already a dependency (`TerminalControl`'s own Console
+tab already uses it, see `UHP.Desktop.csproj`'s own WebView2
+`PackageReference` and its "Phase 5's own terminal" remarks), so a
+small Markdown-to-HTML pass feeding a second `WebView2` instance (or a
+shared one) is the obvious route rather than adding a different
+rendering technology just for this. Not started - no spike has been
+done on whether a Markdown renderer dependency is worth adding, or
+whether something hand-rolled covers the plain Markdown these 7 files
+actually use (headings, lists, bold, code spans/blocks - no tables or
+images) without one.
