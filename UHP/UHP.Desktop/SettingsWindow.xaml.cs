@@ -7,11 +7,19 @@ public partial class SettingsWindow : Window
 {
     public int RiscvShutdownTimeoutSeconds { get; private set; }
 
-    public SettingsWindow(int currentRiscvShutdownTimeoutSeconds)
+    /// <summary>App-wide "How will you use UHP?" choice (phase 1 PR 4) -
+    /// read back only on OK, same as RiscvShutdownTimeoutSeconds above;
+    /// Cancel leaves AppSettings.UiMode untouched.</summary>
+    public UiMode SelectedUiMode { get; private set; }
+
+    public SettingsWindow(int currentRiscvShutdownTimeoutSeconds, UiMode currentUiMode)
     {
         InitializeComponent();
         RiscvShutdownTimeoutSeconds = currentRiscvShutdownTimeoutSeconds;
         RiscvShutdownTimeoutBox.Text = currentRiscvShutdownTimeoutSeconds.ToString();
+        SelectedUiMode = currentUiMode;
+        ClassicModeRadio.IsChecked = currentUiMode == UiMode.Classic;
+        DevelopmentModeRadio.IsChecked = currentUiMode == UiMode.Development;
         VersionText.Text = AppVersion.DisplayString;
     }
 
@@ -27,6 +35,7 @@ public partial class SettingsWindow : Window
         if (int.TryParse(timeoutText, out var timeoutSeconds) && timeoutSeconds > 0)
         {
             RiscvShutdownTimeoutSeconds = timeoutSeconds;
+            SelectedUiMode = DevelopmentModeRadio.IsChecked == true ? UiMode.Development : UiMode.Classic;
             DialogResult = true;
         }
         else

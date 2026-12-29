@@ -212,6 +212,27 @@ placeholder:
   "virt" (QEMU has no default machine for riscv64, same as aarch64),
   and defaults Display to the in-app serial console unless already
   changed by hand.
+- A first-launch **"How will you use UHP?"** choice - **Classic virtual
+  machines** or **Development (kernel, bare-metal, UEFI, debugging)** -
+  changeable anytime from the gear icon (Settings). Classic mode hides
+  the Networking/Engines navigator nodes and collapses the New
+  Environment wizard to just the "Operating system" card plus a "More
+  options..." link to the other three; for a Classic-editor ("Operating
+  system") Environment specifically, it also hides that Environment's
+  own Monitor tab and the Summary General card's Config file row. A
+  Developer-kind Environment (Kernel/bootloader, Bare-metal, UEFI
+  development) always keeps its full detail page, Monitor/GDB tab
+  included, regardless of the app-wide mode. An existing install with
+  no mode saved yet defaults to Development instead of a blind Classic
+  default if it already has a Developer-kind Environment. The Summary
+  General card's "Guest state (QMP)" row is also removed outright, in
+  both modes - the running-state tile row already shows the same value
+  as its own "Guest Detail (QMP)" tile.
+- Power On and New Environment now show a clear, actionable message
+  when the chosen Environment's engine (QEMU or riscv-emu) isn't
+  installed or found at its configured path, in both modes - Power On
+  refuses outright; New Environment just warns, since the Environment
+  can still be configured while the engine install is fixed.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway

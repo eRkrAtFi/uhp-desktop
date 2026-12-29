@@ -49,9 +49,29 @@ public partial class NewEnvironmentTypeWindow : Window
     /// display text, deliberately.</summary>
     public string SuggestedBaseName { get; private set; } = "New Environment";
 
-    public NewEnvironmentTypeWindow()
+    /// <param name="classicMode">True for AppSettings.UiMode.Classic -
+    /// collapses the wizard to just the "Operating system" card plus a
+    /// "More options..." link (vision/ROADMAP-1.0.md goal 5); false (the
+    /// default, used by every call site before this parameter existed)
+    /// shows all four cards from the start.</param>
+    public NewEnvironmentTypeWindow(bool classicMode = false)
     {
         InitializeComponent();
+        if (classicMode)
+        {
+            KernelBootloaderButton.Visibility = Visibility.Collapsed;
+            BareMetalButton.Visibility = Visibility.Collapsed;
+            UefiDevelopmentButton.Visibility = Visibility.Collapsed;
+            MoreOptionsButton.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void MoreOptionsButton_Click(object sender, RoutedEventArgs e)
+    {
+        KernelBootloaderButton.Visibility = Visibility.Visible;
+        BareMetalButton.Visibility = Visibility.Visible;
+        UefiDevelopmentButton.Visibility = Visibility.Visible;
+        MoreOptionsButton.Visibility = Visibility.Collapsed;
     }
 
     private void OperatingSystemButton_Click(object sender, RoutedEventArgs e)

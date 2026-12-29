@@ -69,6 +69,7 @@ public partial class MainWindow : Window
         VirtualMachinesNode.IsSelected = true;
 
         _settings = AppSettings.Load();
+        ApplyUiMode();
         RestoreColumnWidths();
         // A VM's process exiting without this window's own Power On/Shut
         // Down/Force Stop handlers having asked for it (closing a QEMU
@@ -154,6 +155,28 @@ public partial class MainWindow : Window
     private void MainWindow_OnContentRendered(object? sender, EventArgs e)
     {
         ContentRendered -= MainWindow_OnContentRendered;
+
+        // First-run (or an existing install with no UiMode saved yet) -
+        // "How will you use UHP?" (phase 1 PR 4, vision/ROADMAP-1.0.md
+        // goal 5). LoadVms() already ran in the constructor, so
+        // UiModeRules.DefaultFor sees every real Environment this install
+        // already has, not an empty list - an install that already has a
+        // Developer-kind Environment gets Development pre-selected, not a
+        // blind Classic default. Closing the dialog without clicking
+        // Continue (the window's own title-bar X) leaves UiMode unset -
+        // this just asks again next launch, same as never having
+        // answered at all.
+        if (_settings.UiMode == null)
+        {
+            var defaultMode = UiModeRules.DefaultFor(_items.Select(i => i.Config));
+            var modeDialog = new FirstRunModeWindow(defaultMode) { Owner = this };
+            if (modeDialog.ShowDialog() == true)
+            {
+                _settings.UiMode = modeDialog.SelectedMode;
+                _settings.Save();
+                ApplyUiMode();
+            }
+        }
 
         // Ask, rather than silently copying (including every disk image,
         // which the old behavior did) - see AppPaths.HasUnimportedLegacyData's
@@ -601,10 +624,27 @@ public partial class MainWindow : Window
         return node as T;
     }
 
-    private void NewButton_Click(object sender, RoutedEventArgs e)
+    private async void NewButton_Click(object sender, RoutedEventArgs e)
     {
-        var kindDialog = new NewEnvironmentTypeWindow { Owner = this };
+        var kindDialog = new NewEnvironmentTypeWindow(_settings.UiMode == UiMode.Classic) { Owner = this };
         if (kindDialog.ShowDialog() != true) return;
+
+        // Missing/unfound engine (vision/ROADMAP-1.0.md goal 5): warn
+        // right away, but non-blocking - the chosen template's own engine
+        // not being installed yet doesn't stop the user from configuring
+        // this Environment now and fixing the engine install before the
+        // first Power On, which is where EngineStatus.NotFound is
+        // checked again, this time blocking (see StartButton_Click).
+        var engineStatuses = await _vmService.GetEngineStatusesAsync(_settings);
+        var newEngineStatus = engineStatuses.FirstOrDefault(s => s.EngineId == kindDialog.SelectedEngineId);
+        if (newEngineStatus?.Status == EngineStatus.NotFound)
+        {
+            ConfirmDialog.ShowNotice(this,
+                $"{newEngineStatus.DisplayName} was not found at \"{newEngineStatus.Path}\". " +
+                $"You can still configure this Environment, but it won't Power On until {newEngineStatus.DisplayName} is installed there, " +
+                "or its path is changed on the Engines page (switch to Development mode from the gear icon -> Settings first if Engines isn't shown in the navigator).",
+                "Engine not found");
+        }
 
         var vm = _vmService.CreateDraft(kindDialog.SelectedEngineId);
         vm.EditorKind = kindDialog.SelectedEditorKind;
@@ -773,6 +813,22 @@ public partial class MainWindow : Window
     {
         var item = SelectedItem;
         if (item == null) return;
+
+        // Missing/unfound engine (vision/ROADMAP-1.0.md goal 5): blocks
+        // here, before StartAsync even tries - checked proactively
+        // instead of just letting StartAsync's own "No qemu-system-...
+        // found" StartResult surface silently into Recent Tasks only
+        // (which a newcomer has no reason to look at), in both UiModes.
+        var engineStatuses = await _vmService.GetEngineStatusesAsync(_settings);
+        var engineStatus = engineStatuses.FirstOrDefault(s => s.EngineId == item.Config.EngineId);
+        if (engineStatus?.Status == EngineStatus.NotFound)
+        {
+            ConfirmDialog.ShowNotice(this,
+                $"{engineStatus.DisplayName} was not found at \"{engineStatus.Path}\". " +
+                $"Install it there, or change its path on the Engines page (switch to Development mode from the gear icon -> Settings first if Engines isn't shown in the navigator).",
+                "Engine not found");
+            return;
+        }
 
         // StartAsync claims VmService's own per-VM "action in progress"
         // guard synchronously, before its first await - by the time this
@@ -991,12 +1047,50 @@ public partial class MainWindow : Window
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new SettingsWindow(_settings.RiscvShutdownTimeoutSeconds) { Owner = this };
+        var dialog = new SettingsWindow(_settings.RiscvShutdownTimeoutSeconds, _settings.UiMode ?? UiMode.Classic) { Owner = this };
         if (dialog.ShowDialog() == true)
         {
             _settings.RiscvShutdownTimeoutSeconds = dialog.RiscvShutdownTimeoutSeconds;
+            _settings.UiMode = dialog.SelectedUiMode;
             _settings.Save();
+            ApplyUiMode();
         }
+    }
+
+    /// <summary>Navigator-wide half of UiMode (phase 1 PR 4,
+    /// vision/ROADMAP-1.0.md goal 5) - Networking/Engines stay hidden in
+    /// Classic mode (both are advanced/engine-specific, per
+    /// FEATURE-AUDIT.md), regardless of which Environment, if any, is
+    /// currently selected. Called once at startup (after _settings loads)
+    /// and again whenever the gear-icon Settings window saves a changed
+    /// mode - never needs the app restarted to take effect.</summary>
+    private void ApplyUiMode()
+    {
+        var hideAdvancedNav = _settings.UiMode == UiMode.Classic;
+        NetworkingNode.Visibility = hideAdvancedNav ? Visibility.Collapsed : Visibility.Visible;
+        EnginesNode.Visibility = hideAdvancedNav ? Visibility.Collapsed : Visibility.Visible;
+        ApplyUiModeToDetailPage(_detailVmId != null ? _items.FirstOrDefault(i => i.Config.Id == _detailVmId) : null);
+    }
+
+    /// <summary>Per-Environment half of UiMode - unlike the Navigator
+    /// nodes above, this depends on the selected VM's own EditorKind too
+    /// (see UiModeRules.HidesAdvancedDetailsFor's own remarks: a
+    /// Developer-kind Environment keeps its full detail page, Monitor/GDB
+    /// tab included, in Classic UiMode). Called from
+    /// NavigatorTree_SelectedItemChanged (a different VM, or none,
+    /// selected) and from ApplyUiMode above (the mode itself just
+    /// changed, for whichever VM is currently shown).</summary>
+    private void ApplyUiModeToDetailPage(VmListItem? vm)
+    {
+        var hideAdvanced = vm != null && UiModeRules.HidesAdvancedDetailsFor(_settings.UiMode, vm.Config.EditorKind);
+        ConfigFileLabel.Visibility = hideAdvanced ? Visibility.Collapsed : Visibility.Visible;
+        ConfigFileValue.Visibility = hideAdvanced ? Visibility.Collapsed : Visibility.Visible;
+        MonitorTabItem.Visibility = hideAdvanced ? Visibility.Collapsed : Visibility.Visible;
+        // A collapsed TabItem does not auto-reselect another one - left
+        // alone, Monitor would stay the WPF-selected tab (just with no
+        // visible header to click back from) if the user was already on
+        // it when this VM's own EditorKind/UiMode combination hides it.
+        if (hideAdvanced && MonitorTabItem.IsSelected) SummaryTabItem.IsSelected = true;
     }
 
     private void RefreshRunStates()
@@ -1442,6 +1536,7 @@ public partial class MainWindow : Window
         {
             VmDetailPage.DataContext = selectedVm;
             VmList.SelectedItem = selectedVm;
+            ApplyUiModeToDetailPage(selectedVm);
             // An immediate draw, so switching to an already-running VM's
             // detail page shows its graph right away rather than waiting
             // for the next ~2s StatsReceived tick - best-effort only

@@ -32,6 +32,13 @@ public class AppSettings
     /// guest that is not going to respond at all.</summary>
     public int RiscvShutdownTimeoutSeconds { get; set; } = 60;
 
+    /// <summary>Null until the first-run "How will you use UHP?" dialog
+    /// has actually been answered once (see UiModeRules/FirstRunModeWindow)
+    /// - an added field with a sensible null default, not a schema-version
+    /// bump, same reasoning EnvironmentConfig.Description's own remarks
+    /// give for the equivalent case there.</summary>
+    public UiMode? UiMode { get; set; }
+
     /// <summary>Remembered DataGrid column widths, keyed "GridName.
     /// ColumnHeader" (e.g. "RecentTasksList.Result") - every resizable
     /// grid's own columns (Environments, Storage, Networking, Recent
