@@ -198,7 +198,9 @@ placeholder:
   editor's own workload-type control to "UEFI app (.efi)" by hand -
   nothing in the wizard itself ever mentioned UEFI. The new card sets
   the whole combination a UEFI application needs (Architecture,
-  Machine type, OVMF firmware), not just the workload type, so the
+  Machine type, OVMF firmware, the in-app serial console display
+  every other real UEFI Environment already uses), not just the
+  workload type, so the
   Developer editor already shows it filled in the moment it opens.
 
 **Does not work yet:**
