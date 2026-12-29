@@ -1612,3 +1612,60 @@ small enough not to hold up #51/#52, recorded here instead.
    not start..." and "Exited: Exit code 1") where one might be enough -
    worth deciding whether the second row adds real information or is
    just noise once the first already explains what happened.
+
+## Known issue: a one-off flake in the UEFI Shell console-reattach SelfTest check
+
+Observed 2026-12-29 on `fix/summary-settings-merges` (phase 1 PR 1 of
+the v1.0 roadmap, commit `815f63d` - a pure `MainWindow.xaml` label/
+layout change plus a `FEATURE-AUDIT.md` correction; nothing in this
+PR touches console capture, the reattach path, or process launch at
+all) while running `UHP/finish.ps1` for the first time on that branch.
+
+Exact failing line:
+
+```
+Live console output flows again through the reconnected (second instance's own) socket: False (expected: True)
+```
+
+Immediately preceding log lines (`Program.cs`'s own
+`TryReattach (second app instance)...`/`...reconnected socket` check,
+see its surrounding comments around line 3166 for what this is
+testing - reattaching a UEFI Shell Environment's console socket after
+a simulated app restart):
+
+```
+uefi-shell (for reattach): StartResult { Outcome = Started, Message = Started. }
+VmProcessManager.PumpAsync: console pump ended via exception after 1492 byte(s) total - IOException: The I/O operation has been aborted because of either a thread exit or an application request...
+TryReattach (second app instance) reconnects a console-mode Environment's own console socket: True (expected: True)
+Live console output flows again through the reconnected (second instance's own) socket: False (expected: True)
+```
+
+So the reconnect itself (`TryReattach` returning `true`) succeeded -
+only the follow-up check (send `"ver"` + Enter over the reconnected
+socket, wait up to 5s for `"UEFI v2."` to appear in the console
+buffer) timed out with no output. Run summary: `435 PASS / 1 FAIL / 0
+KNOWN-FAIL / 0 SKIP`, `finish.ps1 FAILED: 'SelfTest run' exited with
+code 1`. SelfTest's own internal version-embed check earlier in the
+same run reported build time `0.8.0+815f63d.built-20261229-144143Z`
+(~14:41:43 UTC), close to when this failure happened.
+
+An immediate rerun, same commit (`815f63d`), no code changes at all,
+passed clean: `436 PASS / 0 FAIL / 0 KNOWN-FAIL / 0 SKIP`, published
+version `0.8.0+815f63d.built-20261229-150204Z` (~15:02:04 UTC, about
+20 minutes later). Not reproduced a second time since.
+
+Likely the same general class of timing sensitivity this test's own
+surrounding comments already call out by hand (the "Shell's own line
+editor needs a moment to actually settle" `Task.Delay(2000)` right
+after the prompt first appears, and the explicit note that a real app
+restart's OS-level socket teardown is only simulated here via
+`DisconnectConsole`) - this specific run most likely lost the race
+between the second instance's `SendInput` and QEMU's chardev socket
+actually being ready to deliver output again after the reconnect, not
+a correctness bug in the reattach logic itself (`TryReattach` itself
+reported success both times). Flagged here, and as a comment on issue
+#72 (`v1.0: 8. No known data-loss or output-loss bugs; no flaky
+SelfTest checks`) with the same data, rather than silently re-run
+until green and reported fixed - not investigated further in this PR,
+since this PR's own changes cannot have caused it and issue #72 is
+where eliminating SelfTest flakiness like this is actually in scope.
