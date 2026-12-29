@@ -97,7 +97,15 @@ built for.
 |---|---|---|---|---|
 | "Operating system" card | New Environment | Everyone | Opens the Classic editor | Keep |
 | "Kernel / bootloader" card | New Environment | Advanced | Opens the Developer editor, `KernelWorkloadRadio` pre-selected | Keep |
-| "Bare-metal / embedded" card | New Environment | Advanced | Opens the Developer editor, `BareMetalWorkloadRadio` pre-selected - but the UEFI workload radio sits right next to it in the same editor, so this card is also, non-obviously, the only way to create a brand-new UEFI Environment | **Confusing path, not a duplicate feature** - see merges: either add a fourth card or make the UEFI path discoverable from here |
+| "Bare-metal / embedded" card | New Environment | Advanced | Opens the Developer editor, `BareMetalWorkloadRadio` pre-selected - but the UEFI workload radio sits right next to it in the same editor, so this card is also, non-obviously, the only way to create a brand-new UEFI Environment | **Decided (2026-12-29)**: add a fourth card, "UEFI development" ("Run a .efi application directly in UEFI firmware (OVMF): bootloaders, UEFI Shell, firmware experiments.") - see `ROADMAP-1.0.md` goal 5. Not implemented yet; this audit makes no changes itself |
+
+## Recent Tasks panel
+
+| Feature | UI path | For | Overlaps | Suggestion |
+|---|---|---|---|---|
+| Collapsible, resizable history list (Task, Target, Started, Completed, Result) | Bottom of the main window, below the Navigator/content area, every page | Everyone | Result's own color (Running/Failed/Warning) duplicates state already visible elsewhere (the grid's status dot, Summary's own live state) | Keep - this is the one place for a chronological history, the others are current-state-only |
+| Double-click a row → full detail | Recent Tasks panel | Everyone (a long/truncated Target or Result especially) | `RowDetailWindow` is the same generic "full text + copy" dialog the Storage/Networking pages could also use for their own truncated cells, but don't yet | Keep as-is; reusing `RowDetailWindow` elsewhere (if a truncated cell turns up there too) is a possible future consistency improvement, not tracked as a merge here |
+| Hide / Show toggle, user-resizable height (persisted bounds) | Recent Tasks panel header | Everyone | - | Keep |
 
 ## Engine-level feature gaps (confirmed directly against `IEngine.GetConfigSchema`/`EngineCapabilities`, not assumed)
 
@@ -127,64 +135,73 @@ own capabilities genuinely differ, confirmed by reading
 
 ## Proposed merges and simplifications
 
-1. **Summary tab: merge the two near-duplicate hardware summaries.**
-   The stopped-state "configuration" tile row and the "Hardware" card
-   immediately below it both show CPU/Memory/Disk/Network - just
-   differently sized and worded. Fold the tile row into the Hardware
-   card (or vice versa) so a stopped Environment's own hardware
-   appears once, not twice in a row on the same screen.
-2. **Summary tab: merge Engine/Architecture out of "General" into
-   "Hardware" only.** Both cards list Engine and Architecture today;
-   General should keep only what Hardware doesn't already have
+**Decisions (2026-12-29, repo owner):** 1-4, 6, 7, and 8 approved as
+proposed below. 5 approved with a specific resolution (a fourth wizard
+card, not just a description tweak). 9 deferred - low priority, no
+observed bug, revisit later. None of this is implemented yet - see
+`ROADMAP-1.0.md` for the work-order these feed into.
+
+1. **Approved. Summary tab: merge the two near-duplicate hardware
+   summaries.** The stopped-state "configuration" tile row and the
+   "Hardware" card immediately below it both show CPU/Memory/Disk/
+   Network - just differently sized and worded. Fold the tile row
+   into the Hardware card (or vice versa) so a stopped Environment's
+   own hardware appears once, not twice in a row on the same screen.
+2. **Approved. Summary tab: merge Engine/Architecture out of "General"
+   into "Hardware" only.** Both cards list Engine and Architecture
+   today; General should keep only what Hardware doesn't already have
    (Created, Config file, Description, Guest state, UEFI profile +
    Reset button).
-3. **Rename "Edit" to "Settings."** The button/menu item still says
-   "Edit" everywhere (toolbar, detail page, context menu) from the
-   `EnvironmentEditWindow` era; it has opened the Settings tab, not a
-   dialog, since UX-2 PR 4. Purely a label fix - same handler, same
-   behavior.
-4. **Make "Console" always open the same place.** Today, Console from
-   the list can either select the detail page's own Console tab (if a
-   detail page for that VM already exists) or pop open a separate
-   `ConsoleWindow` (if it doesn't) - two different UI shapes for the
-   same button depending on prior navigation state. Decide on one (most
-   likely: always go through the detail page's Console tab, keeping
-   "Pop out" as the one deliberate way to get a second window) and
-   remove the other path.
-5. **Fix the hidden path to a new UEFI Environment.** Today, creating a
-   brand-new UEFI application Environment means picking "Bare-metal /
-   embedded" in the wizard, then switching the Developer editor's own
-   workload-type control to "UEFI app (.efi)" before the first Save -
-   nothing in the wizard itself mentions this. Either give UEFI its own
-   fourth wizard card (closer to the original mockup, which had one),
-   or add a line to the "Bare-metal / embedded" card's own description
-   mentioning UEFI is reachable from there too.
-6. **Unify Developer editor's command preview with the real argument
-   builder**, per `vision/NEXT.md`'s own open item - today it's a
-   second, hand-maintained reconstruction that can silently drift from
-   what `VmProcessManager`/`RiscvEmuProcessManager` actually launch.
-   Needs `BuildArguments`'s pure argument-construction logic split from
-   its side-effecting UEFI-state I/O first (see that open item for the
-   exact shape).
-7. **Unify Save-time and Power-On-time validation.** `vision/NEXT.md`'s
-   own "manual test feedback on #50" item 2: a Machine type the editor
-   accepts at Save can still be rejected by `VmProcessManager`'s own
-   start-time check (e.g. an OVMF profile paired with a non-`q35`
-   Machine type) - two independent validation paths that can disagree.
-   Same root cause as item 6: logic duplicated between the UI layer and
-   the engine.
-8. **Clarify "App trash" vs. the Windows Recycle Bin in its own UI.**
-   The Storage page's "App trash" card and the real Recycle Bin are
-   two different fallback destinations for a deleted file, and nothing
-   on that card currently says so - a one-line hint ("separate from
-   the Windows Recycle Bin - used when it isn't available") would
+3. **Approved. Rename "Edit" to "Settings."** The button/menu item
+   still says "Edit" everywhere (toolbar, detail page, context menu)
+   from the `EnvironmentEditWindow` era; it has opened the Settings
+   tab, not a dialog, since UX-2 PR 4. Purely a label fix - same
+   handler, same behavior.
+4. **Approved. Make "Console" always open the same place.** Today,
+   Console from the list can either select the detail page's own
+   Console tab (if a detail page for that VM already exists) or pop
+   open a separate `ConsoleWindow` (if it doesn't) - two different UI
+   shapes for the same button depending on prior navigation state.
+   Decide on one (most likely: always go through the detail page's
+   Console tab, keeping "Pop out" as the one deliberate way to get a
+   second window) and remove the other path.
+5. **Approved, with a specific resolution: a fourth wizard card.**
+   Today, creating a brand-new UEFI application Environment means
+   picking "Bare-metal / embedded" in the wizard, then switching the
+   Developer editor's own workload-type control to "UEFI app (.efi)"
+   before the first Save - nothing in the wizard itself mentions this.
+   **Decided (2026-12-29): add a fourth card, "UEFI development"**
+   ("Run a .efi application directly in UEFI firmware (OVMF):
+   bootloaders, UEFI Shell, firmware experiments.") - not the
+   lighter-weight alternative (a description tweak on the existing
+   "Bare-metal / embedded" card) this item originally offered as a
+   fallback.
+6. **Approved. Unify Developer editor's command preview with the real
+   argument builder**, per `vision/NEXT.md`'s own open item - today
+   it's a second, hand-maintained reconstruction that can silently
+   drift from what `VmProcessManager`/`RiscvEmuProcessManager`
+   actually launch. Needs `BuildArguments`'s pure argument-construction
+   logic split from its side-effecting UEFI-state I/O first (see that
+   open item for the exact shape).
+7. **Approved. Unify Save-time and Power-On-time validation.**
+   `vision/NEXT.md`'s own "manual test feedback on #50" item 2: a
+   Machine type the editor accepts at Save can still be rejected by
+   `VmProcessManager`'s own start-time check (e.g. an OVMF profile
+   paired with a non-`q35` Machine type) - two independent validation
+   paths that can disagree. Same root cause as item 6: logic
+   duplicated between the UI layer and the engine.
+8. **Approved. Clarify "App trash" vs. the Windows Recycle Bin in its
+   own UI.** The Storage page's "App trash" card and the real Recycle
+   Bin are two different fallback destinations for a deleted file, and
+   nothing on that card currently says so - a one-line hint ("separate
+   from the Windows Recycle Bin - used when it isn't available") would
    prevent a user from thinking "Empty" here empties their actual
    Recycle Bin, or vice versa.
-9. **Not a merge, but worth deciding alongside the above**: whether
-   `EnginesPage`'s per-engine "Environments" count and the
-   Host/Summary "Running/Total" count should be pulled into one shared
-   small component, since both are "how many Environments are in state
-   X" counters computed slightly differently today
-   (`VmService.GetEngineStatusesAsync` vs. the Host page's own
-   `RefreshHostPage`/`RefreshSummary`). Low priority - no observed bug,
-   just duplicated counting logic.
+9. **Deferred (low priority).** Not a merge, but worth deciding
+   alongside the above: whether `EnginesPage`'s per-engine
+   "Environments" count and the Host/Summary "Running/Total" count
+   should be pulled into one shared small component, since both are
+   "how many Environments are in state X" counters computed slightly
+   differently today (`VmService.GetEngineStatusesAsync` vs. the Host
+   page's own `RefreshHostPage`/`RefreshSummary`). No observed bug,
+   just duplicated counting logic - revisit later, not blocking v1.0.

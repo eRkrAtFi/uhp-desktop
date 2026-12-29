@@ -58,10 +58,30 @@ equivalents. Not in scope: riscv-emu (its disk format is always flat
 real engine capability gap, not an oversight to "fix" later) or a
 `raw`-backed QEMU Environment (same reason).
 
+**Open decision - NVRAM for UEFI Environments**: QMP's own
+`snapshot-save` (a live, running-VM snapshot via `savevm`) requires
+every writable disk attached to the VM to itself support internal
+snapshots - and a UEFI Environment's NVRAM variable store (the `.fd`
+file `Firmware.UefiProfile` points at) is always flat `raw`, the same
+capability gap as a `raw`-backed main disk. Two ways to resolve this,
+not decided yet:
+1. Convert the NVRAM store to `qcow2` too, so a live snapshot can
+   cover it the normal way; or
+2. Restrict snapshotting to stopped UEFI Environments only (NVRAM is
+   then just copied as a plain file alongside the disk snapshot,
+   never needing live internal-snapshot support).
+**Resolved when**: one of the two is chosen and documented here (or
+in `EngineCapabilities`'s own doc comment for `SupportsSnapshots`),
+with a reason - before any snapshot UI ships for a UEFI Environment,
+not discovered as a bug after it does.
+
 **Done when**:
 - A running or stopped QEMU Environment on a `qcow2` disk can take a
   named snapshot, list its existing snapshots, restore one, and delete
   one - all from the UI, not just a `qemu-img` command typed by hand.
+- The NVRAM open decision above is resolved, and a UEFI Environment's
+  snapshot behavior matches whichever option was chosen - not silently
+  broken or silently excluded.
 - `EngineCapabilities` gains a `SupportsSnapshots` flag so the UI can
   hide this entirely for riscv-emu and for a `raw`-backed QEMU
   Environment, rather than offering it and failing.
@@ -70,7 +90,8 @@ real engine capability gap, not an oversight to "fix" later) or a
   with the disk - decided and documented, not left as whatever happens
   to occur).
 - `UHP.SelfTest` covers create/list/restore/delete, including the "not
-  supported for this disk format/engine" case.
+  supported for this disk format/engine" case and a UEFI Environment's
+  NVRAM behavior.
 
 ## 3. Networking: port forwarding (hostfwd)
 
@@ -106,6 +127,17 @@ back. Distinct from the existing, one-time legacy-data import
 layout specifically) - this is a general, repeatable, per-Environment
 feature.
 
+**Security**: an imported Environment can carry QEMU `Workload.ExtraArgs`
+that write to arbitrary files on the importing machine (e.g. `-chardev
+file,path=...`, `-pflash file=...`) - a config file handed over by
+someone else is not inherently trustworthy input. Before the first
+Power On of a freshly-imported Environment, show the imported Extra
+arguments explicitly and require the user to review/confirm them (not
+a generic one-time "this came from outside" notice that doesn't
+actually show what they're agreeing to) - the same spirit as a browser
+warning before running a downloaded executable, specific enough to
+actually inform the decision.
+
 **Done when**:
 - Export produces one file (a reasonable container - plausibly a zip
   of the Environment's own JSON config plus, as a clearly-labeled
@@ -120,6 +152,10 @@ feature.
   is handled the same way New Environment's own naming already is
   (`VmService.SuggestEnvironmentName`/`IsNameTaken`), not two
   Environments secretly sharing one name.
+- The Extra-arguments review/confirm step above exists and actually
+  blocks the first Power On of an imported Environment until
+  confirmed - verified by importing one with a file-writing Extra
+  argument and confirming Power On is blocked until reviewed.
 - `UHP.SelfTest` covers export-then-import round-tripping for at least
   one Environment per engine.
 
@@ -142,19 +178,46 @@ OS-installing newcomer wouldn't already expect, and everything else
 should be one click away (an 'advanced' toggle, a Developer template,
 a Settings tab), not three."
 
+**Mode selection** (new, 2026-12-29): on first launch, UHP asks "How
+will you use UHP?" with two choices - "Classic virtual machines" or
+"Development (kernel, bare-metal, UEFI, debugging)". The choice is
+saved and can be changed later from Settings.
+
+- **Classic mode**: the Navigator shows only Environments, Storage,
+  and Host - Networking and Engines stay hidden (both are advanced/
+  engine-specific today, per `FEATURE-AUDIT.md`). The detail page has
+  Summary/Console/Settings only, no Monitor tab. Summary's General
+  card omits Config file and Guest state. The New Environment wizard
+  shows only the "Operating system" card, plus an unobtrusive "More
+  options..." - either switches to Development mode outright, or
+  reveals the other cards without changing the saved mode (an
+  implementation choice to make when this is actually built, not
+  decided here; either way keeps "advanced is one click away," just at
+  a different scope).
+- **Development mode**: everything as it is today, plus the new
+  fourth "UEFI development" wizard card decided in `FEATURE-AUDIT.md`
+  item 5.
+
 **Done when**:
 - Every merge/fix in `FEATURE-AUDIT.md`'s own "Proposed merges and
   simplifications" section is either applied or explicitly rejected
-  with a reason (not silently dropped).
-- A newcomer's first "install an OS from an ISO" Environment touches
-  only the Classic editor's non-advanced fields - confirmed by an
-  actual manual run-through, not just by reading the form.
+  with a reason (not silently dropped), including the fourth "UEFI
+  development" wizard card from item 5.
+- The first-launch mode question exists, the choice persists, is
+  changeable from Settings, and Classic mode actually hides what's
+  listed above (Networking/Engines nodes, Monitor tab, Config
+  file/Guest state, the three non-Operating-system wizard cards) -
+  confirmed by actually running the app, not just by reading the code.
+- **Newcomer test**: someone other than whoever implemented this -
+  a colleague, not the author - creates their first VM from an ISO
+  unaided. This is the real "done," not a re-reading of the form by
+  whoever built it.
 - Every advanced/developer-only feature already in the app today
   (GDB, UEFI firmware overrides, extra arguments, machine type,
   accelerator override, engine log, command preview) remains reachable
-  within the Developer template or an "advanced" toggle - "easy to
-  find" means never more than one extra click from where it naturally
-  belongs, not removed.
+  within Development mode's Developer template or an "advanced"
+  toggle - "easy to find" means never more than one extra click from
+  where it naturally belongs, not removed.
 
 ## 6. Feature revision: merge duplicates, document everything
 
@@ -170,9 +233,12 @@ describes but was deferred out of UX-2 PR 4.
 - `docs/` has real, short (a few paragraphs each) content for at least:
   choosing an engine, bare-metal workloads, kernel/bootloader
   workloads, UEFI applications, debugging with GDB/LLDB - the exact
-  topic list `Developer.dc.html`'s own mockup already specified.
+  topic list `Developer.dc.html`'s own mockup already specified - plus,
+  for the classic-VM user introduced by goal 5's mode split, at least
+  "Getting started" and "Install Linux or Windows from an ISO."
 - The Developer editor's own "?" links point at this real content, not
-  removed and not pointing at an empty file.
+  removed and not pointing at an empty file; Classic mode's own "?"
+  links (goal 5) point at the newcomer-facing docs above.
 - No feature in the shipped app has zero documentation anywhere (not
   even a one-line docs/ paragraph) once this item is done.
 
@@ -208,13 +274,23 @@ title or body describes actual data loss, output loss, or corruption
 (not a cosmetic/UX issue), and eliminate every SelfTest check that is
 currently flaky (fails intermittently without a real product bug
 behind it) or was ever quarantined with `CheckKnownFail`/an equivalent
-mechanism.
+mechanism. Includes riscv-emu's own console-on-reattach gap (stdio
+pipes, not a socket like QEMU's own TCP console) - a running
+riscv-emu guest's console output is permanently lost the moment UHP
+itself restarts or reattaches, which is real output loss, not a UX
+nit.
 
 **Done when**:
 - `vision/NEXT.md` has no open "Known issue" describing data loss,
   output loss, or corruption - each either has a linked, merged fix,
   or has been re-investigated and confirmed not to be real (with that
   conclusion recorded, not just the item deleted).
+- riscv-emu's console survives a UHP restart/reattach the same way
+  QEMU's already does - concretely, `RiscvEmuProcessManager` talks to
+  the running guest over a socket (the same shape as QEMU's own
+  console channel) instead of the stdio pipes it uses today, and
+  `ConsoleAvailability.NoLiveConsole` is no longer reported for a
+  still-running riscv-emu guest after a reattach.
 - `UHP.SelfTest` has zero `KNOWN-FAIL`/`SKIP` results on a normal run,
   and zero checks that have ever needed a retry loop to pass
   reliably in CI.
@@ -337,3 +413,26 @@ each split into several issues once actually scoped into PRs, the same
 way UX-2 split into 4 PRs during planning rather than shipping as one.
 No issues are created yet - this is something to decide together once
 the audit above has been reviewed, per the user's own instruction.
+
+## Suggested order of work (repo owner, 2026-12-29)
+
+1. **5 + 6** (simple/Development mode split, and the feature-merge +
+   documentation it depends on) - the frontend reshuffle every other
+   goal's own UI surface (wizard cards, Settings tab, docs links)
+   should land on top of, not be reworked around later.
+2. **7 + 8** (stable/migration-tested data format, and no known data-
+   loss/output-loss bugs incl. riscv-emu's console-reattach fix) -
+   closing these out before adding more config-shape-touching features
+   (snapshots, export/import) means those features are built against
+   a format and a reliability bar that's already settled, not one
+   still moving underneath them.
+3. **2, 3, 4** (QEMU snapshots, port forwarding, Environment export/
+   import) - the three concrete new capabilities, once the ground
+   under them (order 1-2 above) is stable.
+4. **1 and 9** (VirtualBox third engine; visibility) run in parallel -
+   the engine is the largest single effort and doesn't block or get
+   blocked by anything else left, and visibility work (README,
+   screenshots, GitHub Pages) can proceed independently alongside it.
+5. **11 and 10** (riscv-emu Linux packaging; UEFI TtyTerm/reattach
+   root-cause fix) last - both are self-contained and don't gate
+   anything else in this list.
