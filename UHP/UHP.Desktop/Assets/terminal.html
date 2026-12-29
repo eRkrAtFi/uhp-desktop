@@ -68,7 +68,15 @@
     scrollback: 10000,
     fontFamily: "Consolas, monospace",
     fontSize: 13,
-    theme: { background: "#0c0c0c", foreground: "#d0d0d0" },
+    // black matches the terminal's own background exactly - xterm.js's
+    // own default theme black (#2e3436) is a dark gray, not actual
+    // black, so a guest's own ESC[40m ("set background to black", e.g.
+    // UEFI Shell error/status lines) used to show up as a visibly
+    // lighter gray stripe against this background instead of blending
+    // into it. brightBlack is left at xterm.js's own default - ANSI's
+    // bright-black/"gray" is deliberately distinct from true black,
+    // not the same bug.
+    theme: { background: "#0c0c0c", foreground: "#d0d0d0", black: "#0c0c0c" },
     // This control is read-only (no cursor/input) when used as the detail
     // page's own console preview - set via one query-string flag so the
     // same terminal.html serves both (see TerminalControl's own remarks).

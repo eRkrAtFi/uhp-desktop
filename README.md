@@ -30,7 +30,10 @@ a real UEFI (OVMF) Environment - a .efi application auto-boots from a
 virtual FAT disk, or an actual UEFI Shell with none configured, each
 Environment's own NVRAM persisting across restarts until explicitly
 reset (roadmap item 4 - see [Vision](#vision) below); a real terminal
-console (xterm.js - colors, cursor movement, Ctrl+C, copy/paste), now
+console (xterm.js - colors, cursor movement, Ctrl+C, copy/paste; the
+theme's own `black` matches the terminal's own background exactly, so
+a guest's own `ESC[40m` no longer shows up as a visibly lighter gray
+stripe - confirmed on a UEFI Shell Environment), now
 over a TCP socket QEMU itself keeps listening on rather than this
 app's own stdio pipe (the UEFI work above surfaced a real, Windows-
 specific bug in the old pipe: a bare CR/LF byte never reached the
