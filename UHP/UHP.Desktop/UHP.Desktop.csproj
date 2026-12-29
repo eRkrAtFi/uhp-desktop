@@ -156,4 +156,16 @@
     <None Include="Assets\xterm\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Phase 1 PR 5's own guide content (vision/ROADMAP-1.0.md goal 6):
+       the repo-root docs\*.md files are the single source for both a
+       person browsing the repo on GitHub and the app's own "?" guide
+       links (GuideLinks.Open, DeveloperEditor/ClassicEditor) - LinkBase
+       flattens them into a plain "docs" folder next to the built .exe,
+       the same AppContext.BaseDirectory-relative layout TerminalControl
+       already uses for Assets\, rather than keeping the ..\..\ source
+       layout in the output. -->
+  <ItemGroup>
+    <None Include="..\..\docs\*.md" CopyToOutputDirectory="PreserveNewest" LinkBase="docs" />
+  </ItemGroup>
+
 </Project>

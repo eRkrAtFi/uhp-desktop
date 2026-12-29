@@ -118,6 +118,9 @@ public partial class ClassicEditor : UserControl
         AdvancedToggleLabel.Text = show ? "Hide advanced" : "Show advanced";
     }
 
+    private void GettingStartedGuideLink_Click(object sender, RoutedEventArgs e) => GuideLinks.Open(this, "getting-started.md");
+    private void InstallFromIsoGuideLink_Click(object sender, RoutedEventArgs e) => GuideLinks.Open(this, "install-os-from-iso.md");
+
     private void IsoBrowseButton_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog { Filter = "ISO images (*.iso)|*.iso|All files (*.*)|*.*", FileName = IsoBox.Text };

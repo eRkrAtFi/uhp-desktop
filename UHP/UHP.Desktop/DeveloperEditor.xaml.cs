@@ -41,6 +41,7 @@ public partial class DeveloperEditor : UserControl
     private readonly AppSettings _settings;
     private readonly IVmService _vmService;
     private bool _initialized;
+    private string _workloadGuideFile = "kernel-bootloader-workloads.md";
 
     // Remembers each engine's own last-used Architecture across a
     // live EngineCombo switch - DeveloperEditorModel.ArchitectureForEngine
@@ -387,6 +388,13 @@ public partial class DeveloperEditor : UserControl
         FirmwarePathPanel.Visibility = uefiSelected ? Visibility.Collapsed : Visibility.Visible;
         UefiCodePanel.Visibility = uefiSelected ? Visibility.Visible : Visibility.Collapsed;
         UefiVarsPanel.Visibility = uefiSelected ? Visibility.Visible : Visibility.Collapsed;
+
+        (WorkloadGuideLink.Content, _workloadGuideFile) = kind switch
+        {
+            WorkloadKind.BareMetalElf => ("? Bare-metal workloads", "bare-metal-workloads.md"),
+            WorkloadKind.UefiApplication => ("? UEFI applications", "uefi-applications.md"),
+            _ => ("? Kernel and bootloader workloads", "kernel-bootloader-workloads.md"),
+        };
     }
 
     /// <summary>Whether this Environment is actually configured for
@@ -578,6 +586,13 @@ public partial class DeveloperEditor : UserControl
             .Where(line => line.Length > 0));
         Clipboard.SetText(singleLine);
     }
+
+    private void ChoosingAnEngineGuideLink_Click(object sender, RoutedEventArgs e) => GuideLinks.Open(this, "choosing-an-engine.md");
+    private void WorkloadGuideLink_Click(object sender, RoutedEventArgs e) => GuideLinks.Open(this, _workloadGuideFile);
+    private void DebuggingGuideLink_Click(object sender, RoutedEventArgs e) => GuideLinks.Open(this, "debugging-gdb-lldb.md");
+    private void BareMetalGuideLink_Click(object sender, RoutedEventArgs e) => GuideLinks.Open(this, "bare-metal-workloads.md");
+    private void KernelBootloaderGuideLink_Click(object sender, RoutedEventArgs e) => GuideLinks.Open(this, "kernel-bootloader-workloads.md");
+    private void UefiGuideLink_Click(object sender, RoutedEventArgs e) => GuideLinks.Open(this, "uefi-applications.md");
 
     public bool TryApply()
     {

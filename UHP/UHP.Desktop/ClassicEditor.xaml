@@ -63,10 +63,26 @@
             <Setter Property="Margin" Value="0,4,0,0"/>
             <Setter Property="Visibility" Value="Collapsed"/>
         </Style>
+        <!-- Same plain-text-link look as DeveloperEditor's own
+             InlineGuideLink/GuideListLink (no mockup exists for this -
+             Classic.dc.html predates the UiMode split - so this is a new,
+             minimal placement rather than one lifted from a mockup). -->
+        <Style x:Key="ClassicGuideLink" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
     </UserControl.Resources>
 
     <StackPanel Margin="4" MaxWidth="560">
-        <TextBlock Text="Basic settings" FontSize="18" FontWeight="Bold" Margin="0,0,0,16"/>
+        <TextBlock Text="Basic settings" FontSize="18" FontWeight="Bold" Margin="0,0,0,4"/>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
+            <Button Content="? Getting started" Click="GettingStartedGuideLink_Click" Style="{StaticResource ClassicGuideLink}"/>
+            <Button Content="? Install Linux or Windows from an ISO" Click="InstallFromIsoGuideLink_Click" Style="{StaticResource ClassicGuideLink}" Margin="16,0,0,0"/>
+        </StackPanel>
 
         <StackPanel Margin="0,0,0,14">
             <TextBlock Text="Name" Style="{StaticResource FieldLabel2}"/>

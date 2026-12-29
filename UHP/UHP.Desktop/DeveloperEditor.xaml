@@ -80,6 +80,28 @@
             <Setter Property="Margin" Value="0,4,0,0"/>
             <Setter Property="Visibility" Value="Collapsed"/>
         </Style>
+        <!-- "?" guide links (vision/ux-design/Developer.dc.html's own
+             inline section-header links and "Guides" box) - a Button
+             rather than a Hyperlink so GuideLinks.Open's single click
+             handler shape matches every other Button_Click in this file,
+             styled to look like a plain text link (same Transparent/
+             BorderThickness="0"/Accent-foreground trio
+             NewEnvironmentTypeWindow's own MoreOptionsButton already
+             uses for this). -->
+        <Style x:Key="InlineGuideLink" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="GuideListLink" TargetType="Button" BasedOn="{StaticResource InlineGuideLink}">
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Margin" Value="0,6,0,0"/>
+        </Style>
     </UserControl.Resources>
 
     <Grid Margin="4">
@@ -117,7 +139,11 @@
             </Border>
 
             <StackPanel Margin="0,0,0,18">
-                <TextBlock Text="Platform" Style="{StaticResource SectionHeading}"/>
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Platform" Style="{StaticResource SectionHeading}" Margin="0" Grid.Column="0"/>
+                    <Button Grid.Column="1" Content="? Choosing an engine" Click="ChoosingAnEngineGuideLink_Click" Style="{StaticResource InlineGuideLink}"/>
+                </Grid>
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
@@ -173,7 +199,11 @@
             </StackPanel>
 
             <StackPanel Margin="0,0,0,18">
-                <TextBlock Text="Workload" Style="{StaticResource SectionHeading}"/>
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Workload" Style="{StaticResource SectionHeading}" Margin="0" Grid.Column="0"/>
+                    <Button x:Name="WorkloadGuideLink" Grid.Column="1" Click="WorkloadGuideLink_Click" Style="{StaticResource InlineGuideLink}"/>
+                </Grid>
 
                 <StackPanel x:Name="ElfPanel" Margin="0,0,0,10">
                     <TextBlock Text="Bare-metal ELF" Style="{StaticResource FieldLabel3}"/>
@@ -308,7 +338,11 @@
             </StackPanel>
 
             <StackPanel Margin="0,0,0,18">
-                <TextBlock Text="Debug" Style="{StaticResource SectionHeading}"/>
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Debug" Style="{StaticResource SectionHeading}" Margin="0" Grid.Column="0"/>
+                    <Button Grid.Column="1" Content="? Debugging with GDB / LLDB" Click="DebuggingGuideLink_Click" Style="{StaticResource InlineGuideLink}"/>
+                </Grid>
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0">
@@ -351,6 +385,16 @@
                 <TextBlock x:Name="CommandPreviewText" FontFamily="Consolas" FontSize="11.5" Foreground="#D5DBE5" TextWrapping="Wrap"/>
             </Border>
             <TextBlock Text="Read-only, best-effort preview - the actual process is launched with real port numbers assigned at Start time (shown here as &lt;auto&gt;)." Style="{StaticResource HintText3}"/>
+
+            <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock Text="Guides" FontWeight="SemiBold" Margin="0,0,0,2"/>
+                    <Button Content="Bare-metal workloads" Click="BareMetalGuideLink_Click" Style="{StaticResource GuideListLink}"/>
+                    <Button Content="Kernel and bootloader workloads" Click="KernelBootloaderGuideLink_Click" Style="{StaticResource GuideListLink}"/>
+                    <Button Content="UEFI applications and NVRAM" Click="UefiGuideLink_Click" Style="{StaticResource GuideListLink}"/>
+                    <Button Content="Debugging with GDB / LLDB" Click="DebuggingGuideLink_Click" Style="{StaticResource GuideListLink}"/>
+                </StackPanel>
+            </Border>
         </StackPanel>
     </Grid>
 </UserControl>
