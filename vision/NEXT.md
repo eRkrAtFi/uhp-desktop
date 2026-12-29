@@ -1669,3 +1669,27 @@ SelfTest checks`) with the same data, rather than silently re-run
 until green and reported fixed - not investigated further in this PR,
 since this PR's own changes cannot have caused it and issue #72 is
 where eliminating SelfTest flakiness like this is actually in scope.
+
+## Open item: while running, guest state (QMP) shows twice on the Summary tab
+
+Manual test feedback on #76 (2026-12-29), found right after that PR's
+own General-card fix shipped: the running-state tile row
+(`MainWindow.xaml` ~539-545, `Visibility="{Binding
+Hardware.SupportsGuestDetail, ...}"`) already has its own "Guest
+Detail (QMP)" tile, and the General card's "Guest state (QMP)" row
+(~587-590, now `Visibility="{Binding ShowGuestState, ...}"` as of
+#76) is visible at exactly the same time - both read the same
+`GuestDetail` value, so a running QEMU Environment shows it twice.
+#76's own fix only addressed the *stopped* case (the row used to be
+visible-but-blank then); it did not notice this pre-existing,
+running-state duplication, since hiding the row while stopped was the
+reported bug at the time.
+
+Fix (deliberately deferred to whichever PR next touches this card,
+not done as its own tiny PR): remove the General card's "Guest state
+(QMP)" row entirely (both the label and value `TextBlock`, and the
+now-unused `Grid.RowDefinition` that leaves) - the tile already covers
+this while running, and the row no longer has anything to show while
+stopped either way. `VmListItem.ShowGuestState` would then have no
+remaining caller and can go with it, unless something else grows a
+use for it first.
