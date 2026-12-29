@@ -233,6 +233,14 @@ placeholder:
   installed or found at its configured path, in both modes - Power On
   refuses outright; New Environment just warns, since the Environment
   can still be configured while the engine install is fixed.
+- Real `docs/*.md` guide content - choosing an engine, bare-metal
+  workloads, kernel/bootloader workloads, UEFI applications, debugging
+  with GDB/lldb, getting started, and installing an OS from an ISO -
+  wired to "?" links in both editors: three inline links plus a
+  "Guides" box in the Developer editor (the Workload one switches with
+  whichever workload type is selected), two in the Classic editor.
+  Each link opens its own guide in notepad.exe, with a clear notice
+  instead of a crash if the install is somehow missing that file.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway
