@@ -68,26 +68,6 @@ public partial class MainWindow : Window
         // the app before its window ever appeared. Both fields exist by now.
         VirtualMachinesNode.IsSelected = true;
 
-        // Ask, rather than silently copying (including every disk image,
-        // which the old behavior did) - see AppPaths.HasUnimportedLegacyData's
-        // own remarks for why. Must run before LoadVms() below: if the
-        // user says Import, the copied vms/*.json need to already be in
-        // place for that first LoadVms() to pick them up, not a second,
-        // separate refresh afterward.
-        if (AppPaths.HasUnimportedLegacyData())
-        {
-            var confirmed = ConfirmDialog.ShowYesNo(this,
-                "Found existing UHP data in %APPDATA%. Import it?\n\n" +
-                "Only Environment configurations are imported - disk images are not copied and stay where they already are.",
-                "Import existing data?", isDestructive: false);
-            if (confirmed)
-            {
-                var imported = AppPaths.ImportLegacyConfigs(AppContext.BaseDirectory,
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
-                _vmService.RecordTask("Import", "%APPDATA%", true, $"Imported {imported} Environment configuration(s).");
-            }
-        }
-
         _settings = AppSettings.Load();
         RestoreColumnWidths();
         // A VM's process exiting without this window's own Power On/Shut
@@ -126,11 +106,22 @@ public partial class MainWindow : Window
         });
 
         LoadVms();
-        ReportQuarantinedEnvironmentsIfAny();
         RefreshToolbarState();
         RefreshRecentTasks();
         QemuDirBox.Text = _settings.QemuDir;
         RiscvEmuDirBox.Text = _settings.RiscvEmuDir;
+
+        // Both the "import legacy data" prompt and the quarantine notice
+        // need a real, already-shown window to parent to - WPF's
+        // Window.Owner setter throws "Cannot set Owner property to a
+        // Window that has not been shown previously" for a not-yet-shown
+        // owner, and this constructor still hasn't been Show()n by WPF's
+        // own StartupUri mechanism at this point. ContentRendered is the
+        // first point in this window's own lifecycle where that is true.
+        // Confirmed directly, 2026-12-29: both dialogs crashed the whole
+        // app on startup when called with `this` from here instead (see
+        // fix/quarantine-owner-crash).
+        ContentRendered += MainWindow_OnContentRendered;
 
         // Both fire-and-forget, not awaited, for the same reason
         // ConsolePreviewTerminal.InitializeAsync below already is: must
@@ -153,6 +144,44 @@ public partial class MainWindow : Window
         _ = DetailConsoleTerminal.InitializeAsync();
     }
 
+    /// <summary>Runs once, the first time this window has actually been
+    /// shown (see the ContentRendered subscription above for why this
+    /// can't run from the constructor itself). Unsubscribes immediately -
+    /// ContentRendered is documented to be able to fire more than once in
+    /// some WPF scenarios, and both prompts below are meant to be a
+    /// one-time startup check, not something that could re-show itself
+    /// later in this window's life.</summary>
+    private void MainWindow_OnContentRendered(object? sender, EventArgs e)
+    {
+        ContentRendered -= MainWindow_OnContentRendered;
+
+        // Ask, rather than silently copying (including every disk image,
+        // which the old behavior did) - see AppPaths.HasUnimportedLegacyData's
+        // own remarks for why.
+        if (AppPaths.HasUnimportedLegacyData())
+        {
+            var confirmed = ConfirmDialog.ShowYesNo(this,
+                "Found existing UHP data in %APPDATA%. Import it?\n\n" +
+                "Only Environment configurations are imported - disk images are not copied and stay where they already are.",
+                "Import existing data?", isDestructive: false);
+            if (confirmed)
+            {
+                var imported = AppPaths.ImportLegacyConfigs(AppContext.BaseDirectory,
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+                _vmService.RecordTask("Import", "%APPDATA%", true, $"Imported {imported} Environment configuration(s).");
+                // The constructor's own first LoadVms() ran before these
+                // files existed - reload now so they show up without
+                // requiring a restart. This also refreshes
+                // LastQuarantinedFiles for ReportQuarantinedEnvironmentsIfAny
+                // below, in case one of the imported files needs it too.
+                LoadVms();
+                RefreshToolbarState();
+            }
+        }
+
+        ReportQuarantinedEnvironmentsIfAny();
+    }
+
     /// <summary>fix/migration-quarantine: LoadVms() above just silently
     /// drops whatever IVmService.LastQuarantinedFiles lists - a config
     /// file EnvironmentStore refused to load or migrate (most
@@ -163,7 +192,7 @@ public partial class MainWindow : Window
     /// with no explanation at all. Recorded as a Recent Tasks entry too
     /// (persists past this one dialog) and as a one-time startup notice -
     /// same ConfirmDialog.ShowNotice this window already uses for the
-    /// "import legacy data" prompt a few lines above LoadVms().</summary>
+    /// "import legacy data" prompt in MainWindow_OnContentRendered above.</summary>
     private void ReportQuarantinedEnvironmentsIfAny()
     {
         var quarantined = _vmService.LastQuarantinedFiles;
