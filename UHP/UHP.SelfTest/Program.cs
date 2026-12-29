@@ -88,6 +88,24 @@ static string ThisFilePath([System.Runtime.CompilerServices.CallerFilePath] stri
 
 Console.WriteLine(ProcessJobIsolation.EnableKillOnClose());
 
+// Defense-in-depth for every real QEMU Start this run makes, not just the
+// one fixture already found and fixed by hand (2026-12-29 - a fixture's
+// own Debug.Display field being wrong, for any reason, now or in the
+// future, must fail the run outright rather than silently pop a visible
+// QEMU window and risk the same non-deterministic Job Object cleanup
+// flakiness that window caused). Set once, here, before any scenario
+// runs - VmProcessManager.OnRealArgsBuilt fires with the exact argument
+// list about to reach Process.Start for every VmProcessManager instance
+// this whole process creates, so this one subscription covers the entire
+// file, not just whichever fixture a person happens to think to check.
+var qemuWindowSafetyFailures = new List<string>();
+VmProcessManager.OnRealArgsBuilt = args =>
+{
+    var displayIndex = args.IndexOf("-display");
+    var isHeadless = displayIndex >= 0 && displayIndex + 1 < args.Count && args[displayIndex + 1] == "none";
+    if (!isHeadless) qemuWindowSafetyFailures.Add(string.Join(" ", args));
+};
+
 try
 {
 
@@ -2275,10 +2293,267 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Firmware.UefiProf
         {
             EngineId = "Qemu",
             Platform = new Platform { Architecture = "x86_64", MachineType = "pc", MemoryMB = 128, CpuCores = 1 },
-            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = "nonexistent-code.fd", UefiVarsTemplatePath = "nonexistent-vars.fd" },
+            // ManualOverride=true: a bare UefiProfile with no ManualOverride
+            // and no Workload.Kind=UefiApplication is not a shape any real
+            // Save ever produces (phase 1 PR 2 review feedback, 2026-12-29
+            // - a real, visible QEMU window with "No bootable device"
+            // appeared while finish.ps1 ran). Before PrepareUefiState
+            // shared VmProcessManager.ResolveEffectiveFirmware with the
+            // editors (this PR's own refactor), it trusted this raw
+            // UefiProfile field directly and refused before ever reaching
+            // Process.Start; ResolveEffectiveFirmware derives the
+            // EFFECTIVE profile from ManualOverride/Workload.Kind instead,
+            // and without this flag it resolved to "no UEFI at all" -
+            // skipping the refusal and actually launching
+            // qemu-system-x86_64.exe for real, with no disk/kernel/ELF
+            // attached and Debug.Display left at its GUI default. Setting
+            // ManualOverride=true here models the one realistic way this
+            // combination could exist: a manual Firmware override.
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = "nonexistent-code.fd", UefiVarsTemplatePath = "nonexistent-vars.fd", ManualOverride = true },
+            // Debug.Display="none" too, belt-and-suspenders: every other
+            // fixture anywhere in this file that performs a real
+            // StartAsync/Start explicitly sets a headless Display (or uses
+            // riscv-emu, which has no window concept at all) - this is the
+            // one that did not, and is also the one that just proved why
+            // that matters. SelfTest must never show a QEMU window
+            // regardless of which validation path an Environment happens
+            // to take.
+            Debug = new DebugConfiguration { Display = "none" },
         };
         var uefiMismatchResult = await new VmService().StartAsync(wrongMachineType, new AppSettings { QemuDir = qemuDir });
-        Console.WriteLine($"StartAsync refuses UEFI profile + Machine type != q35: {uefiMismatchResult.Message.Contains("q35")} (actual: {uefiMismatchResult})");
+        // Was a bare Console.WriteLine before this PR - never gated
+        // pass/fail at all, which is exactly how this fixture's own
+        // regression above (StartAsync actually launching instead of
+        // refusing) went completely unnoticed by every PASS/FAIL tally in
+        // this file; only a visible QEMU window made it obvious. Check()
+        // from here on so a future regression here fails the run outright.
+        Check(uefiMismatchResult.Outcome == StartOutcome.Failed && uefiMismatchResult.Message.Contains("q35"), true,
+            "StartAsync refuses UEFI profile + Machine type != q35 - never actually launches qemu-system-x86_64.exe", $" (actual: {uefiMismatchResult})");
+    }
+}
+
+Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/RiscvEmuBoot.Build output for a representative set of Environments, captured before phase 1 PR 2's own argument-builder/validation unification (vision/NEXT.md's command-preview open item) - a future change to any of these lists must be a deliberate, documented one, never a side effect ---");
+{
+    // Calls the real, pure argument-construction logic directly (no
+    // process ever launches) with placeholder ports/paths - real port
+    // allocation (StartAsync) and PrepareUefiState's own file I/O are
+    // both already exercised by this file's many other, real-process
+    // checks elsewhere; this block is only about the resulting argv
+    // shape never drifting unintentionally.
+    bool CheckArgv(List<string> actual, List<string> expected, string label)
+    {
+        var ok = actual.SequenceEqual(expected);
+        if (!ok)
+        {
+            Console.WriteLine($"  actual:   {string.Join(" ", actual)}");
+            Console.WriteLine($"  expected: {string.Join(" ", expected)}");
+        }
+        return Check(ok, true, label);
+    }
+
+    const int GoldenQmpPort = 11111;
+    const int GoldenGdbPort = 22222;
+    const int GoldenConsolePort = 33333;
+    const string GoldenNvramPath = @"C:\fake\nvram.fd";
+    const string GoldenFatBootDir = @"C:\fake\fatboot";
+
+    // BuildArguments always inserts "-gdb ..." right before "-netdev"/
+    // "-nic" (the only two things that can follow it) - inserting there
+    // mechanically, rather than hand-duplicating every fixture's own
+    // expected list a second time with GDB added, is itself part of what
+    // keeps this baseline trustworthy: a transcription slip in one
+    // fixture's base list cannot also silently hide in its GDB variant.
+    List<string> WithQemuGdb(List<string> baseArgs)
+    {
+        var withGdb = new List<string>(baseArgs);
+        var insertAt = withGdb.IndexOf("-netdev");
+        if (insertAt < 0) insertAt = withGdb.IndexOf("-nic");
+        withGdb.InsertRange(insertAt, new[] { "-gdb", $"tcp:127.0.0.1:{GoldenGdbPort}" });
+        return withGdb;
+    }
+
+    var qemuFixtures = new (string Label, EnvironmentConfig Vm, int? ConsolePort, string? Nvram, string? FatBoot, List<string> ExpectedNoGdb)[]
+    {
+        ("QEMU OS + BIOS", new EnvironmentConfig
+        {
+            Name = "golden-qemu-os-bios",
+            Platform = new Platform { MemoryMB = 2048, CpuCores = 2 },
+            Workload = new Workload { DiskPath = @"C:\fake\disk.qcow2", CdromPath = @"C:\fake\install.iso" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, null, null, new List<string>
+        {
+            "-name", "golden-qemu-os-bios", "-m", "2048", "-smp", "2", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-drive", @"file=C:\fake\disk.qcow2,format=qcow2,if=virtio",
+            "-cdrom", @"C:\fake\install.iso",
+            "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
+        }),
+        ("QEMU OS + UEFI", new EnvironmentConfig
+        {
+            Name = "golden-qemu-os-uefi",
+            Platform = new Platform { MemoryMB = 2048, CpuCores = 2, MachineType = "q35" },
+            Workload = new Workload { DiskPath = @"C:\fake\disk2.qcow2" },
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = @"C:\fake\OVMF_CODE.fd" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, GoldenNvramPath, null, new List<string>
+        {
+            "-name", "golden-qemu-os-uefi", "-m", "2048", "-smp", "2", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-M", "q35",
+            "-drive", @"if=pflash,format=raw,readonly=on,file=C:\fake\OVMF_CODE.fd",
+            "-drive", $"if=pflash,format=raw,file={GoldenNvramPath}",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-drive", @"file=C:\fake\disk2.qcow2,format=qcow2,if=virtio",
+            "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
+        }),
+        ("QEMU direct kernel boot", new EnvironmentConfig
+        {
+            Name = "golden-qemu-kernel",
+            Platform = new Platform { MemoryMB = 2048, CpuCores = 2 },
+            Workload = new Workload { KernelPath = @"C:\fake\vmlinuz", InitrdPath = @"C:\fake\initrd.img", KernelCmdline = "console=ttyS0 root=/dev/vda", DiskPath = @"C:\fake\rootfs.qcow2" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, null, null, new List<string>
+        {
+            "-name", "golden-qemu-kernel", "-m", "2048", "-smp", "2", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-drive", @"file=C:\fake\rootfs.qcow2,format=qcow2,if=virtio",
+            "-kernel", @"C:\fake\vmlinuz", "-initrd", @"C:\fake\initrd.img", "-append", "console=ttyS0 root=/dev/vda",
+            "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
+        }),
+        ("QEMU bare-metal ELF", new EnvironmentConfig
+        {
+            Name = "golden-qemu-baremetal",
+            Platform = new Platform { MemoryMB = 128, CpuCores = 1, NetworkMode = "none" },
+            Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = @"C:\fake\hello.elf" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, null, null, new List<string>
+        {
+            "-name", "golden-qemu-baremetal", "-m", "128", "-smp", "1", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-bios", "none",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-kernel", @"C:\fake\hello.elf",
+            "-nic", "none",
+        }),
+        ("QEMU UEFI application", new EnvironmentConfig
+        {
+            Name = "golden-qemu-uefi-app",
+            Platform = new Platform { MemoryMB = 2048, CpuCores = 2, MachineType = "q35" },
+            Workload = new Workload { Kind = WorkloadKind.UefiApplication, EfiAppPath = @"C:\fake\hello.efi" },
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = @"C:\fake\OVMF_CODE2.fd" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, GoldenNvramPath, GoldenFatBootDir, new List<string>
+        {
+            "-name", "golden-qemu-uefi-app", "-m", "2048", "-smp", "2", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-M", "q35",
+            "-drive", @"if=pflash,format=raw,readonly=on,file=C:\fake\OVMF_CODE2.fd",
+            "-drive", $"if=pflash,format=raw,file={GoldenNvramPath}",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-drive", $"file=fat:rw:{GoldenFatBootDir},format=raw,if=virtio",
+            "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
+        }),
+    };
+
+    foreach (var (label, fixtureVm, consolePort, nvram, fatBoot, expectedNoGdb) in qemuFixtures)
+    {
+        var actualNoGdb = VmProcessManager.BuildArguments(fixtureVm, GoldenQmpPort, null, null, consolePort, nvram, fatBoot);
+        CheckArgv(actualNoGdb, expectedNoGdb, $"Golden argv unchanged: {label} (no GDB)");
+
+        var actualGdb = VmProcessManager.BuildArguments(fixtureVm, GoldenQmpPort, null, GoldenGdbPort, consolePort, nvram, fatBoot);
+        CheckArgv(actualGdb, WithQemuGdb(expectedNoGdb), $"Golden argv unchanged: {label} (with GDB)");
+    }
+
+    // Phase 1 PR 2's own PreviewArguments (DeveloperEditor.xaml.cs
+    // UpdateCommandPreview, via DeveloperEditorModel.ToPreviewConfig) -
+    // proves it actually calls the real BuildArguments rather than a
+    // third, hand-written copy of it: every real flag/value this fixture
+    // would produce at Power On time is still there, with only the
+    // port-bearing values replaced by "<auto>" - covering all three
+    // textual shapes a port can take (-qmp's "tcp:...", -vnc's own
+    // display-number arithmetic, and the console chardev's "port=...").
+    {
+        var previewVm = new EnvironmentConfig
+        {
+            Name = "golden-preview-vnc-gdb",
+            Platform = new Platform { MemoryMB = 2048, CpuCores = 2 },
+            Workload = new Workload { DiskPath = @"C:\fake\disk.qcow2" },
+            Debug = new DebugConfiguration { Display = "vnc", GdbEnabled = true },
+        };
+        var previewArgs = VmProcessManager.PreviewArguments(previewVm);
+        var realArgs = VmProcessManager.BuildArguments(previewVm, 54321, 54321, 54321, null, null, null);
+        var realArgsWithAutoPorts = realArgs.Select((a, i) =>
+            i > 0 && realArgs[i - 1] == "-vnc" ? "127.0.0.1:<auto>" :
+            a.Replace("127.0.0.1:54321", "127.0.0.1:<auto>")).ToList();
+        CheckArgv(previewArgs, realArgsWithAutoPorts, "PreviewArguments calls the real BuildArguments (VNC + GDB, QMP always on): every flag matches, only port values read \"<auto>\"");
+        Check(previewArgs.Contains("-vnc"), true, "...and -vnc is actually present (the old hand-written preview never rendered it at all)");
+    }
+
+    if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
+    {
+        // RiscvEmuBoot.Build always appends "--gdb <port>" right before
+        // the trailing "--max <count>" - same mechanical-insertion
+        // reasoning as WithQemuGdb above.
+        List<string> WithRiscvGdb(List<string> baseArgs)
+        {
+            var withGdb = new List<string>(baseArgs);
+            withGdb.InsertRange(withGdb.IndexOf("--max"), new[] { "--gdb", GoldenGdbPort.ToString() });
+            return withGdb;
+        }
+
+        var riscvFixtures = new (string Label, EnvironmentConfig Vm, List<string> ExpectedNoGdb)[]
+        {
+            ("riscv-emu direct kernel boot", new EnvironmentConfig
+            {
+                EngineId = "RiscvEmu",
+                Name = "golden-riscv-kernel",
+                Platform = new Platform { MemoryMB = 512 },
+                Workload = new Workload { KernelPath = @"C:\fake\Image", InitrdPath = @"C:\fake\initramfs.cpio.gz", KernelCmdline = "loglevel=8", DiskPath = @"C:\fake\rootfs.img" },
+            }, new List<string>
+            {
+                "--firmware", RiscvEmuLocator.FirmwarePath(riscvEmuDir),
+                "--kernel", @"C:\fake\Image",
+                "--initrd", @"C:\fake\initramfs.cpio.gz",
+                "--append", "loglevel=8",
+                "--disk", @"C:\fake\rootfs.img",
+                "--net",
+                "--mem", (512UL * 1024 * 1024).ToString(),
+                "--max", ulong.MaxValue.ToString(),
+            }),
+            ("riscv-emu bare-metal ELF", new EnvironmentConfig
+            {
+                EngineId = "RiscvEmu",
+                Name = "golden-riscv-baremetal",
+                Platform = new Platform { MemoryMB = 256, NetworkMode = "none" },
+                Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = @"C:\fake\baremetal.elf" },
+            }, new List<string>
+            {
+                "--elf", @"C:\fake\baremetal.elf",
+                "--mem", (256UL * 1024 * 1024).ToString(),
+                "--max", ulong.MaxValue.ToString(),
+            }),
+        };
+
+        foreach (var (label, fixtureVm, expectedNoGdb) in riscvFixtures)
+        {
+            var actualNoGdb = RiscvEmuBoot.Build(fixtureVm, riscvEmuDir, null).Arguments;
+            CheckArgv(actualNoGdb, expectedNoGdb, $"Golden argv unchanged: {label} (no GDB)");
+
+            var actualGdb = RiscvEmuBoot.Build(fixtureVm, riscvEmuDir, GoldenGdbPort).Arguments;
+            CheckArgv(actualGdb, WithRiscvGdb(expectedNoGdb), $"Golden argv unchanged: {label} (with GDB)");
+        }
+    }
+    else
+    {
+        skipCount++;
+        skipReasons.Add("Golden argv baseline (riscv-emu fixtures): riscv-emu.exe/boot/firmware.bin not found next to riscvEmuDir - not built?");
     }
 }
 
@@ -4540,6 +4815,7 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         Check(badMachineField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field", $" (actual: {badMachineField})");
 
         var badUefiArchEnv = DeepCopy(qemuKernelEnv);
+        var badUefiArchSnapshotJson = System.Text.Json.JsonSerializer.Serialize(badUefiArchEnv);
         var badUefiArchModel = DeveloperEditorModel.FromConfig(badUefiArchEnv);
         badUefiArchModel.Architecture = "riscv64";
         badUefiArchModel.MachineType = "";
@@ -4550,6 +4826,114 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         Check(badUefiArchModel.TryApplyTo(badUefiArchEnv, editorTestService, qemuDir, out var badUefiArchField, out _), false,
             "Save is rejected for OVMF (UEFI) firmware combined with a non-x86_64 Architecture");
         Check(badUefiArchField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field too", $" (actual: {badUefiArchField})");
+        // Phase 1 PR 2 (step 4): the rejection above must be a real
+        // validation error, not WriteTo silently "fixing" Architecture
+        // to x86_64 on its way to being saved (the old behavior) - env's
+        // own Platform.Architecture ("x86_64" on qemuKernelEnv, never
+        // touched by this model's own riscv64 draft value) is asserted
+        // completely unchanged, via the same before/after snapshot
+        // pattern used for the no-partial-mutation checks below, rather
+        // than hardcoding either "riscv64" or "x86_64" directly.
+        Check(System.Text.Json.JsonSerializer.Serialize(badUefiArchEnv) == badUefiArchSnapshotJson, true,
+            "...and env is left completely unchanged by the rejected Save - Architecture was never silently healed to x86_64");
+
+        // Same Architecture mismatch, through the Automatic UEFI
+        // application branch instead of a manual Override - proves
+        // ResolveEffectiveFirmware's own removal of Architecture-healing
+        // closes this gap for both of WriteTo's mutually-exclusive
+        // branches, not just the Override one above.
+        var badUefiArchAutoEnv = DeepCopy(qemuKernelEnv);
+        badUefiArchAutoEnv.Workload.Kind = WorkloadKind.UefiApplication;
+        badUefiArchAutoEnv.Workload.EfiAppPath = @"C:\vms\boot.efi";
+        badUefiArchAutoEnv.Platform.Architecture = "riscv64";
+        badUefiArchAutoEnv.Firmware = new Firmware();
+        var badUefiArchAutoSnapshotJson = System.Text.Json.JsonSerializer.Serialize(badUefiArchAutoEnv);
+        var badUefiArchAutoModel = DeveloperEditorModel.FromConfig(badUefiArchAutoEnv);
+        Check(badUefiArchAutoModel.TryApplyTo(badUefiArchAutoEnv, editorTestService, qemuDir, out var badUefiArchAutoField, out _), false,
+            "Save is rejected for an Automatic UEFI application combined with a non-x86_64 Architecture too");
+        Check(badUefiArchAutoField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field", $" (actual: {badUefiArchAutoField})");
+        Check(System.Text.Json.JsonSerializer.Serialize(badUefiArchAutoEnv) == badUefiArchAutoSnapshotJson, true,
+            "...and env is left completely unchanged - Architecture still \"riscv64\", not silently healed to x86_64");
+
+        // Phase 1 PR 2: the actual gap neither check above exercises -
+        // Architecture = x86_64 (correct) but Machine type set to
+        // something other than "q35" (here "xyz") while an OVMF profile
+        // is in effect. Before this PR, DeveloperEditorModel's own
+        // narrower check only looked at Architecture, so this combination
+        // Saved with no error at all, only to be refused once Power On
+        // actually ran VmProcessManager.StartAsync's own check - the real
+        // bug report on #50, not yet covered by either existing case.
+        var badMachineXyzEnv = DeepCopy(qemuKernelEnv);
+        var badMachineXyzModel = DeveloperEditorModel.FromConfig(badMachineXyzEnv);
+        badMachineXyzModel.MachineType = "xyz";
+        badMachineXyzModel.FirmwareOverrideEnabled = true;
+        badMachineXyzModel.UefiProfile = "OVMF";
+        badMachineXyzModel.UefiCodePath = @"C:\qemu\OVMF_CODE.fd";
+        badMachineXyzModel.UefiVarsTemplatePath = @"C:\qemu\OVMF_VARS.fd";
+        Check(badMachineXyzModel.TryApplyTo(badMachineXyzEnv, editorTestService, qemuDir, out var badMachineXyzField, out _), false,
+            "Save is rejected for OVMF (UEFI) firmware combined with Machine type \"xyz\" (correct x86_64 Architecture, wrong Machine type) - the actual #50 bug report");
+        Check(badMachineXyzField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field", $" (actual: {badMachineXyzField})");
+
+        // Same bug, reached through the OTHER firmware path: a UEFI
+        // application workload with Override OFF (the editor's own
+        // "Automatic" state, which is what every brand-new UEFI-
+        // application Environment actually starts in) derives
+        // Firmware.UefiProfile="OVMF" from WorkloadKind alone inside
+        // WriteTo, not from FirmwareOverrideEnabled/UefiProfile - the
+        // check above never saw this combination at all. Manual test
+        // feedback (2026-12-29, PR 2's own manual verification): Machine
+        // type "xyz" on an Automatic UEFI application Saved with no
+        // error, identical symptom to the #50 report, through a path the
+        // first fix in this PR did not cover.
+        var autoUefiXyzEnv = DeepCopy(qemuKernelEnv);
+        autoUefiXyzEnv.Workload.Kind = WorkloadKind.UefiApplication;
+        autoUefiXyzEnv.Workload.EfiAppPath = @"C:\vms\boot.efi";
+        autoUefiXyzEnv.Firmware = new Firmware(); // ManualOverride=false - "Automatic", not inherited from qemuKernelEnv's own deliberate override.
+        var autoUefiXyzSnapshotJson = System.Text.Json.JsonSerializer.Serialize(autoUefiXyzEnv);
+        var autoUefiXyzModel = DeveloperEditorModel.FromConfig(autoUefiXyzEnv);
+        Check(autoUefiXyzModel.FirmwareOverrideEnabled, false, "...fixture sanity check: Override is off (Automatic), matching a brand-new UEFI application Environment");
+        autoUefiXyzModel.MachineType = "xyz";
+        Check(autoUefiXyzModel.TryApplyTo(autoUefiXyzEnv, editorTestService, qemuDir, out var autoUefiXyzField, out _), false,
+            "Save is rejected for an Automatic (Override off) UEFI application combined with Machine type \"xyz\"");
+        Check(autoUefiXyzField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field", $" (actual: {autoUefiXyzField})");
+        Check(System.Text.Json.JsonSerializer.Serialize(autoUefiXyzEnv) == autoUefiXyzSnapshotJson, true,
+            "...and the rejected Save left env completely unchanged, not half-written with ResolveEffectiveFirmware's own derived Firmware/MachineType values");
+
+        // Same fixture, Machine type left blank (WriteTo's own default)
+        // instead of overridden - still Saves successfully, proving the
+        // new scratch-based check above does not reject the ordinary
+        // Automatic case it is supposed to keep working.
+        var autoUefiOkEnv = DeepCopy(qemuKernelEnv);
+        autoUefiOkEnv.Workload.Kind = WorkloadKind.UefiApplication;
+        autoUefiOkEnv.Workload.EfiAppPath = @"C:\vms\boot.efi";
+        autoUefiOkEnv.Firmware = new Firmware();
+        var autoUefiOkModel = DeveloperEditorModel.FromConfig(autoUefiOkEnv);
+        autoUefiOkModel.MachineType = "";
+        Check(autoUefiOkModel.TryApplyTo(autoUefiOkEnv, editorTestService, qemuDir, out _, out var autoUefiOkErr), true,
+            $"Sanity check: an ordinary Automatic UEFI application (Machine type left blank) still Saves successfully ({autoUefiOkErr})");
+        Check(autoUefiOkEnv.Firmware.UefiProfile == "OVMF" && autoUefiOkEnv.Platform.MachineType == "q35", true,
+            "...and the effective firmware/machine type are the expected auto-derived OVMF/q35");
+
+        // Same combination, through ClassicEditorModel's own "Show
+        // advanced" Machine type override (ClassicEditor.xaml's
+        // MachineTypeBox) - the bug is reachable from either editor, so
+        // the fix (VmProcessManager.ValidateUefiCompatibility, shared by
+        // both) needs to cover both. Also proves the fix's other half: a
+        // rejected Save leaves env completely untouched, not half-written
+        // (TryApplyTo's own doc comment already promised this; before
+        // this PR the UEFI branch wrote Firmware.UefiProfile/Platform.
+        // Architecture/MachineType before any validation could reject
+        // the Save at all).
+        var classicXyzEnv = DeepCopy(qemuOsEnv);
+        var classicXyzSnapshotJson = System.Text.Json.JsonSerializer.Serialize(classicXyzEnv);
+        var classicXyzModel = ClassicEditorModel.FromConfig(classicXyzEnv);
+        classicXyzModel.UseUefi = true;
+        classicXyzModel.MachineType = "xyz";
+        Check(classicXyzModel.TryApplyTo(classicXyzEnv, editorTestService, qemuDir, out var classicXyzField, out _), false,
+            "ClassicEditorModel: Save is rejected for UEFI combined with Machine type \"xyz\" too");
+        Check(classicXyzField == ClassicEditorField.General, true, "...and the error is attributed to the General field", $" (actual: {classicXyzField})");
+        Check(System.Text.Json.JsonSerializer.Serialize(classicXyzEnv) == classicXyzSnapshotJson, true,
+            "...and the rejected Save left env completely unchanged, not half-written with the new Firmware/Architecture/MachineType values");
     }
 
     // Manual test feedback, 2026-12-19: switching workload type away
@@ -4784,6 +5168,16 @@ catch (Exception ex)
     failCount++;
     Console.WriteLine($"\nUNHANDLED EXCEPTION: {ex}");
 }
+
+// Checked right before the leaked-PID check below, not after: a real,
+// visible QEMU window (the exact bug this guards) is also the most
+// likely cause of that check's own flakiness (2026-12-29) - a GUI
+// process sitting at "No bootable device" forever is slow and
+// non-deterministic to tear down within the Job Object cleanup's own
+// grace period, where a headless one exits immediately.
+Check(qemuWindowSafetyFailures.Count == 0, true,
+    "Every real QEMU Start in this entire run used -display none (no scenario ever opened a visible window)",
+    qemuWindowSafetyFailures.Count > 0 ? $" (missing -display none in: {string.Join(" | ", qemuWindowSafetyFailures)})" : "");
 
 // A genuinely foreign/unrelated process can no longer be simulated safely
 // from in-process code at all (see ProcessJobIsolation's own remarks on

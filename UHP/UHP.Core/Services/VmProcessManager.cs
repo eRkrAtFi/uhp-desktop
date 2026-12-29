@@ -430,6 +430,17 @@ public class VmProcessManager : IEngine
 
     public bool IsRunning(string vmId) => GetState(vmId) is VmRunState.Running or VmRunState.Starting or VmRunState.Stopping;
 
+    /// <summary>Test-only hook (UHP.SelfTest has InternalsVisibleTo) -
+    /// fires with the exact argument list about to be passed to
+    /// Process.Start, for every real QEMU Start this instance makes.
+    /// Always null in production; never read by anything but SelfTest's
+    /// own "no test ever opens a visible QEMU window" safety net (phase 1
+    /// PR 2 review feedback, 2026-12-29 - the wrongMachineType fixture
+    /// regression this guards against directly: a fixture's own Display
+    /// field being wrong is now caught no matter which fixture gets it
+    /// wrong, not just the one already found and fixed by hand).</summary>
+    internal static Action<List<string>>? OnRealArgsBuilt;
+
     public async Task<StartResult> StartAsync(EnvironmentConfig vm, string qemuDir)
     {
         if (IsRunning(vm.Id)) return new StartResult(StartOutcome.Started, "VM is already running.");
@@ -484,6 +495,7 @@ public class VmProcessManager : IEngine
         // written back into the saved Environment.
         var gdbPort = vm.Debug.GdbEnabled ? (vm.Debug.GdbPort != 0 ? vm.Debug.GdbPort : GetFreeTcpPort()) : (int?)null;
         var args = BuildArguments(vm, qmpPort, vncPort, gdbPort, consolePort, uefiNvramPath, uefiFatBootDir);
+        OnRealArgsBuilt?.Invoke(args);
 
         var psi = new ProcessStartInfo
         {
@@ -1470,30 +1482,87 @@ public class VmProcessManager : IEngine
         return port;
     }
 
+    /// <summary>The one place "does this Architecture/Machine type
+    /// combination actually support OVMF" is decided - OVMF needs
+    /// Architecture = x86_64 + Machine type = q35 exactly; its pflash-
+    /// based boot does not work on QEMU's older "pc" chipset the way a
+    /// plain -bios image does, and GetConfigSchema's own soft
+    /// RequiredWhen hint has no mechanism for a hard cross-field error of
+    /// its own. Called from here (Power On time) AND from
+    /// ClassicEditorModel/DeveloperEditorModel.TryApplyTo (Save time) -
+    /// phase 1 PR 2's own fix for a real gap found testing #50: Machine
+    /// type "xyz" + an OVMF profile used to Save without any error at
+    /// all, only to be refused once Power On actually ran this same
+    /// check - the two paths could disagree because they used to be two
+    /// separate, independently-written checks instead of one. Null means
+    /// compatible, or uefiProfile itself is empty (nothing to check).</summary>
+    internal static string? ValidateUefiCompatibility(string architecture, string machineType, string uefiProfile)
+    {
+        if (string.IsNullOrWhiteSpace(uefiProfile)) return null;
+        if (!string.Equals(architecture, "x86_64", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(machineType, "q35", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"UEFI profile \"{uefiProfile}\" needs Architecture = x86_64 and Machine type = q35 (currently \"{architecture}\" / \"{machineType}\").";
+        }
+        return null;
+    }
+
+    /// <summary>The effective (Machine type, UEFI profile) pair for a
+    /// Developer-editor draft's OR a saved Environment's own Override-vs-
+    /// Automatic firmware state - the one place that distinction is
+    /// decided, used by DeveloperEditorModel.WriteTo (writing),
+    /// DeveloperEditorModel.TryApplyTo (validating, strictly before any
+    /// write), and PrepareUefiState (Power On), so a fourth, hand-written
+    /// copy of the same "Override on, or Automatic for a UEFI application
+    /// workload" branching can never again quietly drift out of step with
+    /// the other three (phase 1 PR 2's own second fix - the first fix's
+    /// validation mirrored this branching by hand instead of sharing it,
+    /// and missed the Automatic case entirely).
+    ///
+    /// Architecture is deliberately NOT part of this resolution and never
+    /// silently changed by it - an Architecture that does not actually
+    /// support the resulting UEFI profile is a ValidateUefiCompatibility
+    /// error for the caller to surface, never something this function
+    /// corrects on the caller's behalf.</summary>
+    internal readonly record struct EffectiveFirmware(string MachineType, string UefiProfile);
+
+    internal static EffectiveFirmware ResolveEffectiveFirmware(string machineType, bool manualOverride, string overrideUefiProfile, WorkloadKind kind)
+    {
+        var uefiProfile = manualOverride ? overrideUefiProfile : (kind == WorkloadKind.UefiApplication ? "OVMF" : "");
+        var effectiveMachineType = !string.IsNullOrWhiteSpace(uefiProfile) && string.IsNullOrWhiteSpace(machineType) ? "q35" : machineType;
+        return new EffectiveFirmware(effectiveMachineType, uefiProfile);
+    }
+
     /// <summary>Everything the "Firmware / UEFI" template (roadmap item 4)
-    /// needs that is not pure argument-building: refuses incompatible
-    /// combinations (OVMF needs Architecture = x86_64 + Machine type =
-    /// q35 - its pflash-based boot does not work on QEMU's older "pc"
-    /// chipset the way a plain -bios image does, so GetConfigSchema's own
-    /// soft RequiredWhen hint is not enough on its own - ConfigField has
-    /// no mechanism for a hard cross-field save-time error, only this
-    /// start-time one), provisions this Environment's own NVRAM file
-    /// (copied once from Firmware.UefiVarsTemplatePath, then left alone
-    /// on every later start), and stages the UEFI application workload's
-    /// own virtual FAT disk (EFI/BOOT/BOOTX64.EFI) - refreshed on every
-    /// start, so an updated Workload.EfiAppPath is always picked up.
-    /// Returns (error, null, null) on any failure - BuildArguments is
+    /// needs that is not pure argument-building, beyond the Architecture/
+    /// Machine type check above: provisions this Environment's own NVRAM
+    /// file (copied once from Firmware.UefiVarsTemplatePath, then left
+    /// alone on every later start), and stages the UEFI application
+    /// workload's own virtual FAT disk (EFI/BOOT/BOOTX64.EFI) - refreshed
+    /// on every start, so an updated Workload.EfiAppPath is always picked
+    /// up. Returns (error, null, null) on any failure - BuildArguments is
     /// never reached in that case, since the error is StartAsync's own
     /// return value instead of a QEMU process ever launching.</summary>
     private static (string? Error, string? NvramPath, string? FatBootDir) PrepareUefiState(EnvironmentConfig vm)
     {
-        if (!HasUefiProfile(vm)) return (null, null, null);
+        // Resolved from the same Override-vs-Automatic state the editors
+        // themselves saved (Firmware.ManualOverride, Workload.Kind), not
+        // a blind trust of Firmware.UefiProfile's own persisted value -
+        // the one place that resolution happens, shared with
+        // DeveloperEditorModel.WriteTo/TryApplyTo. For any Environment
+        // ever saved by the current editors this is a no-op (WriteTo
+        // already wrote UefiProfile from this exact same resolution), but
+        // it also means a saved file whose UefiProfile is stale/
+        // inconsistent with its own ManualOverride+WorkloadKind (e.g. one
+        // saved before the "clear Firmware fields on workload-kind
+        // switch" fix shipped, never re-saved since) is now treated by
+        // its own effective state, not by the stale field - see this
+        // PR's own description for that one behavior-change case.
+        var resolved = ResolveEffectiveFirmware(vm.Platform.MachineType, vm.Firmware.ManualOverride, vm.Firmware.UefiProfile, vm.Workload.Kind);
+        if (string.IsNullOrWhiteSpace(resolved.UefiProfile)) return (null, null, null);
 
-        if (!string.Equals(vm.Platform.Architecture, "x86_64", StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(vm.Platform.MachineType, "q35", StringComparison.OrdinalIgnoreCase))
-        {
-            return ($"UEFI profile \"{vm.Firmware.UefiProfile}\" needs Architecture = x86_64 and Machine type = q35 (currently \"{vm.Platform.Architecture}\" / \"{vm.Platform.MachineType}\").", null, null);
-        }
+        if (ValidateUefiCompatibility(vm.Platform.Architecture, resolved.MachineType, resolved.UefiProfile) is { } compatError)
+            return (compatError, null, null);
 
         if (string.IsNullOrWhiteSpace(vm.Firmware.UefiCodePath) || !File.Exists(vm.Firmware.UefiCodePath))
             return ($"UEFI code file not found: \"{vm.Firmware.UefiCodePath}\".", null, null);
@@ -1517,17 +1586,7 @@ public class VmProcessManager : IEngine
         string? fatBootDir = null;
         if (vm.Workload.Kind == WorkloadKind.UefiApplication)
         {
-            // Workload.EfiAppPath itself, or - only when that is empty -
-            // a shell.efi conveniently sitting right next to UefiCodePath
-            // (true of the rust-osdev/ovmf-prebuilt layout this project's
-            // own scripts/fetch-ovmf.ps1 uses - see vision/NEXT.md) so
-            // "no workload" lands in an actual UEFI Shell rather than
-            // depending on any particular OVMF build's own internal menu
-            // (confirmed directly: the OVMF build fetch-ovmf.ps1 gets does
-            // not bake one in, only ships it as this separate file).
-            var sourceEfi = !string.IsNullOrWhiteSpace(vm.Workload.EfiAppPath) && File.Exists(vm.Workload.EfiAppPath)
-                ? vm.Workload.EfiAppPath
-                : FindShellEfiNextTo(vm.Firmware.UefiCodePath);
+            var sourceEfi = FindSourceEfi(vm);
             if (sourceEfi != null)
             {
                 try
@@ -1551,6 +1610,84 @@ public class VmProcessManager : IEngine
         }
 
         return (null, nvramPath, fatBootDir);
+    }
+
+    /// <summary>Workload.EfiAppPath itself, or - only when that is empty
+    /// - a shell.efi conveniently sitting right next to UefiCodePath
+    /// (true of the rust-osdev/ovmf-prebuilt layout this project's own
+    /// scripts/fetch-ovmf.ps1 uses - see vision/NEXT.md) so "no
+    /// workload" lands in an actual UEFI Shell rather than depending on
+    /// any particular OVMF build's own internal menu (confirmed
+    /// directly: the OVMF build fetch-ovmf.ps1 gets does not bake one
+    /// in, only ships it as this separate file). Read-only (two
+    /// File.Exists checks, no write) - shared by PrepareUefiState (which
+    /// then copies whatever this returns) and PreviewUefiPaths below
+    /// (which only needs to know whether a FAT boot disk would exist at
+    /// all, never the actual bytes).</summary>
+    private static string? FindSourceEfi(EnvironmentConfig vm) =>
+        !string.IsNullOrWhiteSpace(vm.Workload.EfiAppPath) && File.Exists(vm.Workload.EfiAppPath)
+            ? vm.Workload.EfiAppPath
+            : FindShellEfiNextTo(vm.Firmware.UefiCodePath);
+
+    /// <summary>Read-only counterpart to PrepareUefiState, for the
+    /// Developer editor's own command preview (DeveloperEditor.xaml.cs
+    /// UpdateCommandPreview, via PreviewArguments below) - computes the
+    /// same NVRAM/FAT-boot-dir paths BuildArguments needs, without any
+    /// of PrepareUefiState's own file writes (NVRAM copy, FAT staging).
+    /// A live-updating preview runs on every keystroke and must never
+    /// touch disk, and must keep rendering something even for a UEFI
+    /// setup that is not actually valid yet (no UefiCodePath typed in at
+    /// all, a template file that does not exist) - this never refuses,
+    /// it just returns null where PrepareUefiState would have
+    /// errored.</summary>
+    internal static (string? NvramPath, string? FatBootDir) PreviewUefiPaths(EnvironmentConfig vm)
+    {
+        if (!HasUefiProfile(vm)) return (null, null);
+        var nvramPath = Path.Combine(AppPaths.NvramDir, vm.Id + ".fd");
+        var fatBootDir = vm.Workload.Kind == WorkloadKind.UefiApplication && FindSourceEfi(vm) != null
+            ? Path.Combine(AppPaths.UefiBootDir, vm.Id)
+            : null;
+        return (nvramPath, fatBootDir);
+    }
+
+    /// <summary>The real argument list BuildArguments would produce for
+    /// this Environment, for the Developer editor's own command preview
+    /// - reuses the exact same pure argument-construction logic Power On
+    /// actually runs, instead of a second, hand-written reconstruction
+    /// of it living in the UI layer (phase 1 PR 2's own fix for
+    /// vision/NEXT.md's command-preview open item - the two had already
+    /// drifted apart once: the hand-written version never rendered
+    /// "-vnc" at all). Ports are real placeholders, not real sockets -
+    /// GetFreeTcpPort is never called here, so a preview never allocates
+    /// an actual socket just to render; every port-shaped value this
+    /// produces reads as "&lt;auto&gt;" once string-substituted below, the
+    /// same literal text the old hand-written preview already
+    /// showed.</summary>
+    public static List<string> PreviewArguments(EnvironmentConfig vm)
+    {
+        // Deliberately distinctive (not 0 or 1) so it can never collide
+        // with an unrelated small number (MemoryMB, CpuCores, ...)
+        // elsewhere in the same argument list.
+        const int placeholderPort = 54321;
+        var (nvramPath, fatBootDir) = PreviewUefiPaths(vm);
+        var consolePort = vm.Debug.Display == "console" ? placeholderPort : (int?)null;
+        var vncPort = vm.Debug.Display == "vnc" ? placeholderPort : (int?)null;
+        var gdbPort = vm.Debug.GdbEnabled ? placeholderPort : (int?)null;
+        var args = BuildArguments(vm, placeholderPort, vncPort, gdbPort, consolePort, nvramPath, fatBootDir);
+
+        // Three different textual shapes carry a port in this list:
+        // "-qmp"/"-gdb"'s own "tcp:127.0.0.1:<port>[,...]", the console
+        // chardev's "...,port=<port>,...", and "-vnc"'s own value, which
+        // is display-number arithmetic (vncPort - 5900), not the port
+        // number itself - replaced by flag position instead of text.
+        for (var i = 0; i < args.Count; i++)
+        {
+            if (i > 0 && args[i - 1] == "-vnc") { args[i] = "127.0.0.1:<auto>"; continue; }
+            args[i] = args[i]
+                .Replace($"127.0.0.1:{placeholderPort}", "127.0.0.1:<auto>")
+                .Replace($"port={placeholderPort}", "port=<auto>");
+        }
+        return args;
     }
 
     private static string? FindShellEfiNextTo(string uefiCodePath)
@@ -1696,7 +1833,11 @@ public class VmProcessManager : IEngine
         }
     }
 
-    private static List<string> BuildArguments(EnvironmentConfig vm, int qmpPort, int? vncPort, int? gdbPort, int? consolePort, string? uefiNvramPath, string? uefiFatBootDir)
+    /// <summary>internal, not private, only so UHP.SelfTest's own golden-
+    /// argv baseline (phase 1 PR 2, vision/NEXT.md's command-preview open
+    /// item) can call the real argument logic directly with placeholder
+    /// ports/paths - no other caller outside this class, same as before.</summary>
+    internal static List<string> BuildArguments(EnvironmentConfig vm, int qmpPort, int? vncPort, int? gdbPort, int? consolePort, string? uefiNvramPath, string? uefiFatBootDir)
     {
         var args = new List<string>
         {

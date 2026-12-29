@@ -160,6 +160,37 @@ placeholder:
   dialog ran from inside `MainWindow`'s own constructor); found only by
   actually triggering it in the running app, not by reading the code,
   and now shows correctly instead.
+- Save and Power On now agree on UEFI validation: a Machine type that
+  isn't "q35" together with an OVMF profile used to Save without any
+  error at all (only Architecture was checked), only to be refused once
+  Power On actually ran its own, stricter check - both the Classic and
+  Developer editors now share the one check `PrepareUefiState` already
+  enforced. The Developer editor's own command preview now calls the
+  real QEMU/riscv-emu argument builders directly instead of a second,
+  hand-written reconstruction of their logic, which had already quietly
+  drifted (it never rendered `-vnc` at all) - found and fixed together
+  with a second, unrelated bug manual testing turned up: the
+  Architecture/Accelerator/Display dropdowns had no change handler
+  wired up at all, so switching e.g. Display to "vnc" never refreshed
+  the preview either. A second gap in this same validation (also found
+  by manual testing): a UEFI application workload with automatic
+  (no manual override) firmware still Saved without error for an
+  incompatible Machine type, because validation only ever looked at an
+  explicit firmware override, not the firmware Power On would actually
+  end up using. Save-time validation and `PrepareUefiState` now share
+  one function (`VmProcessManager.ResolveEffectiveFirmware`) that
+  resolves the *effective* firmware the same way for both the Override
+  and Automatic cases, so this can no longer drift out of step either.
+  The Developer editor also no longer silently rewrites Architecture to
+  `x86_64` to make an incompatible OVMF + Architecture combination
+  "work" on Save - that combination is now a rejected Save, same as it
+  already was for a manual Architecture + Firmware override mismatch.
+  The one behavior change from this: an Environment saved before the
+  2026-12-19 workload-switch fix, with a `Firmware.UefiProfile` left
+  over from a different, no-longer-matching workload type and never
+  re-saved since, is now started using its *effective* firmware (what
+  its current `Workload.Kind`/`Firmware.ManualOverride` actually imply)
+  rather than that stale stored value.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway
