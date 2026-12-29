@@ -18,16 +18,16 @@
         <TextBlock Text="What do you want to run?" FontWeight="Bold" FontSize="16" Margin="0,0,0,4"/>
         <TextBlock Text="The choice decides which settings the editor shows." FontSize="11" Opacity="0.8" TextWrapping="Wrap" Margin="0,0,0,16"/>
 
-        <!-- Card text taken straight from vision/ux-design/Main.dc.html -
-             the "Operating system"/"Kernel / bootloader"/"Bare-metal /
-             embedded" three-card picker this replaces
-             NewEnvironmentWindow's own four-button one with (UX-2 PR 4,
-             item 1). The mockup's own fourth option, a standalone
-             "Firmware / UEFI" card, does not exist here - UEFI app
-             becomes a workload-type choice under "Bare-metal / embedded"
-             once the Developer editor (PR 4, item 3) exists; until then,
-             creating a new UEFI Environment from here is not possible -
-             see vision/NEXT.md. An existing one is still fully editable. -->
+        <!-- First three cards' text taken straight from
+             vision/ux-design/Main.dc.html - the "Operating system"/
+             "Kernel / bootloader"/"Bare-metal / embedded" picker this
+             replaces NewEnvironmentWindow's own four-button one with
+             (UX-2 PR 4, item 1). The mockup's own fourth option, a
+             standalone "Firmware / UEFI" card, is not what the fourth
+             card below is - see vision/FEATURE-AUDIT.md item 5 for why a
+             dedicated "UEFI development" card was decided instead of
+             leaving UEFI as a workload-type choice only reachable after
+             already picking "Bare-metal / embedded" (phase 1 PR 3). -->
         <!-- Accent border on the recommended card only (UX-3 polish,
              Main.dc.html's own #3DA5F4 border on "Operating system" vs
              #2C3340 on the other two) - the "Recommended" badge text
@@ -66,6 +66,20 @@
             <StackPanel>
                 <TextBlock Text="Bare-metal / embedded" FontWeight="Bold" FontSize="14"/>
                 <TextBlock Text="Run an ELF straight from reset. RISC-V boards, firmware experiments, GDB debugging." FontSize="11" Opacity="0.8" TextWrapping="Wrap" Margin="0,4,0,0"/>
+            </StackPanel>
+        </Button>
+
+        <!-- Fourth card, decided in vision/FEATURE-AUDIT.md item 5 (phase 1
+             PR 3): creating a brand-new UEFI application Environment used
+             to mean picking "Bare-metal / embedded" and then switching the
+             Developer editor's own workload-type control afterward -
+             nothing in the wizard itself ever mentioned UEFI. Title/
+             description text is this item's own decided wording, not a
+             paraphrase. -->
+        <Button x:Name="UefiDevelopmentButton" Click="UefiDevelopmentButton_Click" AutomationProperties.Name="New UEFI development environment">
+            <StackPanel>
+                <TextBlock Text="UEFI development" FontWeight="Bold" FontSize="14"/>
+                <TextBlock Text="Run a .efi application directly in UEFI firmware (OVMF): bootloaders, UEFI Shell, firmware experiments." FontSize="11" Opacity="0.8" TextWrapping="Wrap" Margin="0,4,0,0"/>
             </StackPanel>
         </Button>
 

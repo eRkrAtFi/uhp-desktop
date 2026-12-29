@@ -631,6 +631,42 @@ public partial class MainWindow : Window
             vm.Debug.GdbEnabled = true;
             vm.Debug.EnterSends = "LF";
         }
+        else if (kindDialog.IsUefiDevelopment)
+        {
+            // The "UEFI development" card's own defaults (phase 1 PR 3,
+            // vision/FEATURE-AUDIT.md item 5) - the whole combination a
+            // UEFI application actually needs, not just the workload-type
+            // radio: Architecture/MachineType are what
+            // VmProcessManager.ValidateUefiCompatibility requires together
+            // with OVMF, and UefiProfile is set directly here (rather than
+            // left for WriteTo's own "automatic" resolution to fill in on
+            // first Save) purely so the Developer editor already shows
+            // "OVMF" the moment it opens, instead of blank until Save.
+            // ManualOverride stays false - this is the automatic case
+            // ResolveEffectiveFirmware already resolves to exactly this
+            // profile for a UefiApplication workload, same as Save would
+            // produce; EfiAppPath is left blank (falls back to a real
+            // UEFI Shell, same as every other UEFI Environment with none
+            // configured - see PrepareUefiState's own remarks), and
+            // UefiCodePath/UefiVarsTemplatePath are filled in by WriteTo's
+            // existing OvmfLocator.FindDefault call on first Save, not here.
+            vm.Workload.Kind = WorkloadKind.UefiApplication;
+            vm.Platform.Architecture = "x86_64";
+            vm.Platform.MachineType = "q35";
+            vm.Firmware.UefiProfile = "OVMF";
+            // User-reported (2026-12-29, PR 3's own manual test): without
+            // this, Debug.Display stayed at CreateDraft's own "gtk"
+            // default, so command preview showed a separate QEMU window
+            // instead of this app's own serial console - every existing
+            // real UEFI Environment (created by hand, workload-type radio
+            // switched after the fact) already uses "console" instead.
+            // The Kernel/bootloader and Bare-metal cards need no
+            // equivalent fix: both are riscv-emu, whose
+            // RiscvEmuProcessManager.GetConsoleAvailability never reads
+            // Debug.Display at all - riscv-emu has no separate-window
+            // concept to default into regardless of this field's value.
+            vm.Debug.Display = "console";
+        }
 
         // No second, separate "configure before it exists" dialog any more
         // (EnvironmentEditWindow, removed in UX-2 PR 4 item 5) - its

@@ -48,10 +48,29 @@ public partial class DeveloperEditor : UserControl
     // without them, switching QEMU -> riscv-emu -> QEMU left Architecture
     // on "riscv64" forever, since QEMU also ships qemu-system-riscv64.exe
     // and "whatever the combo already shows" looked like a perfectly
-    // valid QEMU choice too.
-    private string _lastQemuArchitecture = "x86_64";
+    // valid QEMU choice too. _lastQemuArchitecture is null until Qemu has
+    // actually been visited for real in this editing session (either the
+    // Environment loaded as Qemu, or the user switched to it at least
+    // once) - see ArchitectureForEngine's own remarks for why that
+    // distinction matters (manual test feedback, 2026-12-29: a
+    // riscv-emu-only draft, like the "Bare-metal / embedded" wizard card
+    // produces, switching to Qemu for the very first time used to always
+    // fall back to the x86_64 placeholder below, never the riscv64 it
+    // was already running).
+    private string? _lastQemuArchitecture;
     private string _lastRiscvArchitecture = "riscv64";
     private string _priorEngineId = "Qemu";
+
+    // Same manual-test report: Debug.Display defaulted to CreateDraft's
+    // own "gtk" (a separate window) the first time Engine switched from
+    // riscv-emu to Qemu, unlike every other real Qemu Environment's own
+    // in-app serial console. _displayUserChanged, set only by a real
+    // selection in DisplayCombo (never by this editor's own programmatic
+    // writes - see _settingDisplayProgrammatically), is what lets the
+    // auto-default below respect a choice the user already made instead
+    // of overwriting it on every engine switch.
+    private bool _displayUserChanged;
+    private bool _settingDisplayProgrammatically;
 
     public DeveloperEditor(EnvironmentConfig env, AppSettings settings, IVmService vmService)
     {
@@ -73,6 +92,16 @@ public partial class DeveloperEditor : UserControl
         // (UpdateCommandPreview only rebuilds display text, no side
         // effects).
         AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) => UpdateCommandPreview()), true);
+
+        // Same gap, a different control type: ArchitectureCombo,
+        // AcceleratorCombo and DisplayCombo have no explicit
+        // SelectionChanged handler of their own at all (manual test
+        // feedback, phase 1 PR 2 - switching Display to "vnc" left the
+        // preview showing "-display gtk" forever). EngineCombo and
+        // UefiProfileCombo already call UpdateCommandPreview from their
+        // own explicit handlers - this just adds a second, harmless call
+        // for those two (no side effects, same reasoning as above).
+        AddHandler(System.Windows.Controls.Primitives.Selector.SelectionChangedEvent, new SelectionChangedEventHandler((_, _) => UpdateCommandPreview()), true);
 
         // Load mapping lives in DeveloperEditorModel (UHP.Core.Editors,
         // no WPF dependency - see ClassicEditor's own identical remarks)
@@ -232,19 +261,58 @@ public partial class DeveloperEditor : UserControl
         // and DeveloperEditorModel.ArchitectureForEngine's own remarks
         // for the live bug this fixes).
         var leavingArchitecture = ArchitectureCombo.SelectedItem as string;
+        var wasRiscvEmu = _priorEngineId == "RiscvEmu";
         if (leavingArchitecture != null)
         {
-            if (_priorEngineId == "RiscvEmu") _lastRiscvArchitecture = leavingArchitecture;
+            if (wasRiscvEmu) _lastRiscvArchitecture = leavingArchitecture;
             else _lastQemuArchitecture = leavingArchitecture;
         }
 
         var engineId = SelectedEngineId();
-        RefreshArchitectureChoices(engineId, DeveloperEditorModel.ArchitectureForEngine(engineId, _lastQemuArchitecture, _lastRiscvArchitecture));
+        var kind = SelectedWorkloadKind();
+        // UEFI's own Architecture requirement (always x86_64, enforced by
+        // VmProcessManager.ValidateUefiCompatibility regardless) must
+        // never be second-guessed by the riscv-emu-carryover case below -
+        // this switch is also how WorkloadTypeRadio_Checked forces Engine
+        // to Qemu when the user picks the UEFI workload radio, not just a
+        // real EngineCombo click.
+        var resolvedArchitecture = engineId == "Qemu" && kind != WorkloadKind.UefiApplication
+            ? DeveloperEditorModel.ArchitectureForEngine(engineId, _lastQemuArchitecture, _lastRiscvArchitecture, leavingArchitecture, _vmService.ListArchitectures("Qemu", _settings))
+            : DeveloperEditorModel.ArchitectureForEngine(engineId, _lastQemuArchitecture, _lastRiscvArchitecture);
+        RefreshArchitectureChoices(engineId, resolvedArchitecture);
+
+        // Manual test feedback, 2026-12-29: switching a riscv-emu-only
+        // draft (e.g. the "Bare-metal / embedded" wizard card) to Qemu for
+        // Kernel/Bare-metal left Debug.Display on "gtk" (a separate
+        // window, never -chardev/-serial) and Machine type blank - no
+        // real combination qemu-system-riscv64 can boot from, unlike
+        // every hand-built riscv64 QEMU Environment, which always needs
+        // "-M virt" explicitly (same reason armNoMachine/armWithMachine's
+        // own SelfTest fixtures exist for aarch64 - QEMU has no default
+        // machine for either). UEFI is excluded for the same reason as
+        // above: it always forces x86_64/q35 on its own, never riscv64.
+        if (engineId == "Qemu" && wasRiscvEmu && kind != WorkloadKind.UefiApplication)
+        {
+            if (!_displayUserChanged)
+            {
+                _settingDisplayProgrammatically = true;
+                SelectComboItem(DisplayCombo, "console");
+                _settingDisplayProgrammatically = false;
+            }
+            if (resolvedArchitecture == "riscv64" && string.IsNullOrWhiteSpace(MachineTypeBox.Text))
+                MachineTypeBox.Text = "virt";
+        }
+
         ShowEngineWarning(BuildModelFromControls().UnusedFieldsFor(engineId));
         _priorEngineId = engineId;
 
         UpdateSectionVisibility();
         UpdateCommandPreview();
+    }
+
+    private void DisplayCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initialized && !_settingDisplayProgrammatically) _displayUserChanged = true;
     }
 
     private void ShowEngineWarning(System.Collections.Generic.List<string> lostFields)
@@ -401,12 +469,18 @@ public partial class DeveloperEditor : UserControl
     /// handful of fixed, space-free tokens.</summary>
     private static string Q(string value) => value.Contains(' ') ? $"\"{value}\"" : value;
 
+    /// <summary>Phase 1 PR 2's own fix for vision/NEXT.md's command-
+    /// preview open item: this used to be a second, hand-written
+    /// reconstruction of VmProcessManager.BuildArguments/RiscvEmuBoot.
+    /// Build's own logic, which had already silently drifted from the
+    /// real thing once (it never rendered "-vnc" at all). Now built from
+    /// the model's own ToPreviewConfig (the exact same field-writing
+    /// code a real Save uses, minus validation) fed into the real
+    /// argument builders - this can never drift from what Power On
+    /// actually runs again, short of the two being changed together and
+    /// still disagreeing.</summary>
     private void UpdateCommandPreview()
     {
-        var isQemu = SelectedEngineId() == "Qemu";
-        var kind = SelectedWorkloadKind();
-        var lines = new System.Collections.Generic.List<string>();
-
         // Confirmed directly (2026-12-28): QEMU starts every hart/CPU at
         // the ELF entry point under -bios none - a bare-metal ELF built
         // without parking secondary harts itself runs once per hart,
@@ -414,62 +488,72 @@ public partial class DeveloperEditor : UserControl
         // byte-level corruption seen under -smp >= 2, not a QEMU bug).
         // Only actionable for bare-metal ELF (Linux kernel/UEFI already
         // bring up secondary CPUs properly via firmware/kernel code).
+        var kind = SelectedWorkloadKind();
         var cpuCount = int.TryParse(CpuBox.Text.Trim(), out var cpu) ? cpu : 1;
         CpuSmpHintText.Visibility = kind == WorkloadKind.BareMetalElf && cpuCount > 1
             ? Visibility.Visible : Visibility.Collapsed;
 
-        if (isQemu)
-        {
-            var arch = ArchitectureCombo.SelectedItem as string ?? "x86_64";
-            lines.Add($"qemu-system-{arch}.exe");
-            lines.Add($"  -name {Q(NameBox.Text)}");
-            var machine = MachineTypeBox.Text.Trim();
-            if (!string.IsNullOrWhiteSpace(machine)) lines.Add($"  -M {machine}");
-            var accel = (AcceleratorCombo.SelectedItem as ComboBoxItem)?.Content as string ?? "tcg";
-            lines.Add($"  -m {MemoryBox.Text.Trim()} -smp {CpuBox.Text.Trim()} -accel {accel}");
-            var uefiSelected = IsEffectivelyUefi(kind);
-            if (kind == WorkloadKind.BareMetalElf)
-                lines.Add("  -bios none");
-            else if (uefiSelected)
-                lines.Add($"  -drive if=pflash,readonly=on,file={Q(UefiCodePathBox.Text)}\n  -drive if=pflash,file=<this Environment's own NVRAM>");
-            else if (!string.IsNullOrWhiteSpace(FirmwarePathBox.Text))
-                lines.Add($"  -bios {Q(FirmwarePathBox.Text)}");
+        var model = BuildModelFromControls();
+        model.MemoryMB = int.TryParse(MemoryBox.Text.Trim(), out var mem) ? mem : 1;
+        model.CpuCores = cpuCount;
+        var previewEnv = model.ToPreviewConfig(_settings.QemuDir);
 
-            if (kind == WorkloadKind.BareMetalElf && !string.IsNullOrWhiteSpace(ElfPathBox.Text))
-                lines.Add($"  -kernel {Q(ElfPathBox.Text)}");
-            if (kind == WorkloadKind.LinuxKernel)
-            {
-                if (!string.IsNullOrWhiteSpace(KernelPathBox.Text)) lines.Add($"  -kernel {Q(KernelPathBox.Text)}");
-                if (!string.IsNullOrWhiteSpace(InitrdPathBox.Text)) lines.Add($"  -initrd {Q(InitrdPathBox.Text)}");
-                if (!string.IsNullOrWhiteSpace(KernelCmdlineBox.Text)) lines.Add($"  -append \"{KernelCmdlineBox.Text}\"");
-            }
-            if (!string.IsNullOrWhiteSpace(DiskPathBox.Text)) lines.Add($"  -drive file={Q(DiskPathBox.Text)}");
-            if (!string.IsNullOrWhiteSpace(CdromPathBox.Text)) lines.Add($"  -cdrom {Q(CdromPathBox.Text)}");
-            if (!string.IsNullOrWhiteSpace(BootOrderBox.Text)) lines.Add($"  -boot order={BootOrderBox.Text}");
-            var display = (DisplayCombo.SelectedItem as ComboBoxItem)?.Content as string ?? "gtk";
-            lines.Add(display == "console" ? "  -display none" : $"  -display {display}");
-            if (GdbEnabledCheckBox.IsChecked == true) lines.Add("  -gdb tcp:127.0.0.1:<auto>");
-            if (GdbWaitCheckBox.IsChecked == true) lines.Add("  -S                      # managed by UHP");
-            lines.Add("  -qmp tcp:127.0.0.1:<auto>  # managed by UHP");
-            if (!string.IsNullOrWhiteSpace(ExtraArgsBox.Text)) lines.Add($"  {ExtraArgsBox.Text.Trim()}");
+        var lines = new System.Collections.Generic.List<string>();
+        if (model.IsQemu)
+        {
+            lines.Add($"qemu-system-{previewEnv.Platform.Architecture}.exe");
+            AppendArgLines(lines, VmProcessManager.PreviewArguments(previewEnv));
         }
         else
         {
             lines.Add("riscv-emu.exe");
-            if (kind == WorkloadKind.BareMetalElf && !string.IsNullOrWhiteSpace(ElfPathBox.Text)) lines.Add($"  --elf {Q(ElfPathBox.Text)}");
-            if (kind == WorkloadKind.LinuxKernel)
+            try
             {
-                if (!string.IsNullOrWhiteSpace(KernelPathBox.Text)) lines.Add($"  --kernel {Q(KernelPathBox.Text)}");
-                if (!string.IsNullOrWhiteSpace(InitrdPathBox.Text)) lines.Add($"  --initrd {Q(InitrdPathBox.Text)}");
-                lines.Add($"  --append \"console=ttyS0 earlycon=sbi {KernelCmdlineBox.Text.Trim()}\"".TrimEnd());
+                // Same "<auto>" convention as VmProcessManager.
+                // PreviewArguments - a real GDB port number is resolved
+                // only once Power On actually runs, never here.
+                const int placeholderGdbPort = 54321;
+                var build = RiscvEmuBoot.Build(previewEnv, _settings.RiscvEmuDir, model.GdbEnabled ? placeholderGdbPort : (int?)null);
+                AppendArgLines(lines, build.Arguments.Select(a => a == placeholderGdbPort.ToString() ? "<auto>" : a).ToList());
             }
-            lines.Add($"  --mem {MemoryBox.Text.Trim()}M");
-            if (!string.IsNullOrWhiteSpace(DiskPathBox.Text)) lines.Add($"  --disk {Q(DiskPathBox.Text)}");
-            if (GdbEnabledCheckBox.IsChecked == true) lines.Add("  --gdb tcp:127.0.0.1:<auto>");
-            if (GdbWaitCheckBox.IsChecked == true) lines.Add("  --gdb-wait              # managed by UHP");
+            catch (System.InvalidOperationException)
+            {
+                // RiscvEmuBoot.Build refuses outright (riscv-emu.exe not
+                // found at this QemuDir, or neither a Bare-metal ELF nor
+                // a Kernel Image set yet) - a live-updating preview must
+                // still render something for a draft that is not ready
+                // to Power On yet, the same way the old hand-written
+                // preview silently showed an incomplete command instead
+                // of throwing.
+                lines.Add("  (set a Bare-metal ELF or Kernel Image to see the real command)");
+            }
         }
 
         CommandPreviewText.Text = string.Join("\n", lines);
+    }
+
+    /// <summary>Formats a flat BuildArguments/RiscvEmuBoot.Build-style
+    /// argument list (flag, value, flag, value, ...; a handful of boolean
+    /// flags with no value at all) into one line per flag, matching the
+    /// mockup's own display - pairs a flag with the next token unless
+    /// that token itself starts with "-" (every real flag in either
+    /// builder's own output does; no value ever does, short of a
+    /// pathological Workload.ExtraArgs token - display-only, and
+    /// CopyPreviewButton_Click flattens these lines back to one anyway,
+    /// so a misgrouped line there would be cosmetic, never a wrong
+    /// command).</summary>
+    private static void AppendArgLines(System.Collections.Generic.List<string> lines, System.Collections.Generic.IReadOnlyList<string> args)
+    {
+        for (var i = 0; i < args.Count; i++)
+        {
+            var line = "  " + args[i];
+            if (i + 1 < args.Count && !args[i + 1].StartsWith('-'))
+            {
+                line += " " + Q(args[i + 1]);
+                i++;
+            }
+            lines.Add(line);
+        }
     }
 
     /// <summary>The displayed text is deliberately multi-line (one flag

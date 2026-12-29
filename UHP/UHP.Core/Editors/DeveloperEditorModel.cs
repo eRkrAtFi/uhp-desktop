@@ -94,9 +94,32 @@ public sealed class DeveloperEditorModel
     /// QEMU can run. A tiny static, WPF-free function so UHP.SelfTest
     /// can exercise the exact decision DeveloperEditor's own
     /// EngineCombo_SelectionChanged makes, not a UI-only copy of
-    /// it.</summary>
-    public static string ArchitectureForEngine(string engineId, string lastQemuArchitecture, string lastRiscvArchitecture) =>
-        engineId == "RiscvEmu" ? lastRiscvArchitecture : lastQemuArchitecture;
+    /// it.
+    ///
+    /// <paramref name="lastQemuArchitecture"/> is null when Qemu has never
+    /// actually been visited for real in this editing session (a
+    /// riscv-emu-only draft, like the "Bare-metal / embedded" wizard card
+    /// produces, never had one) - in that case, rather than always
+    /// falling back to the hardcoded x86_64 placeholder, the architecture
+    /// just left behind (<paramref name="leavingArchitecture"/>) is kept
+    /// if this Qemu install actually ships a binary for it
+    /// (<paramref name="qemuArchitectures"/> - e.g. riscv-emu's own
+    /// riscv64 carries over to qemu-system-riscv64.exe). Manual test
+    /// feedback, 2026-12-29: without this, the "Bare-metal / embedded"
+    /// card's own riscv-emu draft switched to Qemu always landed on
+    /// x86_64 with Machine type blank, never the riscv64 it was already
+    /// running - not even an invalid combination, just a silently
+    /// discarded one.</summary>
+    public static string ArchitectureForEngine(string engineId, string? lastQemuArchitecture, string lastRiscvArchitecture,
+        string? leavingArchitecture = null, System.Collections.Generic.IReadOnlyList<string>? qemuArchitectures = null)
+    {
+        if (engineId == "RiscvEmu") return lastRiscvArchitecture;
+        if (!string.IsNullOrWhiteSpace(lastQemuArchitecture)) return lastQemuArchitecture;
+        if (leavingArchitecture != null && qemuArchitectures != null &&
+            qemuArchitectures.Contains(leavingArchitecture, StringComparer.OrdinalIgnoreCase))
+            return leavingArchitecture;
+        return "x86_64";
+    }
 
     public static DeveloperEditorModel FromConfig(EnvironmentConfig env)
     {
@@ -193,23 +216,46 @@ public sealed class DeveloperEditorModel
         // Manual test feedback, 2026-12-19: switching Engine QEMU ->
         // riscv-emu -> QEMU could leave Architecture on "riscv64" (see
         // ArchitectureForEngine's own remarks on why) with MachineType
-        // still "q35" - qemu-system-riscv64 with a q35 machine type and
-        // an x86 OVMF is not a combination QEMU can run at all
-        // (VmProcessManager.StartAsync's own UEFI compatibility check
-        // already refuses this for OVMF specifically; q35/pc are x86_64-
-        // only machine types regardless of firmware). Caught here too,
-        // at Save, rather than only once Power On fails.
+        // still "q35" - q35/pc are x86_64-only machine types regardless
+        // of firmware. Caught here too, at Save, rather than only once
+        // Power On fails.
         if (isQemu)
         {
-            var machineLower = MachineType.Trim().ToLowerInvariant();
+            var machineTrim = MachineType.Trim();
+            var machineLower = machineTrim.ToLowerInvariant();
             var isX86OnlyMachine = machineLower == "q35" || machineLower == "pc";
-            var wantsUefi = FirmwareOverrideEnabled && !string.IsNullOrWhiteSpace(UefiProfile);
-            if ((isX86OnlyMachine || wantsUefi) && !string.Equals(Architecture, "x86_64", StringComparison.OrdinalIgnoreCase))
+            if (isX86OnlyMachine && !string.Equals(Architecture, "x86_64", StringComparison.OrdinalIgnoreCase))
             {
                 errorField = DeveloperEditorField.Architecture;
-                errorMessage = wantsUefi
-                    ? "OVMF (UEFI) firmware only exists for x86_64 - pick x86_64, or turn off the UEFI firmware override."
-                    : $"Machine type \"{MachineType.Trim()}\" only exists for x86_64 - pick x86_64, or clear Machine type.";
+                errorMessage = $"Machine type \"{machineTrim}\" only exists for x86_64 - pick x86_64, or clear Machine type.";
+                return false;
+            }
+
+            // Phase 1 PR 2 (step 3): VmProcessManager.ResolveEffectiveFirmware
+            // is the one place "Override on, or Automatic for a UEFI
+            // application workload" gets resolved into an effective
+            // Machine type/UEFI profile pair - the same call WriteTo
+            // below makes to decide what to actually write, so validating
+            // here can never again drift out of step with it the way a
+            // hand-written mirror of its branching did (manual test
+            // feedback: an Automatic UEFI application Saved with Machine
+            // type "xyz" with no error at all, the #50 bug reached
+            // through a firmware path the very first fix in this PR,
+            // which only checked FirmwareOverrideEnabled/UefiProfile
+            // directly, did not cover).
+            //
+            // Architecture is passed through exactly as the user set it -
+            // ResolveEffectiveFirmware never touches it, and neither does
+            // WriteTo any more (see its own remarks): an incompatible
+            // Architecture is this validation's job to reject, not
+            // something silently corrected on the way to being saved.
+            var resolvedFirmware = VmProcessManager.ResolveEffectiveFirmware(machineTrim, FirmwareOverrideEnabled, UefiProfile, kind);
+            if (VmProcessManager.ValidateUefiCompatibility(Architecture, resolvedFirmware.MachineType, resolvedFirmware.UefiProfile) is { } uefiCompatError)
+            {
+                errorField = DeveloperEditorField.Architecture;
+                errorMessage = FirmwareOverrideEnabled
+                    ? $"{uefiCompatError} Pick x86_64 and Machine type q35, or turn off the UEFI firmware override."
+                    : $"{uefiCompatError} Pick x86_64 and Machine type q35 - a UEFI application always needs this combination.";
                 return false;
             }
         }
@@ -264,7 +310,33 @@ public sealed class DeveloperEditorModel
             }
         }
 
-        env.Name = name;
+        WriteTo(env, qemuDir, diskPath);
+
+        errorField = default;
+        errorMessage = "";
+        return true;
+    }
+
+    /// <summary>The actual field-writing half of TryApplyTo, pulled out
+    /// so the Developer editor's own command preview
+    /// (DeveloperEditor.xaml.cs UpdateCommandPreview, via ToPreviewConfig
+    /// below) can get the exact same EnvironmentConfig a successful Save
+    /// would produce - without this method ever being called a second
+    /// time, hand-written, against the live UI controls instead (the
+    /// drift risk that left the old command preview silently out of
+    /// step with VmProcessManager.BuildArguments' own real logic, phase
+    /// 1 PR 2's own vision/NEXT.md open item). Callable unconditionally
+    /// once a caller has decided writing is safe - TryApplyTo only after
+    /// every validation above passes, ToPreviewConfig always (a live-
+    /// updating preview keeps rendering something for a draft that is
+    /// not valid yet, the same way the old hand-written preview
+    /// did).</summary>
+    private void WriteTo(EnvironmentConfig env, string qemuDir, string diskPath)
+    {
+        var isQemu = IsQemu;
+        var kind = WorkloadKind;
+
+        env.Name = Name.Trim();
         env.Description = Description.Trim();
         env.EngineId = isQemu ? "Qemu" : "RiscvEmu";
         env.Workload.Kind = kind;
@@ -294,24 +366,36 @@ public sealed class DeveloperEditorModel
         if (isQemu)
         {
             env.Firmware.ManualOverride = FirmwareOverrideEnabled;
+
+            // Phase 1 PR 2 (step 3): the same ResolveEffectiveFirmware
+            // call TryApplyTo's own validation already made above (before
+            // ever reaching WriteTo) - sharing it here is what guarantees
+            // the two can never drift into disagreement again. Note what
+            // this does NOT do any more: it never touches
+            // env.Platform.Architecture. Before this PR, both branches
+            // below silently forced Architecture to "x86_64" whenever a
+            // UEFI profile ended up set - harmless once validation above
+            // already rejects every Architecture that would have needed
+            // that forcing, but still a silent correction rather than a
+            // validation error, and the one thing ToPreviewConfig (which
+            // skips validation entirely, by design) could reach WriteTo
+            // with ever since. Architecture is now always exactly what
+            // the draft/env already had - env.Platform.Architecture is
+            // set once, unconditionally, from the raw Architecture field
+            // above, and nothing in this method writes it a second time.
+            var resolvedFirmware = VmProcessManager.ResolveEffectiveFirmware(MachineType.Trim(), FirmwareOverrideEnabled, UefiProfile, kind);
+            env.Platform.MachineType = resolvedFirmware.MachineType;
+            env.Firmware.UefiProfile = resolvedFirmware.UefiProfile;
+
             if (FirmwareOverrideEnabled)
             {
                 env.Firmware.FirmwarePath = FirmwarePath.Trim();
-                env.Firmware.UefiProfile = UefiProfile;
                 env.Firmware.UefiCodePath = UefiCodePath.Trim();
                 env.Firmware.UefiVarsTemplatePath = UefiVarsTemplatePath.Trim();
-                if (!string.IsNullOrWhiteSpace(env.Firmware.UefiProfile))
-                {
-                    env.Platform.Architecture = "x86_64";
-                    if (string.IsNullOrWhiteSpace(env.Platform.MachineType)) env.Platform.MachineType = "q35";
-                }
             }
             else if (kind == WorkloadKind.UefiApplication)
             {
-                env.Firmware.UefiProfile = "OVMF";
                 env.Firmware.FirmwarePath = "";
-                env.Platform.Architecture = "x86_64";
-                if (string.IsNullOrWhiteSpace(env.Platform.MachineType)) env.Platform.MachineType = "q35";
                 if (OvmfLocator.FindDefault(qemuDir, "OVMF") is { } found)
                 {
                     env.Firmware.UefiCodePath = found.CodePath;
@@ -337,9 +421,10 @@ public sealed class DeveloperEditorModel
                 // all. Clearing here is what makes Firmware actually
                 // follow kind automatically, the same way it already
                 // did going the other way (into UEFI application,
-                // just above).
+                // just above). ResolveEffectiveFirmware already returned
+                // UefiProfile="" for this branch (written above); only
+                // the remaining Firmware fields need clearing here.
                 env.Firmware.FirmwarePath = "";
-                env.Firmware.UefiProfile = "";
                 env.Firmware.UefiCodePath = "";
                 env.Firmware.UefiVarsTemplatePath = "";
             }
@@ -350,9 +435,23 @@ public sealed class DeveloperEditorModel
         env.Debug.GdbEnabled = GdbEnabled;
         env.Debug.GdbWaitForDebugger = GdbWaitForDebugger;
         env.Debug.GdbPort = GdbPort;
+    }
 
-        errorField = default;
-        errorMessage = "";
-        return true;
+    /// <summary>A throwaway EnvironmentConfig reflecting exactly what is
+    /// currently typed into the Developer editor - built via the same
+    /// WriteTo that a real Save uses, skipping TryApplyTo's own
+    /// validation entirely (a live-updating preview must keep rendering
+    /// something sensible for a draft that is not valid yet: a blank
+    /// path, Memory not yet a number, ...). Used only for
+    /// VmProcessManager.PreviewArguments - never saved, never shown to
+    /// vmService. <paramref name="qemuDir"/> matters here too - the
+    /// "Automatic" UEFI application branch inside WriteTo re-derives
+    /// UefiCodePath/UefiVarsTemplatePath from it via OvmfLocator, the
+    /// same as a real Save would.</summary>
+    public EnvironmentConfig ToPreviewConfig(string qemuDir)
+    {
+        var env = new EnvironmentConfig();
+        WriteTo(env, qemuDir, diskPath: DiskPath.Trim());
+        return env;
     }
 }
