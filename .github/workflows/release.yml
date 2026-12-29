@@ -4,6 +4,18 @@ on:
   push:
     tags:
       - "v*"
+  # Dry run, by hand, before actually tagging a release: builds the
+  # exact same zip (same steps, same publish\data removal) and verifies
+  # the same release-notes file exists, but only uploads the zip as a
+  # workflow artifact - never a GitHub Release, never a tag. See the
+  # "Create GitHub Release" step's own `if` below for the one thing
+  # that differs between the two trigger kinds.
+  workflow_dispatch:
+    inputs:
+      notes_version:
+        description: 'Release notes file to verify (release-notes/<this>.md) - dry run only, no release or tag is created'
+        required: false
+        default: "v0.8.0"
 
 permissions:
   contents: write
@@ -13,6 +25,29 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Determine which release notes file to verify
+        id: notes
+        shell: pwsh
+        run: |
+          $version = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.notes_version }}" } else { "${{ github.ref_name }}" }
+          "path=release-notes/$version.md" >> $env:GITHUB_OUTPUT
+
+      # Fails fast, before any of the expensive build steps below: a
+      # release with no real, repo-tracked notes for its own tag is not
+      # something this workflow should ever publish (not even a draft)
+      # - see PR #18, which flagged this gap back when this workflow
+      # still just used generate_release_notes's own auto-generated
+      # "What's Changed" list instead of this file. Same check for a
+      # workflow_dispatch dry run - the whole point is to catch this
+      # before a real tag push would hit it.
+      - name: Verify release notes exist
+        shell: pwsh
+        run: |
+          $notesPath = "${{ steps.notes.outputs.path }}"
+          if (-not (Test-Path $notesPath)) {
+            throw "Missing release notes file '$notesPath' - add it (and merge it to main) before pushing this tag. Refusing to publish a release with no real, reviewed notes."
+          }
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -36,16 +71,42 @@ jobs:
         run: .\package-portable.ps1
         shell: pwsh
 
+      # Defense-in-depth, not expected to ever actually fire: this is a
+      # fresh checkout on a GitHub-hosted runner, so publish\data should
+      # never exist at all (the app only ever creates it at runtime, and
+      # nothing in this workflow runs UHP.Desktop.exe) - but the
+      # released zip must never bundle it regardless, the same rule
+      # CLAUDE.md's "Real user data" section holds Claude to everywhere
+      # else this folder is touched.
+      - name: Remove publish\data before zipping, if present
+        working-directory: UHP
+        shell: pwsh
+        run: |
+          $dataDir = "publish\data"
+          if (Test-Path $dataDir) {
+            Remove-Item -Recurse -Force $dataDir
+          }
+
       - name: Zip the portable bundle
         working-directory: UHP
         run: Compress-Archive -Path publish\* -DestinationPath UHP-Desktop-portable.zip
         shell: pwsh
 
-      - name: Create GitHub Release
+      - name: Upload zip as a build artifact (dry run only - no release/tag)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: UHP-Desktop-portable-dry-run
+          path: UHP/UHP-Desktop-portable.zip
+          retention-days: 7
+
+      - name: Create GitHub Release (draft)
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
+          draft: true
           files: UHP/UHP-Desktop-portable.zip
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.path }}
           # No riscv64 kernel/initramfs is attached here - see
           # THIRD_PARTY.md for why; the portable bundle works for real
           # QEMU VMs out of the box, and for riscv-emu VMs once a kernel
