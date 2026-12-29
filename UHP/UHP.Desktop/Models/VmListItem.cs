@@ -126,6 +126,7 @@ public class VmListItem : INotifyPropertyChanged
             _state = value;
             Raise(nameof(State));
             Raise(nameof(IsRunning));
+            Raise(nameof(ShowGuestState));
             Raise(nameof(StatusBrush));
             Raise(nameof(StatusText));
             Raise(nameof(GdbEndpoint));
@@ -207,6 +208,14 @@ public class VmListItem : INotifyPropertyChanged
     /// <summary>True for any state other than Stopped - drives whether
     /// live resource usage applies at all.</summary>
     public bool IsRunning => _state != VmState.Stopped;
+
+    /// <summary>The General card's own "Guest state (QMP)" row - visible
+    /// only once both the engine/workload can report it at all
+    /// (Hardware.SupportsGuestDetail) AND this Environment is actually
+    /// running. GuestDetail itself is always null while stopped (see its
+    /// own remarks), which used to leave the row visible but blank
+    /// whenever SupportsGuestDetail alone was true.</summary>
+    public bool ShowGuestState => IsRunning && Hardware.SupportsGuestDetail;
 
     // Just the four engine-agnostic states, never QMP's own extra detail
     // (e.g. "running" itself, or "paused") - that produced the confusing
@@ -319,6 +328,18 @@ public class VmListItem : INotifyPropertyChanged
 
     public void RefreshFromConfig()
     {
+        // Found manually testing the General card (phase 1 PR 1): after
+        // editing an Environment's Settings and Save, "Description" and
+        // "UEFI profile" kept showing their OLD (often empty) value even
+        // though the save itself was correct on disk - bindings rooted at
+        // Config.* (Config.Description, Config.Firmware.UefiProfile) only
+        // ever re-evaluate when THIS property's own PropertyChanged fires,
+        // and nothing below Config (a plain POCO, no
+        // INotifyPropertyChanged of its own) ever raises it. Every other
+        // row on this same card reads through a flat VmListItem property
+        // (Hardware, HasUefiProfile, ConfigFilePath, ...) that IS raised
+        // below, which is why only these two looked broken.
+        Raise(nameof(Config));
         Raise(nameof(Name));
         Raise(nameof(Kind));
         Raise(nameof(Hardware));
