@@ -191,6 +191,15 @@ placeholder:
   re-saved since, is now started using its *effective* firmware (what
   its current `Workload.Kind`/`Firmware.ManualOverride` actually imply)
   rather than that stale stored value.
+- The New Environment wizard has a fourth card, **UEFI development**,
+  alongside Operating system/Kernel-bootloader/Bare-metal-embedded.
+  Creating a brand-new UEFI application Environment used to mean
+  picking "Bare-metal / embedded" and then switching the Developer
+  editor's own workload-type control to "UEFI app (.efi)" by hand -
+  nothing in the wizard itself ever mentioned UEFI. The new card sets
+  the whole combination a UEFI application needs (Architecture,
+  Machine type, OVMF firmware), not just the workload type, so the
+  Developer editor already shows it filled in the moment it opens.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway
