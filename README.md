@@ -5,9 +5,10 @@
 > below for what works and what doesn't yet, and
 > [Reporting bugs](#reporting-bugs) if something breaks.
 
-A Windows desktop Environment manager (**UHP Desktop**, .NET 8/WPF) paired
-with a hand-written RISC-V system emulator (**riscv-emu**) built from
-scratch in C and verified at every step against real QEMU.
+A Windows desktop Environment manager (**UHP Desktop**, part of **UHP -
+Universal Hypervisor Platform**, .NET 8/WPF) paired with a hand-written
+RISC-V system emulator (**riscv-emu**) built from scratch in C and
+verified at every step against real QEMU.
 
 - **UHP Desktop** (`UHP/`) manages Environments two ways: real
   QEMU Environments (it drives `qemu-system-*.exe` over QMP, the same way
