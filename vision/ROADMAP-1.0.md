@@ -429,10 +429,11 @@ the audit above has been reviewed, per the user's own instruction.
 3. **2, 3, 4** (QEMU snapshots, port forwarding, Environment export/
    import) - the three concrete new capabilities, once the ground
    under them (order 1-2 above) is stable.
-4. **1 and 9** (VirtualBox third engine; visibility) run in parallel -
-   the engine is the largest single effort and doesn't block or get
-   blocked by anything else left, and visibility work (README,
-   screenshots, GitHub Pages) can proceed independently alongside it.
-5. **11 and 10** (riscv-emu Linux packaging; UEFI TtyTerm/reattach
-   root-cause fix) last - both are self-contained and don't gate
-   anything else in this list.
+4. **1 and 9** (VirtualBox third engine; UEFI TtyTerm/reattach
+   root-cause fix) run in parallel - the engine is the largest single
+   effort and doesn't block or get blocked by anything else left, and
+   the UEFI console fix is self-contained enough to proceed alongside
+   it.
+5. **11 and 10** (riscv-emu Linux packaging; visibility - README,
+   screenshots, GitHub Pages) last - both are self-contained and don't
+   gate anything else in this list.
