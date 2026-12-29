@@ -76,7 +76,15 @@ public partial class MainWindow : Window
         // separate refresh afterward.
         if (AppPaths.HasUnimportedLegacyData())
         {
-            var confirmed = ConfirmDialog.ShowYesNo(this,
+            // owner: null, not this - this window has not been shown yet
+            // at this point in its own constructor (WPF's StartupUri
+            // mechanism calls Show() only after the constructor returns),
+            // and Window.Owner's setter throws "Cannot set Owner property
+            // to a Window that has not been shown previously" if given a
+            // not-yet-shown window. Confirmed directly, 2026-12-29: this
+            // exact crash, for the equivalent quarantine notice dialog a
+            // few lines below - see ReportQuarantinedEnvironmentsIfAny.
+            var confirmed = ConfirmDialog.ShowYesNo(null,
                 "Found existing UHP data in %APPDATA%. Import it?\n\n" +
                 "Only Environment configurations are imported - disk images are not copied and stay where they already are.",
                 "Import existing data?", isDestructive: false);
@@ -172,7 +180,15 @@ public partial class MainWindow : Window
         var fileNames = string.Join(", ", quarantined.Select(Path.GetFileName));
         _vmService.RecordTask("Quarantine", fileNames, false,
             $"{quarantined.Count} Environment configuration file(s) could not be loaded safely and were left untouched on disk, not loaded: {fileNames}. A copy was made alongside each (same name with \".bak\" appended) for diagnosis.");
-        ConfirmDialog.ShowNotice(this,
+        // owner: null, not this - called from the constructor, before
+        // this window has ever been shown (see the "import legacy data"
+        // prompt's own identical remark above). Confirmed directly,
+        // 2026-12-29: passing `this` here crashed the whole app on
+        // startup with "Cannot set Owner property to a Window that has
+        // not been shown previously" the moment an actual quarantined
+        // file existed - a path this app had never actually been run
+        // against before, only read in the code.
+        ConfirmDialog.ShowNotice(null,
             $"{quarantined.Count} Environment configuration file(s) in the data folder could not be loaded safely, so they were left completely untouched (not loaded, not changed, not deleted):\n\n{fileNames}\n\n" +
             "A diagnostic copy of each (same name with \".bak\" appended) was made alongside the original. See Recent Tasks for this note, and ask for help before editing or deleting either file by hand.",
             "Environment configuration(s) quarantined");

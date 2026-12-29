@@ -4582,6 +4582,67 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         Check(string.IsNullOrEmpty(autoUefiEnv.Firmware.UefiProfile) && string.IsNullOrEmpty(autoUefiEnv.Firmware.FirmwarePath), true,
             "...and Firmware no longer has the previous workload type's own automatic UEFI profile left over");
     }
+
+    Console.WriteLine("\n--- fix/migration-quarantine follow-up: no false positives across every WorkloadKind x engine combination above, at every real SchemaVersion (1-5) ---");
+    // The quarantine check further up this file only proves the ONE
+    // targeted case (a genuine v5 file stripped of its own
+    // SchemaVersion property). That cannot by itself prove the
+    // detection never fires on a real, un-corrupted old file - every
+    // combination this file already knows about (the 6 fixtures just
+    // above), saved at every schema version an app build has ever
+    // actually produced (EnvironmentMigration.CurrentSchemaVersion is
+    // 5 today), must still load normally and never quarantine.
+    // Structurally this should always hold - every version from 1
+    // onward has always had its own SchemaVersion property set
+    // (EnvironmentMigration.Migrate sets it to 1 immediately, each
+    // MigrateVxToVx+1 bumps it) - but that is exactly the kind of
+    // "should always hold" worth an actual regression test, not just a
+    // read of the code.
+    {
+        var store = new EnvironmentStore();
+        var combos = new[] { qemuOsEnv, qemuKernelEnv, qemuElfEnv, qemuUefiEnv, riscvKernelEnv, riscvElfEnv };
+        var writtenPaths = new List<string>();
+        var expectedIds = new List<string>();
+        try
+        {
+            Directory.CreateDirectory(AppPaths.VmsDir);
+            foreach (var combo in combos)
+            {
+                for (var schemaVersion = 1; schemaVersion <= EnvironmentMigration.CurrentSchemaVersion; schemaVersion++)
+                {
+                    var versioned = DeepCopy(combo);
+                    versioned.Id = $"selftest-quarantine-no-false-positive-{combo.Name}-v{schemaVersion}-{Guid.NewGuid():N}";
+                    versioned.SchemaVersion = schemaVersion;
+                    var path = Path.Combine(AppPaths.VmsDir, versioned.Id + ".json");
+                    File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(versioned, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                    writtenPaths.Add(path);
+                    expectedIds.Add(versioned.Id);
+                }
+            }
+
+            var loaded = store.LoadAll();
+            var quarantinedOfOurs = writtenPaths.Where(p => store.LastQuarantinedFiles.Contains(p)).ToList();
+            Check(quarantinedOfOurs.Count == 0, true,
+                $"none of the {writtenPaths.Count} combo x schema-version fixtures were quarantined",
+                $" (actual quarantined: {string.Join(", ", quarantinedOfOurs)})");
+            var missingIds = expectedIds.Where(id => !loaded.Any(v => v.Id == id)).ToList();
+            Check(missingIds.Count == 0, true,
+                "every one of those fixtures loaded successfully",
+                $" (actual missing: {string.Join(", ", missingIds)})");
+            var unexpectedBakFiles = writtenPaths.Where(p => File.Exists(p + ".bak")).ToList();
+            Check(unexpectedBakFiles.Count == 0, true,
+                "no .bak file was created for any of them (QuarantineCorruptFile never ran)",
+                $" (actual: {string.Join(", ", unexpectedBakFiles)})");
+        }
+        finally
+        {
+            foreach (var path in writtenPaths)
+            {
+                try { File.Delete(path); } catch { }
+                try { File.Delete(path + ".bak"); } catch { }
+            }
+        }
+    }
 }
 
 Console.WriteLine("\n--- Manual test feedback (2026-12-18): a brand-new Classic Environment with no disk/ISO attached must still Save ---");

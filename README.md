@@ -150,7 +150,12 @@ placeholder:
   that old, unrelated flat shape and overwritten the real file with a
   near-empty config built almost entirely from that shape's own
   defaults. Reported via both a Recent Tasks entry and a startup dialog
-  naming every file this happened to.
+  naming every file this happened to - that startup dialog itself used
+  to crash the whole app the moment a quarantined file actually existed
+  (`Window.Owner` cannot be set to a window not yet shown, and this
+  dialog ran from inside `MainWindow`'s own constructor); found only by
+  actually triggering it in the running app, not by reading the code,
+  and now shows correctly instead.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway
