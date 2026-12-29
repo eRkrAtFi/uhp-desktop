@@ -2421,6 +2421,31 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
         CheckArgv(actualGdb, WithQemuGdb(expectedNoGdb), $"Golden argv unchanged: {label} (with GDB)");
     }
 
+    // Phase 1 PR 2's own PreviewArguments (DeveloperEditor.xaml.cs
+    // UpdateCommandPreview, via DeveloperEditorModel.ToPreviewConfig) -
+    // proves it actually calls the real BuildArguments rather than a
+    // third, hand-written copy of it: every real flag/value this fixture
+    // would produce at Power On time is still there, with only the
+    // port-bearing values replaced by "<auto>" - covering all three
+    // textual shapes a port can take (-qmp's "tcp:...", -vnc's own
+    // display-number arithmetic, and the console chardev's "port=...").
+    {
+        var previewVm = new EnvironmentConfig
+        {
+            Name = "golden-preview-vnc-gdb",
+            Platform = new Platform { MemoryMB = 2048, CpuCores = 2 },
+            Workload = new Workload { DiskPath = @"C:\fake\disk.qcow2" },
+            Debug = new DebugConfiguration { Display = "vnc", GdbEnabled = true },
+        };
+        var previewArgs = VmProcessManager.PreviewArguments(previewVm);
+        var realArgs = VmProcessManager.BuildArguments(previewVm, 54321, 54321, 54321, null, null, null);
+        var realArgsWithAutoPorts = realArgs.Select((a, i) =>
+            i > 0 && realArgs[i - 1] == "-vnc" ? "127.0.0.1:<auto>" :
+            a.Replace("127.0.0.1:54321", "127.0.0.1:<auto>")).ToList();
+        CheckArgv(previewArgs, realArgsWithAutoPorts, "PreviewArguments calls the real BuildArguments (VNC + GDB, QMP always on): every flag matches, only port values read \"<auto>\"");
+        Check(previewArgs.Contains("-vnc"), true, "...and -vnc is actually present (the old hand-written preview never rendered it at all)");
+    }
+
     if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
     {
         // RiscvEmuBoot.Build always appends "--gdb <port>" right before
@@ -4750,6 +4775,46 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         Check(badUefiArchModel.TryApplyTo(badUefiArchEnv, editorTestService, qemuDir, out var badUefiArchField, out _), false,
             "Save is rejected for OVMF (UEFI) firmware combined with a non-x86_64 Architecture");
         Check(badUefiArchField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field too", $" (actual: {badUefiArchField})");
+
+        // Phase 1 PR 2: the actual gap neither check above exercises -
+        // Architecture = x86_64 (correct) but Machine type set to
+        // something other than "q35" (here "xyz") while an OVMF profile
+        // is in effect. Before this PR, DeveloperEditorModel's own
+        // narrower check only looked at Architecture, so this combination
+        // Saved with no error at all, only to be refused once Power On
+        // actually ran VmProcessManager.StartAsync's own check - the real
+        // bug report on #50, not yet covered by either existing case.
+        var badMachineXyzEnv = DeepCopy(qemuKernelEnv);
+        var badMachineXyzModel = DeveloperEditorModel.FromConfig(badMachineXyzEnv);
+        badMachineXyzModel.MachineType = "xyz";
+        badMachineXyzModel.FirmwareOverrideEnabled = true;
+        badMachineXyzModel.UefiProfile = "OVMF";
+        badMachineXyzModel.UefiCodePath = @"C:\qemu\OVMF_CODE.fd";
+        badMachineXyzModel.UefiVarsTemplatePath = @"C:\qemu\OVMF_VARS.fd";
+        Check(badMachineXyzModel.TryApplyTo(badMachineXyzEnv, editorTestService, qemuDir, out var badMachineXyzField, out _), false,
+            "Save is rejected for OVMF (UEFI) firmware combined with Machine type \"xyz\" (correct x86_64 Architecture, wrong Machine type) - the actual #50 bug report");
+        Check(badMachineXyzField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field", $" (actual: {badMachineXyzField})");
+
+        // Same combination, through ClassicEditorModel's own "Show
+        // advanced" Machine type override (ClassicEditor.xaml's
+        // MachineTypeBox) - the bug is reachable from either editor, so
+        // the fix (VmProcessManager.ValidateUefiCompatibility, shared by
+        // both) needs to cover both. Also proves the fix's other half: a
+        // rejected Save leaves env completely untouched, not half-written
+        // (TryApplyTo's own doc comment already promised this; before
+        // this PR the UEFI branch wrote Firmware.UefiProfile/Platform.
+        // Architecture/MachineType before any validation could reject
+        // the Save at all).
+        var classicXyzEnv = DeepCopy(qemuOsEnv);
+        var classicXyzSnapshotJson = System.Text.Json.JsonSerializer.Serialize(classicXyzEnv);
+        var classicXyzModel = ClassicEditorModel.FromConfig(classicXyzEnv);
+        classicXyzModel.UseUefi = true;
+        classicXyzModel.MachineType = "xyz";
+        Check(classicXyzModel.TryApplyTo(classicXyzEnv, editorTestService, qemuDir, out var classicXyzField, out _), false,
+            "ClassicEditorModel: Save is rejected for UEFI combined with Machine type \"xyz\" too");
+        Check(classicXyzField == ClassicEditorField.General, true, "...and the error is attributed to the General field", $" (actual: {classicXyzField})");
+        Check(System.Text.Json.JsonSerializer.Serialize(classicXyzEnv) == classicXyzSnapshotJson, true,
+            "...and the rejected Save left env completely unchanged, not half-written with the new Firmware/Architecture/MachineType values");
     }
 
     // Manual test feedback, 2026-12-19: switching workload type away

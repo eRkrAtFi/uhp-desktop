@@ -193,23 +193,33 @@ public sealed class DeveloperEditorModel
         // Manual test feedback, 2026-12-19: switching Engine QEMU ->
         // riscv-emu -> QEMU could leave Architecture on "riscv64" (see
         // ArchitectureForEngine's own remarks on why) with MachineType
-        // still "q35" - qemu-system-riscv64 with a q35 machine type and
-        // an x86 OVMF is not a combination QEMU can run at all
-        // (VmProcessManager.StartAsync's own UEFI compatibility check
-        // already refuses this for OVMF specifically; q35/pc are x86_64-
-        // only machine types regardless of firmware). Caught here too,
-        // at Save, rather than only once Power On fails.
+        // still "q35" - q35/pc are x86_64-only machine types regardless
+        // of firmware. Caught here too, at Save, rather than only once
+        // Power On fails.
         if (isQemu)
         {
-            var machineLower = MachineType.Trim().ToLowerInvariant();
+            var machineTrim = MachineType.Trim();
+            var machineLower = machineTrim.ToLowerInvariant();
             var isX86OnlyMachine = machineLower == "q35" || machineLower == "pc";
             var wantsUefi = FirmwareOverrideEnabled && !string.IsNullOrWhiteSpace(UefiProfile);
-            if ((isX86OnlyMachine || wantsUefi) && !string.Equals(Architecture, "x86_64", StringComparison.OrdinalIgnoreCase))
+            if (isX86OnlyMachine && !string.Equals(Architecture, "x86_64", StringComparison.OrdinalIgnoreCase))
             {
                 errorField = DeveloperEditorField.Architecture;
-                errorMessage = wantsUefi
-                    ? "OVMF (UEFI) firmware only exists for x86_64 - pick x86_64, or turn off the UEFI firmware override."
-                    : $"Machine type \"{MachineType.Trim()}\" only exists for x86_64 - pick x86_64, or clear Machine type.";
+                errorMessage = $"Machine type \"{machineTrim}\" only exists for x86_64 - pick x86_64, or clear Machine type.";
+                return false;
+            }
+
+            // Phase 1 PR 2: the same Architecture/Machine type check
+            // VmProcessManager.StartAsync (via PrepareUefiState) already
+            // enforces at Power On, called here too - closes a real gap
+            // found testing #50 where Machine type "xyz" + an OVMF
+            // profile Saved without any error at all, only to be refused
+            // once Power On actually ran that check (the two paths used
+            // to be independently-written and could disagree).
+            if (wantsUefi && VmProcessManager.ValidateUefiCompatibility(Architecture, machineTrim, UefiProfile) is { } uefiCompatError)
+            {
+                errorField = DeveloperEditorField.Architecture;
+                errorMessage = $"{uefiCompatError} Pick x86_64 and Machine type q35, or turn off the UEFI firmware override.";
                 return false;
             }
         }
@@ -264,7 +274,33 @@ public sealed class DeveloperEditorModel
             }
         }
 
-        env.Name = name;
+        WriteTo(env, qemuDir, diskPath);
+
+        errorField = default;
+        errorMessage = "";
+        return true;
+    }
+
+    /// <summary>The actual field-writing half of TryApplyTo, pulled out
+    /// so the Developer editor's own command preview
+    /// (DeveloperEditor.xaml.cs UpdateCommandPreview, via ToPreviewConfig
+    /// below) can get the exact same EnvironmentConfig a successful Save
+    /// would produce - without this method ever being called a second
+    /// time, hand-written, against the live UI controls instead (the
+    /// drift risk that left the old command preview silently out of
+    /// step with VmProcessManager.BuildArguments' own real logic, phase
+    /// 1 PR 2's own vision/NEXT.md open item). Callable unconditionally
+    /// once a caller has decided writing is safe - TryApplyTo only after
+    /// every validation above passes, ToPreviewConfig always (a live-
+    /// updating preview keeps rendering something for a draft that is
+    /// not valid yet, the same way the old hand-written preview
+    /// did).</summary>
+    private void WriteTo(EnvironmentConfig env, string qemuDir, string diskPath)
+    {
+        var isQemu = IsQemu;
+        var kind = WorkloadKind;
+
+        env.Name = Name.Trim();
         env.Description = Description.Trim();
         env.EngineId = isQemu ? "Qemu" : "RiscvEmu";
         env.Workload.Kind = kind;
@@ -350,9 +386,23 @@ public sealed class DeveloperEditorModel
         env.Debug.GdbEnabled = GdbEnabled;
         env.Debug.GdbWaitForDebugger = GdbWaitForDebugger;
         env.Debug.GdbPort = GdbPort;
+    }
 
-        errorField = default;
-        errorMessage = "";
-        return true;
+    /// <summary>A throwaway EnvironmentConfig reflecting exactly what is
+    /// currently typed into the Developer editor - built via the same
+    /// WriteTo that a real Save uses, skipping TryApplyTo's own
+    /// validation entirely (a live-updating preview must keep rendering
+    /// something sensible for a draft that is not valid yet: a blank
+    /// path, Memory not yet a number, ...). Used only for
+    /// VmProcessManager.PreviewArguments - never saved, never shown to
+    /// vmService. <paramref name="qemuDir"/> matters here too - the
+    /// "Automatic" UEFI application branch inside WriteTo re-derives
+    /// UefiCodePath/UefiVarsTemplatePath from it via OvmfLocator, the
+    /// same as a real Save would.</summary>
+    public EnvironmentConfig ToPreviewConfig(string qemuDir)
+    {
+        var env = new EnvironmentConfig();
+        WriteTo(env, qemuDir, diskPath: DiskPath.Trim());
+        return env;
     }
 }

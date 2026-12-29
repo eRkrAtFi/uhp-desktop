@@ -115,6 +115,35 @@ public sealed class ClassicEditorModel
         // the user has even had a chance to attach media.
         var diskPath = DiskPath.Trim();
 
+        // Phase 1 PR 2: computed and validated before anything below
+        // writes to env - env is the same live Config reference every
+        // other tab binds to (VmListItem.Config), not a disposable copy,
+        // so a rejected Save must never leave it half-changed.
+        var machineType = MachineType.Trim();
+        var architecture = env.Platform.Architecture;
+        var uefiProfile = "";
+        if (UseUefi)
+        {
+            architecture = "x86_64";
+            if (string.IsNullOrWhiteSpace(machineType)) machineType = "q35";
+            uefiProfile = "OVMF";
+
+            // Architecture is always forced to x86_64 and a blank Machine
+            // type defaults to "q35" just above, but the "Show advanced"
+            // Machine type override is still free text - typing anything
+            // else there (e.g. "xyz") used to Save without error, only to
+            // be refused once Power On actually ran VmProcessManager.
+            // StartAsync's own Architecture/Machine type check (manual
+            // test feedback on #50). Same shared check, called here too,
+            // so the two paths can never again disagree.
+            if (VmProcessManager.ValidateUefiCompatibility(architecture, machineType, uefiProfile) is { } uefiCompatError)
+            {
+                errorField = ClassicEditorField.General;
+                errorMessage = $"{uefiCompatError} Clear the Machine type override, or set it to q35.";
+                return false;
+            }
+        }
+
         env.Name = name;
         env.Description = Description.Trim();
         env.Workload.CdromPath = IsoPath.Trim();
@@ -122,26 +151,18 @@ public sealed class ClassicEditorModel
         env.Platform.MemoryMB = MemoryMB;
         env.Platform.CpuCores = CpuCores;
         env.Platform.NetworkMode = NetworkEnabled ? "user" : "none";
-        env.Platform.MachineType = MachineType.Trim();
+        env.Platform.MachineType = machineType;
         env.Platform.Accelerator = Accelerator;
+        env.Platform.Architecture = architecture;
         env.Debug.Display = Display;
         env.Workload.BootOrder = BootOrder.Trim();
         env.Workload.ExtraArgs = ExtraArgs.Trim();
+        env.Firmware.UefiProfile = uefiProfile;
 
-        if (UseUefi)
+        if (UseUefi && OvmfLocator.FindDefault(qemuDir, "OVMF") is { } found)
         {
-            env.Firmware.UefiProfile = "OVMF";
-            env.Platform.Architecture = "x86_64";
-            if (string.IsNullOrWhiteSpace(env.Platform.MachineType)) env.Platform.MachineType = "q35";
-            if (OvmfLocator.FindDefault(qemuDir, "OVMF") is { } found)
-            {
-                env.Firmware.UefiCodePath = found.CodePath;
-                env.Firmware.UefiVarsTemplatePath = found.VarsPath;
-            }
-        }
-        else
-        {
-            env.Firmware.UefiProfile = "";
+            env.Firmware.UefiCodePath = found.CodePath;
+            env.Firmware.UefiVarsTemplatePath = found.VarsPath;
         }
 
         errorField = default;
