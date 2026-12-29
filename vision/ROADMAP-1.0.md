@@ -336,5 +336,4 @@ and 5 (simple-mode frontend) are large enough that they would likely
 each split into several issues once actually scoped into PRs, the same
 way UX-2 split into 4 PRs during planning rather than shipping as one.
 No issues are created yet - this is something to decide together once
-the audit above has
-been reviewed, per the user's own instruction.
+the audit above has been reviewed, per the user's own instruction.
