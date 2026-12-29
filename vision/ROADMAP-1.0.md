@@ -98,16 +98,26 @@ not discovered as a bug after it does.
 **Scope**: QEMU's own user-mode NAT `hostfwd` rule
 (`-netdev user,hostfwd=tcp::<host>-:<guest>`) - a list of host-port ->
 guest-port rules per Environment, editable from the Networking page
-(today read-only) and/or the Classic/Developer editor's own Network
-section. riscv-emu's own NAT backend (`src/net.c`) does not implement
-port forwarding today - either implement the same concept there too,
-or scope this item to QEMU only and say so plainly in both the roadmap
+(today read-only) **and** the Classic editor's own Network section -
+not an either/or. Goal 5's Classic mode hides the Networking page
+entirely, and port forwarding (SSH, RDP into a classic VM) is exactly
+the kind of thing an ordinary, non-advanced user needs - so the
+Classic editor's own Network section is not an optional second place
+to find this, it is the one a Classic-mode user actually has. The
+Developer editor gets it too, same as every other Network field.
+riscv-emu's own NAT backend (`src/net.c`) does not implement port
+forwarding today - either implement the same concept there too, or
+scope this item to QEMU only and say so plainly in both the roadmap
 and the README, rather than silently.
 
 **Done when**:
 - At least one rule can be added, edited, and removed per Environment,
   and actually works (a host-side `curl`/`nc` against the forwarded
   port reaches a real service running in the guest).
+- Rules are addable/editable/removable from the Classic editor's own
+  Network section, not only from the (Classic-mode-hidden) Networking
+  page - confirmed by actually adding a rule in Classic mode without
+  ever visiting the Networking page.
 - The Networking page shows each Environment's own rules, not just the
   NAT/none mode it shows today.
 - `UHP.SelfTest` has a real, working end-to-end check (host connects
@@ -198,6 +208,16 @@ saved and can be changed later from Settings.
   fourth "UEFI development" wizard card decided in `FEATURE-AUDIT.md`
   item 5.
 
+**Missing engine**: Classic mode hides the Engines node, and even in
+Development mode a user may never think to look there. If an engine a
+new Environment needs (QEMU today; VirtualBox once goal 1 lands) isn't
+installed or found, that must surface as a clear, actionable message -
+what's missing and a direct link to install it or set its path - at
+the point the user actually hits it (New Environment, Power On), in
+both modes. Not installed-path status quietly sitting only on a page
+Classic mode doesn't show, and Development mode users could easily
+miss too.
+
 **Done when**:
 - Every merge/fix in `FEATURE-AUDIT.md`'s own "Proposed merges and
   simplifications" section is either applied or explicitly rejected
@@ -208,6 +228,10 @@ saved and can be changed later from Settings.
   listed above (Networking/Engines nodes, Monitor tab, Config
   file/Guest state, the three non-Operating-system wizard cards) -
   confirmed by actually running the app, not just by reading the code.
+- A missing/unfound engine shows the actionable message above, in both
+  Classic and Development mode, at New Environment and at Power On -
+  confirmed by actually running the app with an engine path cleared or
+  the engine itself not installed, in each mode.
 - **Newcomer test**: someone other than whoever implemented this -
   a colleague, not the author - creates their first VM from an ISO
   unaided. This is the real "done," not a re-reading of the form by
