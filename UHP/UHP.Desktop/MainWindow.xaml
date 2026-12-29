@@ -573,7 +573,7 @@
                                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="Created" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
                                                 <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,8"/>
                                                 <TextBlock Grid.Row="1" Grid.Column="0" Text="Config file" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"/>
-                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ConfigFilePath}" Margin="0,0,0,8" TextWrapping="Wrap"/>
+                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ConfigFilePath}" ToolTip="{Binding ConfigFilePath}" Margin="0,0,0,8" TextWrapping="Wrap"/>
                                                 <!-- Only shows up once an Environment actually has one -
                                                      EnvironmentConfig.Description defaults to "" for every
                                                      pre-existing Environment (see VmListItem.HasDescription). -->
@@ -581,10 +581,13 @@
                                                            Visibility="{Binding HasDescription, Converter={StaticResource BoolToVis}}"/>
                                                 <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Config.Description}" Margin="0,0,0,8" TextWrapping="Wrap"
                                                            Visibility="{Binding HasDescription, Converter={StaticResource BoolToVis}}"/>
-                                                <TextBlock Grid.Row="3" Grid.Column="0" Text="Guest state (QMP)" Foreground="{StaticResource TextDim}"
-                                                           Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}"/>
-                                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding GuestDetail}"
-                                                           Visibility="{Binding Hardware.SupportsGuestDetail, Converter={StaticResource BoolToVis}}"/>
+                                                <!-- Only while running (ShowGuestState) - GuestDetail is
+                                                     always null while stopped (see its own remarks), which
+                                                     used to leave this row visible but blank. -->
+                                                <TextBlock Grid.Row="3" Grid.Column="0" Text="Guest state (QMP)" Foreground="{StaticResource TextDim}" Margin="0,0,0,8"
+                                                           Visibility="{Binding ShowGuestState, Converter={StaticResource BoolToVis}}"/>
+                                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding GuestDetail}" Margin="0,0,0,8"
+                                                           Visibility="{Binding ShowGuestState, Converter={StaticResource BoolToVis}}"/>
                                                 <!-- "Firmware / UEFI" template, roadmap item 4 - only ever
                                                      visible for an Environment with Firmware.UefiProfile set
                                                      (see VmListItem.HasUefiProfile). -->
@@ -594,13 +597,25 @@
                                                            Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
                                                 <TextBlock Grid.Row="5" Grid.Column="0" Text="UEFI NVRAM file" Foreground="{StaticResource TextDim}"
                                                            Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}"/>
-                                                <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal"
-                                                            Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}">
-                                                    <TextBlock Text="{Binding NvramFilePath}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                                    <Button x:Name="ResetUefiVariablesButton" Content="Reset UEFI variables" Click="ResetUefiVariablesButton_Click"
-                                                            AutomationProperties.Name="Reset UEFI variables" Padding="8,2" FontSize="11"
+                                                <!-- Same star-column-trims/Auto-column-button layout as the
+                                                     Monitor tab's own GDB attach-command row (#44's fix for
+                                                     exactly this class of bug: a long value pushing a fixed
+                                                     action off to the right where it gets clipped by the
+                                                     window edge, invisible at a short/temp-folder path but
+                                                     real at a long, space-containing one). The button's own
+                                                     Auto width is never shrunk - only the path trims. -->
+                                                <Grid Grid.Row="5" Grid.Column="1"
+                                                      Visibility="{Binding HasUefiProfile, Converter={StaticResource BoolToVis}}">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding NvramFilePath}" ToolTip="{Binding NvramFilePath}"
+                                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                                    <Button Grid.Column="1" x:Name="ResetUefiVariablesButton" Content="Reset UEFI variables" Click="ResetUefiVariablesButton_Click"
+                                                            AutomationProperties.Name="Reset UEFI variables" Padding="8,2" FontSize="11" VerticalAlignment="Center"
                                                             ToolTipService.ShowOnDisabled="True"/>
-                                                </StackPanel>
+                                                </Grid>
                                             </Grid>
                                         </Border>
 
