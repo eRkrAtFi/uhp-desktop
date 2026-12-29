@@ -4848,6 +4848,46 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         Skip("riscv-emu-to-Qemu Bare-metal engine-switch scenario", "qemu-system-riscv64.exe not found in this QEMU install.");
     }
 
+Console.WriteLine("\n--- UiModeRules: phase 1 PR 4's own WPF-free decision logic (vision/ROADMAP-1.0.md goal 5) ---");
+{
+    Check(UiModeRules.HidesAdvancedDetailsFor(UiMode.Classic, EditorKind.Classic), true,
+        "Classic UiMode + Classic-editor Environment -> Monitor tab and Config file row hidden");
+    Check(UiModeRules.HidesAdvancedDetailsFor(UiMode.Classic, EditorKind.Developer), false,
+        "Classic UiMode + Developer-editor Environment -> kept (approved amendment: Developer-kind Environments keep their full detail page regardless of UiMode)");
+    Check(UiModeRules.HidesAdvancedDetailsFor(UiMode.Development, EditorKind.Classic), false,
+        "Development UiMode + Classic-editor Environment -> kept (only Classic UiMode ever hides anything)");
+    Check(UiModeRules.HidesAdvancedDetailsFor(UiMode.Development, EditorKind.Developer), false,
+        "Development UiMode + Developer-editor Environment -> kept");
+    Check(UiModeRules.HidesAdvancedDetailsFor(null, EditorKind.Classic), false,
+        "No UiMode saved yet (null) -> never hides anything, same as Development");
+
+    var noEnvironments = Array.Empty<EnvironmentConfig>();
+    Check(UiModeRules.DefaultFor(noEnvironments) == UiMode.Classic, true,
+        "First-run default with no existing Environments at all -> Classic");
+
+    var onlyClassicEnvironments = new[] { new EnvironmentConfig { EditorKind = EditorKind.Classic } };
+    Check(UiModeRules.DefaultFor(onlyClassicEnvironments) == UiMode.Classic, true,
+        "First-run default with only Classic-editor Environments already saved -> still Classic");
+
+    var oneDeveloperEnvironment = new[]
+    {
+        new EnvironmentConfig { EditorKind = EditorKind.Classic },
+        new EnvironmentConfig { EditorKind = EditorKind.Developer },
+    };
+    Check(UiModeRules.DefaultFor(oneDeveloperEnvironment) == UiMode.Development, true,
+        "First-run default on an existing install that already has a Developer-kind Environment -> Development, not a blind Classic default (approved amendment, 2026-12-29)");
+}
+
+Console.WriteLine("\n--- AppSettings.UiMode: persists through Save/Load like every other setting ---");
+{
+    var saved = new AppSettings { UiMode = UiMode.Development };
+    saved.Save();
+    var reloaded = AppSettings.Load();
+    Check(reloaded.UiMode == UiMode.Development, true,
+        "UiMode round-trips through the real settings.json (isolated UHP_DATA_DIR) exactly like RiscvShutdownTimeoutSeconds already does",
+        $" (actual: {reloaded.UiMode})");
+}
+
     // New Save-time validation (same bug report): QEMU machine types
     // q35/pc and OVMF (UEFI) firmware only exist for x86_64 - reject the
     // mismatch instead of silently saving an Environment that can never

@@ -126,7 +126,6 @@ public class VmListItem : INotifyPropertyChanged
             _state = value;
             Raise(nameof(State));
             Raise(nameof(IsRunning));
-            Raise(nameof(ShowGuestState));
             Raise(nameof(StatusBrush));
             Raise(nameof(StatusText));
             Raise(nameof(GdbEndpoint));
@@ -208,14 +207,6 @@ public class VmListItem : INotifyPropertyChanged
     /// <summary>True for any state other than Stopped - drives whether
     /// live resource usage applies at all.</summary>
     public bool IsRunning => _state != VmState.Stopped;
-
-    /// <summary>The General card's own "Guest state (QMP)" row - visible
-    /// only once both the engine/workload can report it at all
-    /// (Hardware.SupportsGuestDetail) AND this Environment is actually
-    /// running. GuestDetail itself is always null while stopped (see its
-    /// own remarks), which used to leave the row visible but blank
-    /// whenever SupportsGuestDetail alone was true.</summary>
-    public bool ShowGuestState => IsRunning && Hardware.SupportsGuestDetail;
 
     // Just the four engine-agnostic states, never QMP's own extra detail
     // (e.g. "running" itself, or "paused") - that produced the confusing
