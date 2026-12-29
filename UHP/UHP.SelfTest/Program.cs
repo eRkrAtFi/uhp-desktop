@@ -2275,10 +2275,42 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Firmware.UefiProf
         {
             EngineId = "Qemu",
             Platform = new Platform { Architecture = "x86_64", MachineType = "pc", MemoryMB = 128, CpuCores = 1 },
-            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = "nonexistent-code.fd", UefiVarsTemplatePath = "nonexistent-vars.fd" },
+            // ManualOverride=true: a bare UefiProfile with no ManualOverride
+            // and no Workload.Kind=UefiApplication is not a shape any real
+            // Save ever produces (phase 1 PR 2 review feedback, 2026-12-29
+            // - a real, visible QEMU window with "No bootable device"
+            // appeared while finish.ps1 ran). Before PrepareUefiState
+            // shared VmProcessManager.ResolveEffectiveFirmware with the
+            // editors (this PR's own refactor), it trusted this raw
+            // UefiProfile field directly and refused before ever reaching
+            // Process.Start; ResolveEffectiveFirmware derives the
+            // EFFECTIVE profile from ManualOverride/Workload.Kind instead,
+            // and without this flag it resolved to "no UEFI at all" -
+            // skipping the refusal and actually launching
+            // qemu-system-x86_64.exe for real, with no disk/kernel/ELF
+            // attached and Debug.Display left at its GUI default. Setting
+            // ManualOverride=true here models the one realistic way this
+            // combination could exist: a manual Firmware override.
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = "nonexistent-code.fd", UefiVarsTemplatePath = "nonexistent-vars.fd", ManualOverride = true },
+            // Debug.Display="none" too, belt-and-suspenders: every other
+            // fixture anywhere in this file that performs a real
+            // StartAsync/Start explicitly sets a headless Display (or uses
+            // riscv-emu, which has no window concept at all) - this is the
+            // one that did not, and is also the one that just proved why
+            // that matters. SelfTest must never show a QEMU window
+            // regardless of which validation path an Environment happens
+            // to take.
+            Debug = new DebugConfiguration { Display = "none" },
         };
         var uefiMismatchResult = await new VmService().StartAsync(wrongMachineType, new AppSettings { QemuDir = qemuDir });
-        Console.WriteLine($"StartAsync refuses UEFI profile + Machine type != q35: {uefiMismatchResult.Message.Contains("q35")} (actual: {uefiMismatchResult})");
+        // Was a bare Console.WriteLine before this PR - never gated
+        // pass/fail at all, which is exactly how this fixture's own
+        // regression above (StartAsync actually launching instead of
+        // refusing) went completely unnoticed by every PASS/FAIL tally in
+        // this file; only a visible QEMU window made it obvious. Check()
+        // from here on so a future regression here fails the run outright.
+        Check(uefiMismatchResult.Outcome == StartOutcome.Failed && uefiMismatchResult.Message.Contains("q35"), true,
+            "StartAsync refuses UEFI profile + Machine type != q35 - never actually launches qemu-system-x86_64.exe", $" (actual: {uefiMismatchResult})");
     }
 }
 
