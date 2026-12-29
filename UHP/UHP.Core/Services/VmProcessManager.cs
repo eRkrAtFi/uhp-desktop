@@ -1495,6 +1495,32 @@ public class VmProcessManager : IEngine
         return null;
     }
 
+    /// <summary>The effective (Machine type, UEFI profile) pair for a
+    /// Developer-editor draft's OR a saved Environment's own Override-vs-
+    /// Automatic firmware state - the one place that distinction is
+    /// decided, used by DeveloperEditorModel.WriteTo (writing),
+    /// DeveloperEditorModel.TryApplyTo (validating, strictly before any
+    /// write), and PrepareUefiState (Power On), so a fourth, hand-written
+    /// copy of the same "Override on, or Automatic for a UEFI application
+    /// workload" branching can never again quietly drift out of step with
+    /// the other three (phase 1 PR 2's own second fix - the first fix's
+    /// validation mirrored this branching by hand instead of sharing it,
+    /// and missed the Automatic case entirely).
+    ///
+    /// Architecture is deliberately NOT part of this resolution and never
+    /// silently changed by it - an Architecture that does not actually
+    /// support the resulting UEFI profile is a ValidateUefiCompatibility
+    /// error for the caller to surface, never something this function
+    /// corrects on the caller's behalf.</summary>
+    internal readonly record struct EffectiveFirmware(string MachineType, string UefiProfile);
+
+    internal static EffectiveFirmware ResolveEffectiveFirmware(string machineType, bool manualOverride, string overrideUefiProfile, WorkloadKind kind)
+    {
+        var uefiProfile = manualOverride ? overrideUefiProfile : (kind == WorkloadKind.UefiApplication ? "OVMF" : "");
+        var effectiveMachineType = !string.IsNullOrWhiteSpace(uefiProfile) && string.IsNullOrWhiteSpace(machineType) ? "q35" : machineType;
+        return new EffectiveFirmware(effectiveMachineType, uefiProfile);
+    }
+
     /// <summary>Everything the "Firmware / UEFI" template (roadmap item 4)
     /// needs that is not pure argument-building, beyond the Architecture/
     /// Machine type check above: provisions this Environment's own NVRAM
@@ -1507,9 +1533,23 @@ public class VmProcessManager : IEngine
     /// return value instead of a QEMU process ever launching.</summary>
     private static (string? Error, string? NvramPath, string? FatBootDir) PrepareUefiState(EnvironmentConfig vm)
     {
-        if (!HasUefiProfile(vm)) return (null, null, null);
+        // Resolved from the same Override-vs-Automatic state the editors
+        // themselves saved (Firmware.ManualOverride, Workload.Kind), not
+        // a blind trust of Firmware.UefiProfile's own persisted value -
+        // the one place that resolution happens, shared with
+        // DeveloperEditorModel.WriteTo/TryApplyTo. For any Environment
+        // ever saved by the current editors this is a no-op (WriteTo
+        // already wrote UefiProfile from this exact same resolution), but
+        // it also means a saved file whose UefiProfile is stale/
+        // inconsistent with its own ManualOverride+WorkloadKind (e.g. one
+        // saved before the "clear Firmware fields on workload-kind
+        // switch" fix shipped, never re-saved since) is now treated by
+        // its own effective state, not by the stale field - see this
+        // PR's own description for that one behavior-change case.
+        var resolved = ResolveEffectiveFirmware(vm.Platform.MachineType, vm.Firmware.ManualOverride, vm.Firmware.UefiProfile, vm.Workload.Kind);
+        if (string.IsNullOrWhiteSpace(resolved.UefiProfile)) return (null, null, null);
 
-        if (ValidateUefiCompatibility(vm.Platform.Architecture, vm.Platform.MachineType, vm.Firmware.UefiProfile) is { } compatError)
+        if (ValidateUefiCompatibility(vm.Platform.Architecture, resolved.MachineType, resolved.UefiProfile) is { } compatError)
             return (compatError, null, null);
 
         if (string.IsNullOrWhiteSpace(vm.Firmware.UefiCodePath) || !File.Exists(vm.Firmware.UefiCodePath))

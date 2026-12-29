@@ -4765,6 +4765,7 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         Check(badMachineField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field", $" (actual: {badMachineField})");
 
         var badUefiArchEnv = DeepCopy(qemuKernelEnv);
+        var badUefiArchSnapshotJson = System.Text.Json.JsonSerializer.Serialize(badUefiArchEnv);
         var badUefiArchModel = DeveloperEditorModel.FromConfig(badUefiArchEnv);
         badUefiArchModel.Architecture = "riscv64";
         badUefiArchModel.MachineType = "";
@@ -4775,6 +4776,34 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         Check(badUefiArchModel.TryApplyTo(badUefiArchEnv, editorTestService, qemuDir, out var badUefiArchField, out _), false,
             "Save is rejected for OVMF (UEFI) firmware combined with a non-x86_64 Architecture");
         Check(badUefiArchField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field too", $" (actual: {badUefiArchField})");
+        // Phase 1 PR 2 (step 4): the rejection above must be a real
+        // validation error, not WriteTo silently "fixing" Architecture
+        // to x86_64 on its way to being saved (the old behavior) - env's
+        // own Platform.Architecture ("x86_64" on qemuKernelEnv, never
+        // touched by this model's own riscv64 draft value) is asserted
+        // completely unchanged, via the same before/after snapshot
+        // pattern used for the no-partial-mutation checks below, rather
+        // than hardcoding either "riscv64" or "x86_64" directly.
+        Check(System.Text.Json.JsonSerializer.Serialize(badUefiArchEnv) == badUefiArchSnapshotJson, true,
+            "...and env is left completely unchanged by the rejected Save - Architecture was never silently healed to x86_64");
+
+        // Same Architecture mismatch, through the Automatic UEFI
+        // application branch instead of a manual Override - proves
+        // ResolveEffectiveFirmware's own removal of Architecture-healing
+        // closes this gap for both of WriteTo's mutually-exclusive
+        // branches, not just the Override one above.
+        var badUefiArchAutoEnv = DeepCopy(qemuKernelEnv);
+        badUefiArchAutoEnv.Workload.Kind = WorkloadKind.UefiApplication;
+        badUefiArchAutoEnv.Workload.EfiAppPath = @"C:\vms\boot.efi";
+        badUefiArchAutoEnv.Platform.Architecture = "riscv64";
+        badUefiArchAutoEnv.Firmware = new Firmware();
+        var badUefiArchAutoSnapshotJson = System.Text.Json.JsonSerializer.Serialize(badUefiArchAutoEnv);
+        var badUefiArchAutoModel = DeveloperEditorModel.FromConfig(badUefiArchAutoEnv);
+        Check(badUefiArchAutoModel.TryApplyTo(badUefiArchAutoEnv, editorTestService, qemuDir, out var badUefiArchAutoField, out _), false,
+            "Save is rejected for an Automatic UEFI application combined with a non-x86_64 Architecture too");
+        Check(badUefiArchAutoField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field", $" (actual: {badUefiArchAutoField})");
+        Check(System.Text.Json.JsonSerializer.Serialize(badUefiArchAutoEnv) == badUefiArchAutoSnapshotJson, true,
+            "...and env is left completely unchanged - Architecture still \"riscv64\", not silently healed to x86_64");
 
         // Phase 1 PR 2: the actual gap neither check above exercises -
         // Architecture = x86_64 (correct) but Machine type set to
@@ -4818,7 +4847,7 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
             "Save is rejected for an Automatic (Override off) UEFI application combined with Machine type \"xyz\"");
         Check(autoUefiXyzField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field", $" (actual: {autoUefiXyzField})");
         Check(System.Text.Json.JsonSerializer.Serialize(autoUefiXyzEnv) == autoUefiXyzSnapshotJson, true,
-            "...and the rejected Save left env completely unchanged, not half-written with the scratch WriteTo's own derived Firmware/Architecture/MachineType values");
+            "...and the rejected Save left env completely unchanged, not half-written with ResolveEffectiveFirmware's own derived Firmware/MachineType values");
 
         // Same fixture, Machine type left blank (WriteTo's own default)
         // instead of overridden - still Saves successfully, proving the

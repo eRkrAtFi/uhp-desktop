@@ -208,42 +208,32 @@ public sealed class DeveloperEditorModel
                 return false;
             }
 
-            // Phase 1 PR 2 (step 3): mirrors WriteTo's own two mutually-
-            // exclusive firmware branches below (manual Override, or
-            // Automatic for a UEFI application workload) to decide
-            // whether UEFI is effectively wanted and which profile is in
-            // effect - checking FirmwareOverrideEnabled/UefiProfile alone
-            // (the original check) missed the UEFI application workload's
-            // own Automatic branch (Override off), which derives
-            // Firmware.UefiProfile="OVMF" from WorkloadKind alone. Manual
-            // test feedback: an Automatic UEFI application Saved with
-            // Machine type "xyz" with no error at all, the same #50 bug
-            // reached through the other firmware path the first fix in
-            // this PR did not cover.
+            // Phase 1 PR 2 (step 3): VmProcessManager.ResolveEffectiveFirmware
+            // is the one place "Override on, or Automatic for a UEFI
+            // application workload" gets resolved into an effective
+            // Machine type/UEFI profile pair - the same call WriteTo
+            // below makes to decide what to actually write, so validating
+            // here can never again drift out of step with it the way a
+            // hand-written mirror of its branching did (manual test
+            // feedback: an Automatic UEFI application Saved with Machine
+            // type "xyz" with no error at all, the #50 bug reached
+            // through a firmware path the very first fix in this PR,
+            // which only checked FirmwareOverrideEnabled/UefiProfile
+            // directly, did not cover).
             //
-            // Deliberately does NOT reuse WriteTo/a scratch EnvironmentConfig
-            // here, unlike ToPreviewConfig - WriteTo's own manual-override
-            // branch self-heals Architecture to "x86_64" whenever a UEFI
-            // profile is set, which would silently "fix" the very
-            // mismatch this check exists to catch (confirmed: the
-            // Architecture-mismatch regression test below regressed to
-            // passing with Architecture="riscv64" if tried this way).
-            // Machine type's own blank-defaults-to-"q35" rule is safe to
-            // mirror here, since that default is genuinely what WriteTo
-            // will use, not a self-heal of something otherwise wrong.
-            var wantsUefi = FirmwareOverrideEnabled ? !string.IsNullOrWhiteSpace(UefiProfile) : kind == WorkloadKind.UefiApplication;
-            if (wantsUefi)
+            // Architecture is passed through exactly as the user set it -
+            // ResolveEffectiveFirmware never touches it, and neither does
+            // WriteTo any more (see its own remarks): an incompatible
+            // Architecture is this validation's job to reject, not
+            // something silently corrected on the way to being saved.
+            var resolvedFirmware = VmProcessManager.ResolveEffectiveFirmware(machineTrim, FirmwareOverrideEnabled, UefiProfile, kind);
+            if (VmProcessManager.ValidateUefiCompatibility(Architecture, resolvedFirmware.MachineType, resolvedFirmware.UefiProfile) is { } uefiCompatError)
             {
-                var effectiveUefiProfile = FirmwareOverrideEnabled ? UefiProfile : "OVMF";
-                var effectiveMachineType = string.IsNullOrWhiteSpace(machineTrim) ? "q35" : machineTrim;
-                if (VmProcessManager.ValidateUefiCompatibility(Architecture, effectiveMachineType, effectiveUefiProfile) is { } uefiCompatError)
-                {
-                    errorField = DeveloperEditorField.Architecture;
-                    errorMessage = FirmwareOverrideEnabled
-                        ? $"{uefiCompatError} Pick x86_64 and Machine type q35, or turn off the UEFI firmware override."
-                        : $"{uefiCompatError} Pick x86_64 and Machine type q35 - a UEFI application always needs this combination.";
-                    return false;
-                }
+                errorField = DeveloperEditorField.Architecture;
+                errorMessage = FirmwareOverrideEnabled
+                    ? $"{uefiCompatError} Pick x86_64 and Machine type q35, or turn off the UEFI firmware override."
+                    : $"{uefiCompatError} Pick x86_64 and Machine type q35 - a UEFI application always needs this combination.";
+                return false;
             }
         }
 
@@ -353,24 +343,36 @@ public sealed class DeveloperEditorModel
         if (isQemu)
         {
             env.Firmware.ManualOverride = FirmwareOverrideEnabled;
+
+            // Phase 1 PR 2 (step 3): the same ResolveEffectiveFirmware
+            // call TryApplyTo's own validation already made above (before
+            // ever reaching WriteTo) - sharing it here is what guarantees
+            // the two can never drift into disagreement again. Note what
+            // this does NOT do any more: it never touches
+            // env.Platform.Architecture. Before this PR, both branches
+            // below silently forced Architecture to "x86_64" whenever a
+            // UEFI profile ended up set - harmless once validation above
+            // already rejects every Architecture that would have needed
+            // that forcing, but still a silent correction rather than a
+            // validation error, and the one thing ToPreviewConfig (which
+            // skips validation entirely, by design) could reach WriteTo
+            // with ever since. Architecture is now always exactly what
+            // the draft/env already had - env.Platform.Architecture is
+            // set once, unconditionally, from the raw Architecture field
+            // above, and nothing in this method writes it a second time.
+            var resolvedFirmware = VmProcessManager.ResolveEffectiveFirmware(MachineType.Trim(), FirmwareOverrideEnabled, UefiProfile, kind);
+            env.Platform.MachineType = resolvedFirmware.MachineType;
+            env.Firmware.UefiProfile = resolvedFirmware.UefiProfile;
+
             if (FirmwareOverrideEnabled)
             {
                 env.Firmware.FirmwarePath = FirmwarePath.Trim();
-                env.Firmware.UefiProfile = UefiProfile;
                 env.Firmware.UefiCodePath = UefiCodePath.Trim();
                 env.Firmware.UefiVarsTemplatePath = UefiVarsTemplatePath.Trim();
-                if (!string.IsNullOrWhiteSpace(env.Firmware.UefiProfile))
-                {
-                    env.Platform.Architecture = "x86_64";
-                    if (string.IsNullOrWhiteSpace(env.Platform.MachineType)) env.Platform.MachineType = "q35";
-                }
             }
             else if (kind == WorkloadKind.UefiApplication)
             {
-                env.Firmware.UefiProfile = "OVMF";
                 env.Firmware.FirmwarePath = "";
-                env.Platform.Architecture = "x86_64";
-                if (string.IsNullOrWhiteSpace(env.Platform.MachineType)) env.Platform.MachineType = "q35";
                 if (OvmfLocator.FindDefault(qemuDir, "OVMF") is { } found)
                 {
                     env.Firmware.UefiCodePath = found.CodePath;
@@ -396,9 +398,10 @@ public sealed class DeveloperEditorModel
                 // all. Clearing here is what makes Firmware actually
                 // follow kind automatically, the same way it already
                 // did going the other way (into UEFI application,
-                // just above).
+                // just above). ResolveEffectiveFirmware already returned
+                // UefiProfile="" for this branch (written above); only
+                // the remaining Firmware fields need clearing here.
                 env.Firmware.FirmwarePath = "";
-                env.Firmware.UefiProfile = "";
                 env.Firmware.UefiCodePath = "";
                 env.Firmware.UefiVarsTemplatePath = "";
             }
