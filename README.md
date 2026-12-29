@@ -202,6 +202,16 @@ placeholder:
   every other real UEFI Environment already uses), not just the
   workload type, so the
   Developer editor already shows it filled in the moment it opens.
+- The Developer editor's Engine switch (QEMU/riscv-emu) now carries
+  Architecture across for Kernel/Bare-metal workloads: switching a
+  riscv-emu-only draft to QEMU for the first time used to always reset
+  Architecture to x86_64 with Machine type left blank and Display left
+  on "gtk" (a separate window) - not an invalid combination, just a
+  silently discarded one. It now keeps riscv64 when this QEMU install
+  actually ships `qemu-system-riscv64.exe`, auto-fills Machine type
+  "virt" (QEMU has no default machine for riscv64, same as aarch64),
+  and defaults Display to the in-app serial console unless already
+  changed by hand.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway
