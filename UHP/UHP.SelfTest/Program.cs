@@ -88,6 +88,24 @@ static string ThisFilePath([System.Runtime.CompilerServices.CallerFilePath] stri
 
 Console.WriteLine(ProcessJobIsolation.EnableKillOnClose());
 
+// Defense-in-depth for every real QEMU Start this run makes, not just the
+// one fixture already found and fixed by hand (2026-12-29 - a fixture's
+// own Debug.Display field being wrong, for any reason, now or in the
+// future, must fail the run outright rather than silently pop a visible
+// QEMU window and risk the same non-deterministic Job Object cleanup
+// flakiness that window caused). Set once, here, before any scenario
+// runs - VmProcessManager.OnRealArgsBuilt fires with the exact argument
+// list about to reach Process.Start for every VmProcessManager instance
+// this whole process creates, so this one subscription covers the entire
+// file, not just whichever fixture a person happens to think to check.
+var qemuWindowSafetyFailures = new List<string>();
+VmProcessManager.OnRealArgsBuilt = args =>
+{
+    var displayIndex = args.IndexOf("-display");
+    var isHeadless = displayIndex >= 0 && displayIndex + 1 < args.Count && args[displayIndex + 1] == "none";
+    if (!isHeadless) qemuWindowSafetyFailures.Add(string.Join(" ", args));
+};
+
 try
 {
 
@@ -5150,6 +5168,16 @@ catch (Exception ex)
     failCount++;
     Console.WriteLine($"\nUNHANDLED EXCEPTION: {ex}");
 }
+
+// Checked right before the leaked-PID check below, not after: a real,
+// visible QEMU window (the exact bug this guards) is also the most
+// likely cause of that check's own flakiness (2026-12-29) - a GUI
+// process sitting at "No bootable device" forever is slow and
+// non-deterministic to tear down within the Job Object cleanup's own
+// grace period, where a headless one exits immediately.
+Check(qemuWindowSafetyFailures.Count == 0, true,
+    "Every real QEMU Start in this entire run used -display none (no scenario ever opened a visible window)",
+    qemuWindowSafetyFailures.Count > 0 ? $" (missing -display none in: {string.Join(" | ", qemuWindowSafetyFailures)})" : "");
 
 // A genuinely foreign/unrelated process can no longer be simulated safely
 // from in-process code at all (see ProcessJobIsolation's own remarks on

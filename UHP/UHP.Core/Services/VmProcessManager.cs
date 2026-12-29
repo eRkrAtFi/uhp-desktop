@@ -430,6 +430,17 @@ public class VmProcessManager : IEngine
 
     public bool IsRunning(string vmId) => GetState(vmId) is VmRunState.Running or VmRunState.Starting or VmRunState.Stopping;
 
+    /// <summary>Test-only hook (UHP.SelfTest has InternalsVisibleTo) -
+    /// fires with the exact argument list about to be passed to
+    /// Process.Start, for every real QEMU Start this instance makes.
+    /// Always null in production; never read by anything but SelfTest's
+    /// own "no test ever opens a visible QEMU window" safety net (phase 1
+    /// PR 2 review feedback, 2026-12-29 - the wrongMachineType fixture
+    /// regression this guards against directly: a fixture's own Display
+    /// field being wrong is now caught no matter which fixture gets it
+    /// wrong, not just the one already found and fixed by hand).</summary>
+    internal static Action<List<string>>? OnRealArgsBuilt;
+
     public async Task<StartResult> StartAsync(EnvironmentConfig vm, string qemuDir)
     {
         if (IsRunning(vm.Id)) return new StartResult(StartOutcome.Started, "VM is already running.");
@@ -484,6 +495,7 @@ public class VmProcessManager : IEngine
         // written back into the saved Environment.
         var gdbPort = vm.Debug.GdbEnabled ? (vm.Debug.GdbPort != 0 ? vm.Debug.GdbPort : GetFreeTcpPort()) : (int?)null;
         var args = BuildArguments(vm, qmpPort, vncPort, gdbPort, consolePort, uefiNvramPath, uefiFatBootDir);
+        OnRealArgsBuilt?.Invoke(args);
 
         var psi = new ProcessStartInfo
         {
