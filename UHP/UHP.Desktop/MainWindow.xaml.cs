@@ -654,6 +654,18 @@ public partial class MainWindow : Window
             vm.Platform.Architecture = "x86_64";
             vm.Platform.MachineType = "q35";
             vm.Firmware.UefiProfile = "OVMF";
+            // User-reported (2026-12-29, PR 3's own manual test): without
+            // this, Debug.Display stayed at CreateDraft's own "gtk"
+            // default, so command preview showed a separate QEMU window
+            // instead of this app's own serial console - every existing
+            // real UEFI Environment (created by hand, workload-type radio
+            // switched after the fact) already uses "console" instead.
+            // The Kernel/bootloader and Bare-metal cards need no
+            // equivalent fix: both are riscv-emu, whose
+            // RiscvEmuProcessManager.GetConsoleAvailability never reads
+            // Debug.Display at all - riscv-emu has no separate-window
+            // concept to default into regardless of this field's value.
+            vm.Debug.Display = "console";
         }
 
         // No second, separate "configure before it exists" dialog any more

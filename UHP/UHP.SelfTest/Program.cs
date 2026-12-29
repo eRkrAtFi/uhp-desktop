@@ -4920,19 +4920,30 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         // development" wizard card - Workload.Kind=UefiApplication,
         // Platform.Architecture="x86_64", Platform.MachineType="q35",
         // Firmware.UefiProfile="OVMF" (ManualOverride left false,
-        // Automatic). Proves this card's own defaults are a Save-accepted
-        // combination under the shared validation PR 2 unified, not a
-        // brand-new wizard card that fails on its very first Save.
+        // Automatic), Debug.Display="console". Proves this card's own
+        // defaults are a Save-accepted combination under the shared
+        // validation PR 2 unified, not a brand-new wizard card that fails
+        // on its very first Save. Display="console" added after manual
+        // test feedback (2026-12-29): without it, CreateDraft's own "gtk"
+        // default made the command preview show a separate QEMU window
+        // instead of this app's own serial console, unlike every existing
+        // real UEFI Environment - the Kernel/bootloader and Bare-metal
+        // cards need no equivalent fix, both being riscv-emu, which never
+        // reads Debug.Display at all (no separate-window concept to
+        // default into regardless of this field's value).
         var uefiDevCardEnv = new EnvironmentConfig { EngineId = "Qemu", Name = "uefi-dev-card-defaults" };
         uefiDevCardEnv.Workload.Kind = WorkloadKind.UefiApplication;
         uefiDevCardEnv.Platform.Architecture = "x86_64";
         uefiDevCardEnv.Platform.MachineType = "q35";
         uefiDevCardEnv.Firmware.UefiProfile = "OVMF";
+        uefiDevCardEnv.Debug.Display = "console";
         var uefiDevCardModel = DeveloperEditorModel.FromConfig(uefiDevCardEnv);
         Check(uefiDevCardModel.TryApplyTo(uefiDevCardEnv, editorTestService, qemuDir, out _, out var uefiDevCardErr), true,
             $"The \"UEFI development\" wizard card's own defaults Save successfully on the very first Save ({uefiDevCardErr})");
         Check(uefiDevCardEnv.Firmware.UefiProfile == "OVMF" && uefiDevCardEnv.Platform.MachineType == "q35" && uefiDevCardEnv.Platform.Architecture == "x86_64", true,
             "...and the saved Environment keeps exactly OVMF/q35/x86_64, the combination VmProcessManager.ValidateUefiCompatibility requires");
+        Check(uefiDevCardEnv.Debug.Display == "console", true,
+            "...and keeps Display=\"console\" (serial, in this app), not CreateDraft's own \"gtk\" default - command preview must not show a separate QEMU window");
 
         // Same combination, through ClassicEditorModel's own "Show
         // advanced" Machine type override (ClassicEditor.xaml's
