@@ -201,7 +201,6 @@ public sealed class DeveloperEditorModel
             var machineTrim = MachineType.Trim();
             var machineLower = machineTrim.ToLowerInvariant();
             var isX86OnlyMachine = machineLower == "q35" || machineLower == "pc";
-            var wantsUefi = FirmwareOverrideEnabled && !string.IsNullOrWhiteSpace(UefiProfile);
             if (isX86OnlyMachine && !string.Equals(Architecture, "x86_64", StringComparison.OrdinalIgnoreCase))
             {
                 errorField = DeveloperEditorField.Architecture;
@@ -209,18 +208,42 @@ public sealed class DeveloperEditorModel
                 return false;
             }
 
-            // Phase 1 PR 2: the same Architecture/Machine type check
-            // VmProcessManager.StartAsync (via PrepareUefiState) already
-            // enforces at Power On, called here too - closes a real gap
-            // found testing #50 where Machine type "xyz" + an OVMF
-            // profile Saved without any error at all, only to be refused
-            // once Power On actually ran that check (the two paths used
-            // to be independently-written and could disagree).
-            if (wantsUefi && VmProcessManager.ValidateUefiCompatibility(Architecture, machineTrim, UefiProfile) is { } uefiCompatError)
+            // Phase 1 PR 2 (step 3): mirrors WriteTo's own two mutually-
+            // exclusive firmware branches below (manual Override, or
+            // Automatic for a UEFI application workload) to decide
+            // whether UEFI is effectively wanted and which profile is in
+            // effect - checking FirmwareOverrideEnabled/UefiProfile alone
+            // (the original check) missed the UEFI application workload's
+            // own Automatic branch (Override off), which derives
+            // Firmware.UefiProfile="OVMF" from WorkloadKind alone. Manual
+            // test feedback: an Automatic UEFI application Saved with
+            // Machine type "xyz" with no error at all, the same #50 bug
+            // reached through the other firmware path the first fix in
+            // this PR did not cover.
+            //
+            // Deliberately does NOT reuse WriteTo/a scratch EnvironmentConfig
+            // here, unlike ToPreviewConfig - WriteTo's own manual-override
+            // branch self-heals Architecture to "x86_64" whenever a UEFI
+            // profile is set, which would silently "fix" the very
+            // mismatch this check exists to catch (confirmed: the
+            // Architecture-mismatch regression test below regressed to
+            // passing with Architecture="riscv64" if tried this way).
+            // Machine type's own blank-defaults-to-"q35" rule is safe to
+            // mirror here, since that default is genuinely what WriteTo
+            // will use, not a self-heal of something otherwise wrong.
+            var wantsUefi = FirmwareOverrideEnabled ? !string.IsNullOrWhiteSpace(UefiProfile) : kind == WorkloadKind.UefiApplication;
+            if (wantsUefi)
             {
-                errorField = DeveloperEditorField.Architecture;
-                errorMessage = $"{uefiCompatError} Pick x86_64 and Machine type q35, or turn off the UEFI firmware override.";
-                return false;
+                var effectiveUefiProfile = FirmwareOverrideEnabled ? UefiProfile : "OVMF";
+                var effectiveMachineType = string.IsNullOrWhiteSpace(machineTrim) ? "q35" : machineTrim;
+                if (VmProcessManager.ValidateUefiCompatibility(Architecture, effectiveMachineType, effectiveUefiProfile) is { } uefiCompatError)
+                {
+                    errorField = DeveloperEditorField.Architecture;
+                    errorMessage = FirmwareOverrideEnabled
+                        ? $"{uefiCompatError} Pick x86_64 and Machine type q35, or turn off the UEFI firmware override."
+                        : $"{uefiCompatError} Pick x86_64 and Machine type q35 - a UEFI application always needs this combination.";
+                    return false;
+                }
             }
         }
 

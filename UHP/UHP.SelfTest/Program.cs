@@ -4795,6 +4795,46 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
             "Save is rejected for OVMF (UEFI) firmware combined with Machine type \"xyz\" (correct x86_64 Architecture, wrong Machine type) - the actual #50 bug report");
         Check(badMachineXyzField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field", $" (actual: {badMachineXyzField})");
 
+        // Same bug, reached through the OTHER firmware path: a UEFI
+        // application workload with Override OFF (the editor's own
+        // "Automatic" state, which is what every brand-new UEFI-
+        // application Environment actually starts in) derives
+        // Firmware.UefiProfile="OVMF" from WorkloadKind alone inside
+        // WriteTo, not from FirmwareOverrideEnabled/UefiProfile - the
+        // check above never saw this combination at all. Manual test
+        // feedback (2026-12-29, PR 2's own manual verification): Machine
+        // type "xyz" on an Automatic UEFI application Saved with no
+        // error, identical symptom to the #50 report, through a path the
+        // first fix in this PR did not cover.
+        var autoUefiXyzEnv = DeepCopy(qemuKernelEnv);
+        autoUefiXyzEnv.Workload.Kind = WorkloadKind.UefiApplication;
+        autoUefiXyzEnv.Workload.EfiAppPath = @"C:\vms\boot.efi";
+        autoUefiXyzEnv.Firmware = new Firmware(); // ManualOverride=false - "Automatic", not inherited from qemuKernelEnv's own deliberate override.
+        var autoUefiXyzSnapshotJson = System.Text.Json.JsonSerializer.Serialize(autoUefiXyzEnv);
+        var autoUefiXyzModel = DeveloperEditorModel.FromConfig(autoUefiXyzEnv);
+        Check(autoUefiXyzModel.FirmwareOverrideEnabled, false, "...fixture sanity check: Override is off (Automatic), matching a brand-new UEFI application Environment");
+        autoUefiXyzModel.MachineType = "xyz";
+        Check(autoUefiXyzModel.TryApplyTo(autoUefiXyzEnv, editorTestService, qemuDir, out var autoUefiXyzField, out _), false,
+            "Save is rejected for an Automatic (Override off) UEFI application combined with Machine type \"xyz\"");
+        Check(autoUefiXyzField == DeveloperEditorField.Architecture, true, "...and the error is attributed to the Architecture field", $" (actual: {autoUefiXyzField})");
+        Check(System.Text.Json.JsonSerializer.Serialize(autoUefiXyzEnv) == autoUefiXyzSnapshotJson, true,
+            "...and the rejected Save left env completely unchanged, not half-written with the scratch WriteTo's own derived Firmware/Architecture/MachineType values");
+
+        // Same fixture, Machine type left blank (WriteTo's own default)
+        // instead of overridden - still Saves successfully, proving the
+        // new scratch-based check above does not reject the ordinary
+        // Automatic case it is supposed to keep working.
+        var autoUefiOkEnv = DeepCopy(qemuKernelEnv);
+        autoUefiOkEnv.Workload.Kind = WorkloadKind.UefiApplication;
+        autoUefiOkEnv.Workload.EfiAppPath = @"C:\vms\boot.efi";
+        autoUefiOkEnv.Firmware = new Firmware();
+        var autoUefiOkModel = DeveloperEditorModel.FromConfig(autoUefiOkEnv);
+        autoUefiOkModel.MachineType = "";
+        Check(autoUefiOkModel.TryApplyTo(autoUefiOkEnv, editorTestService, qemuDir, out _, out var autoUefiOkErr), true,
+            $"Sanity check: an ordinary Automatic UEFI application (Machine type left blank) still Saves successfully ({autoUefiOkErr})");
+        Check(autoUefiOkEnv.Firmware.UefiProfile == "OVMF" && autoUefiOkEnv.Platform.MachineType == "q35", true,
+            "...and the effective firmware/machine type are the expected auto-derived OVMF/q35");
+
         // Same combination, through ClassicEditorModel's own "Show
         // advanced" Machine type override (ClassicEditor.xaml's
         // MachineTypeBox) - the bug is reachable from either editor, so
