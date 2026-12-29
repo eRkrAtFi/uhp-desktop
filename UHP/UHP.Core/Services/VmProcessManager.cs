@@ -1696,7 +1696,11 @@ public class VmProcessManager : IEngine
         }
     }
 
-    private static List<string> BuildArguments(EnvironmentConfig vm, int qmpPort, int? vncPort, int? gdbPort, int? consolePort, string? uefiNvramPath, string? uefiFatBootDir)
+    /// <summary>internal, not private, only so UHP.SelfTest's own golden-
+    /// argv baseline (phase 1 PR 2, vision/NEXT.md's command-preview open
+    /// item) can call the real argument logic directly with placeholder
+    /// ports/paths - no other caller outside this class, same as before.</summary>
+    internal static List<string> BuildArguments(EnvironmentConfig vm, int qmpPort, int? vncPort, int? gdbPort, int? consolePort, string? uefiNvramPath, string? uefiFatBootDir)
     {
         var args = new List<string>
         {

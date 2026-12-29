@@ -2282,6 +2282,206 @@ Console.WriteLine("\n--- ConfigField.VisibleWhen/RequiredWhen: Firmware.UefiProf
     }
 }
 
+Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/RiscvEmuBoot.Build output for a representative set of Environments, captured before phase 1 PR 2's own argument-builder/validation unification (vision/NEXT.md's command-preview open item) - a future change to any of these lists must be a deliberate, documented one, never a side effect ---");
+{
+    // Calls the real, pure argument-construction logic directly (no
+    // process ever launches) with placeholder ports/paths - real port
+    // allocation (StartAsync) and PrepareUefiState's own file I/O are
+    // both already exercised by this file's many other, real-process
+    // checks elsewhere; this block is only about the resulting argv
+    // shape never drifting unintentionally.
+    bool CheckArgv(List<string> actual, List<string> expected, string label)
+    {
+        var ok = actual.SequenceEqual(expected);
+        if (!ok)
+        {
+            Console.WriteLine($"  actual:   {string.Join(" ", actual)}");
+            Console.WriteLine($"  expected: {string.Join(" ", expected)}");
+        }
+        return Check(ok, true, label);
+    }
+
+    const int GoldenQmpPort = 11111;
+    const int GoldenGdbPort = 22222;
+    const int GoldenConsolePort = 33333;
+    const string GoldenNvramPath = @"C:\fake\nvram.fd";
+    const string GoldenFatBootDir = @"C:\fake\fatboot";
+
+    // BuildArguments always inserts "-gdb ..." right before "-netdev"/
+    // "-nic" (the only two things that can follow it) - inserting there
+    // mechanically, rather than hand-duplicating every fixture's own
+    // expected list a second time with GDB added, is itself part of what
+    // keeps this baseline trustworthy: a transcription slip in one
+    // fixture's base list cannot also silently hide in its GDB variant.
+    List<string> WithQemuGdb(List<string> baseArgs)
+    {
+        var withGdb = new List<string>(baseArgs);
+        var insertAt = withGdb.IndexOf("-netdev");
+        if (insertAt < 0) insertAt = withGdb.IndexOf("-nic");
+        withGdb.InsertRange(insertAt, new[] { "-gdb", $"tcp:127.0.0.1:{GoldenGdbPort}" });
+        return withGdb;
+    }
+
+    var qemuFixtures = new (string Label, EnvironmentConfig Vm, int? ConsolePort, string? Nvram, string? FatBoot, List<string> ExpectedNoGdb)[]
+    {
+        ("QEMU OS + BIOS", new EnvironmentConfig
+        {
+            Name = "golden-qemu-os-bios",
+            Platform = new Platform { MemoryMB = 2048, CpuCores = 2 },
+            Workload = new Workload { DiskPath = @"C:\fake\disk.qcow2", CdromPath = @"C:\fake\install.iso" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, null, null, new List<string>
+        {
+            "-name", "golden-qemu-os-bios", "-m", "2048", "-smp", "2", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-drive", @"file=C:\fake\disk.qcow2,format=qcow2,if=virtio",
+            "-cdrom", @"C:\fake\install.iso",
+            "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
+        }),
+        ("QEMU OS + UEFI", new EnvironmentConfig
+        {
+            Name = "golden-qemu-os-uefi",
+            Platform = new Platform { MemoryMB = 2048, CpuCores = 2, MachineType = "q35" },
+            Workload = new Workload { DiskPath = @"C:\fake\disk2.qcow2" },
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = @"C:\fake\OVMF_CODE.fd" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, GoldenNvramPath, null, new List<string>
+        {
+            "-name", "golden-qemu-os-uefi", "-m", "2048", "-smp", "2", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-M", "q35",
+            "-drive", @"if=pflash,format=raw,readonly=on,file=C:\fake\OVMF_CODE.fd",
+            "-drive", $"if=pflash,format=raw,file={GoldenNvramPath}",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-drive", @"file=C:\fake\disk2.qcow2,format=qcow2,if=virtio",
+            "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
+        }),
+        ("QEMU direct kernel boot", new EnvironmentConfig
+        {
+            Name = "golden-qemu-kernel",
+            Platform = new Platform { MemoryMB = 2048, CpuCores = 2 },
+            Workload = new Workload { KernelPath = @"C:\fake\vmlinuz", InitrdPath = @"C:\fake\initrd.img", KernelCmdline = "console=ttyS0 root=/dev/vda", DiskPath = @"C:\fake\rootfs.qcow2" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, null, null, new List<string>
+        {
+            "-name", "golden-qemu-kernel", "-m", "2048", "-smp", "2", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-drive", @"file=C:\fake\rootfs.qcow2,format=qcow2,if=virtio",
+            "-kernel", @"C:\fake\vmlinuz", "-initrd", @"C:\fake\initrd.img", "-append", "console=ttyS0 root=/dev/vda",
+            "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
+        }),
+        ("QEMU bare-metal ELF", new EnvironmentConfig
+        {
+            Name = "golden-qemu-baremetal",
+            Platform = new Platform { MemoryMB = 128, CpuCores = 1, NetworkMode = "none" },
+            Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = @"C:\fake\hello.elf" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, null, null, new List<string>
+        {
+            "-name", "golden-qemu-baremetal", "-m", "128", "-smp", "1", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-bios", "none",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-kernel", @"C:\fake\hello.elf",
+            "-nic", "none",
+        }),
+        ("QEMU UEFI application", new EnvironmentConfig
+        {
+            Name = "golden-qemu-uefi-app",
+            Platform = new Platform { MemoryMB = 2048, CpuCores = 2, MachineType = "q35" },
+            Workload = new Workload { Kind = WorkloadKind.UefiApplication, EfiAppPath = @"C:\fake\hello.efi" },
+            Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = @"C:\fake\OVMF_CODE2.fd" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, GoldenNvramPath, GoldenFatBootDir, new List<string>
+        {
+            "-name", "golden-qemu-uefi-app", "-m", "2048", "-smp", "2", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-M", "q35",
+            "-drive", @"if=pflash,format=raw,readonly=on,file=C:\fake\OVMF_CODE2.fd",
+            "-drive", $"if=pflash,format=raw,file={GoldenNvramPath}",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-drive", $"file=fat:rw:{GoldenFatBootDir},format=raw,if=virtio",
+            "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
+        }),
+    };
+
+    foreach (var (label, fixtureVm, consolePort, nvram, fatBoot, expectedNoGdb) in qemuFixtures)
+    {
+        var actualNoGdb = VmProcessManager.BuildArguments(fixtureVm, GoldenQmpPort, null, null, consolePort, nvram, fatBoot);
+        CheckArgv(actualNoGdb, expectedNoGdb, $"Golden argv unchanged: {label} (no GDB)");
+
+        var actualGdb = VmProcessManager.BuildArguments(fixtureVm, GoldenQmpPort, null, GoldenGdbPort, consolePort, nvram, fatBoot);
+        CheckArgv(actualGdb, WithQemuGdb(expectedNoGdb), $"Golden argv unchanged: {label} (with GDB)");
+    }
+
+    if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
+    {
+        // RiscvEmuBoot.Build always appends "--gdb <port>" right before
+        // the trailing "--max <count>" - same mechanical-insertion
+        // reasoning as WithQemuGdb above.
+        List<string> WithRiscvGdb(List<string> baseArgs)
+        {
+            var withGdb = new List<string>(baseArgs);
+            withGdb.InsertRange(withGdb.IndexOf("--max"), new[] { "--gdb", GoldenGdbPort.ToString() });
+            return withGdb;
+        }
+
+        var riscvFixtures = new (string Label, EnvironmentConfig Vm, List<string> ExpectedNoGdb)[]
+        {
+            ("riscv-emu direct kernel boot", new EnvironmentConfig
+            {
+                EngineId = "RiscvEmu",
+                Name = "golden-riscv-kernel",
+                Platform = new Platform { MemoryMB = 512 },
+                Workload = new Workload { KernelPath = @"C:\fake\Image", InitrdPath = @"C:\fake\initramfs.cpio.gz", KernelCmdline = "loglevel=8", DiskPath = @"C:\fake\rootfs.img" },
+            }, new List<string>
+            {
+                "--firmware", RiscvEmuLocator.FirmwarePath(riscvEmuDir),
+                "--kernel", @"C:\fake\Image",
+                "--initrd", @"C:\fake\initramfs.cpio.gz",
+                "--append", "loglevel=8",
+                "--disk", @"C:\fake\rootfs.img",
+                "--net",
+                "--mem", (512UL * 1024 * 1024).ToString(),
+                "--max", ulong.MaxValue.ToString(),
+            }),
+            ("riscv-emu bare-metal ELF", new EnvironmentConfig
+            {
+                EngineId = "RiscvEmu",
+                Name = "golden-riscv-baremetal",
+                Platform = new Platform { MemoryMB = 256, NetworkMode = "none" },
+                Workload = new Workload { Kind = WorkloadKind.BareMetalElf, ElfPath = @"C:\fake\baremetal.elf" },
+            }, new List<string>
+            {
+                "--elf", @"C:\fake\baremetal.elf",
+                "--mem", (256UL * 1024 * 1024).ToString(),
+                "--max", ulong.MaxValue.ToString(),
+            }),
+        };
+
+        foreach (var (label, fixtureVm, expectedNoGdb) in riscvFixtures)
+        {
+            var actualNoGdb = RiscvEmuBoot.Build(fixtureVm, riscvEmuDir, null).Arguments;
+            CheckArgv(actualNoGdb, expectedNoGdb, $"Golden argv unchanged: {label} (no GDB)");
+
+            var actualGdb = RiscvEmuBoot.Build(fixtureVm, riscvEmuDir, GoldenGdbPort).Arguments;
+            CheckArgv(actualGdb, WithRiscvGdb(expectedNoGdb), $"Golden argv unchanged: {label} (with GDB)");
+        }
+    }
+    else
+    {
+        skipCount++;
+        skipReasons.Add("Golden argv baseline (riscv-emu fixtures): riscv-emu.exe/boot/firmware.bin not found next to riscvEmuDir - not built?");
+    }
+}
+
 Console.WriteLine("\n--- \"Firmware / UEFI\" New Environment template: ApplyUefiTemplateDefaults actually produces what the template promises (two real bugs reported by hand: Display stayed \"gtk\", and OvmfLocator never found choco's own bundled OVMF at all) ---");
 {
     var templateVm = new EnvironmentConfig { EngineId = "Qemu" };
