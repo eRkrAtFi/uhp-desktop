@@ -631,6 +631,30 @@ public partial class MainWindow : Window
             vm.Debug.GdbEnabled = true;
             vm.Debug.EnterSends = "LF";
         }
+        else if (kindDialog.IsUefiDevelopment)
+        {
+            // The "UEFI development" card's own defaults (phase 1 PR 3,
+            // vision/FEATURE-AUDIT.md item 5) - the whole combination a
+            // UEFI application actually needs, not just the workload-type
+            // radio: Architecture/MachineType are what
+            // VmProcessManager.ValidateUefiCompatibility requires together
+            // with OVMF, and UefiProfile is set directly here (rather than
+            // left for WriteTo's own "automatic" resolution to fill in on
+            // first Save) purely so the Developer editor already shows
+            // "OVMF" the moment it opens, instead of blank until Save.
+            // ManualOverride stays false - this is the automatic case
+            // ResolveEffectiveFirmware already resolves to exactly this
+            // profile for a UefiApplication workload, same as Save would
+            // produce; EfiAppPath is left blank (falls back to a real
+            // UEFI Shell, same as every other UEFI Environment with none
+            // configured - see PrepareUefiState's own remarks), and
+            // UefiCodePath/UefiVarsTemplatePath are filled in by WriteTo's
+            // existing OvmfLocator.FindDefault call on first Save, not here.
+            vm.Workload.Kind = WorkloadKind.UefiApplication;
+            vm.Platform.Architecture = "x86_64";
+            vm.Platform.MachineType = "q35";
+            vm.Firmware.UefiProfile = "OVMF";
+        }
 
         // No second, separate "configure before it exists" dialog any more
         // (EnvironmentEditWindow, removed in UX-2 PR 4 item 5) - its

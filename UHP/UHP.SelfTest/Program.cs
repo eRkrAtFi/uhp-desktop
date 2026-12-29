@@ -4914,6 +4914,26 @@ Console.WriteLine("\n--- UX-2 PR 4 backward-compatibility: every WorkloadKind x 
         Check(autoUefiOkEnv.Firmware.UefiProfile == "OVMF" && autoUefiOkEnv.Platform.MachineType == "q35", true,
             "...and the effective firmware/machine type are the expected auto-derived OVMF/q35");
 
+        // Phase 1 PR 3 (vision/FEATURE-AUDIT.md item 5): the exact draft
+        // defaults MainWindow.NewButton_Click's own IsUefiDevelopment
+        // branch sets on a brand-new Environment for the fourth "UEFI
+        // development" wizard card - Workload.Kind=UefiApplication,
+        // Platform.Architecture="x86_64", Platform.MachineType="q35",
+        // Firmware.UefiProfile="OVMF" (ManualOverride left false,
+        // Automatic). Proves this card's own defaults are a Save-accepted
+        // combination under the shared validation PR 2 unified, not a
+        // brand-new wizard card that fails on its very first Save.
+        var uefiDevCardEnv = new EnvironmentConfig { EngineId = "Qemu", Name = "uefi-dev-card-defaults" };
+        uefiDevCardEnv.Workload.Kind = WorkloadKind.UefiApplication;
+        uefiDevCardEnv.Platform.Architecture = "x86_64";
+        uefiDevCardEnv.Platform.MachineType = "q35";
+        uefiDevCardEnv.Firmware.UefiProfile = "OVMF";
+        var uefiDevCardModel = DeveloperEditorModel.FromConfig(uefiDevCardEnv);
+        Check(uefiDevCardModel.TryApplyTo(uefiDevCardEnv, editorTestService, qemuDir, out _, out var uefiDevCardErr), true,
+            $"The \"UEFI development\" wizard card's own defaults Save successfully on the very first Save ({uefiDevCardErr})");
+        Check(uefiDevCardEnv.Firmware.UefiProfile == "OVMF" && uefiDevCardEnv.Platform.MachineType == "q35" && uefiDevCardEnv.Platform.Architecture == "x86_64", true,
+            "...and the saved Environment keeps exactly OVMF/q35/x86_64, the combination VmProcessManager.ValidateUefiCompatibility requires");
+
         // Same combination, through ClassicEditorModel's own "Show
         // advanced" Machine type override (ClassicEditor.xaml's
         // MachineTypeBox) - the bug is reachable from either editor, so
