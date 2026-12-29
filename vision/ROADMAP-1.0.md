@@ -271,27 +271,70 @@ only as the v1.0 gate, not re-specified:
   as part of "done" (that's a decision for the repo owner to make at
   the time, not something to script).
 
+## 11. riscv-emu on Linux: a real `.deb` package, installable via `apt`
+
+**Scope**: riscv-emu itself (the standalone emulator binary, not UHP
+Desktop - which stays Windows-only until after v1.0, see below)
+already builds and passes its own test suite on Linux (the
+`emulator-linux` CI job, `ubuntu-latest`) - this item is about
+*distributing* that existing, already-working Linux build as a real
+package, not about porting anything new.
+
+**Done when**:
+- Every tagged release attaches a `.deb` package for riscv-emu (Linux,
+  x86_64 at minimum) alongside the existing Windows portable zip -
+  built and tested in CI (the same `emulator-linux` job, extended to
+  package rather than just build/test), not assembled by hand.
+- A real APT repository exists that a person can add once (hosted on
+  this project's own GitHub Pages, or a registered Ubuntu PPA) and
+  then run a plain `apt install riscv-emu` (or whatever the package
+  ends up named), with upgrades picked up by the normal `apt update &&
+  apt upgrade` - not a one-off `dpkg -i` of a manually downloaded file
+  as the only install path.
+- The installed package's own `riscv-emu --version` matches the git
+  tag it was built from - the same version-matches-HEAD guarantee
+  `finish.ps1` already holds the Windows build to.
+- Documented in README (Linux install instructions, next to the
+  existing Windows ones) and in the release notes template, so this
+  doesn't silently bit-rot the way an undocumented manual step would.
+
 ## Explicitly after v1.0, not before
 
-Per the user's own instruction: Linux support, a web UI, a CLI, and a
-plugin system are all explicitly deferred past v1.0 - `VISION.md`'s
-own roadmap already lists plugins last ("only after that, if needed"),
-and this roadmap does not pull any of the four forward. **No winget
-package** - not planned at all, at any point, per explicit instruction
-(the portable-zip-plus-GitHub-release distribution model stays as the
-one supported way to get UHP).
+Per the user's own instruction:
+
+- **UHP Desktop itself on Linux** - a full port of the desktop app,
+  either via Avalonia (a native, cross-platform .NET UI) or a web UI -
+  stays deferred past v1.0. This is distinct from item 11 above
+  (riscv-emu's own Linux packaging, which is in scope for v1.0):
+  riscv-emu already runs on Linux today; UHP Desktop itself does not,
+  and porting it is a materially larger effort than packaging an
+  already-working Linux binary.
+- **A CLI and a plugin system** stay deferred past v1.0 too -
+  `VISION.md`'s own roadmap already lists plugins last ("only after
+  that, if needed").
+- **Hyper-V as a fourth engine** is a candidate worth considering after
+  v1.0, not committed to and not ruled out - it's Windows
+  Pro/Enterprise/Education only (unavailable on Windows Home at all,
+  unlike QEMU/VirtualBox/riscv-emu), a real deployability constraint
+  to weigh before deciding.
+- **No winget package for UHP Desktop** - not planned at all, at any
+  point, per explicit instruction (the portable-zip-plus-GitHub-release
+  distribution model stays the one supported way to get UHP Desktop
+  itself; riscv-emu's own APT distribution above is a separate,
+  narrower thing specific to that one binary).
 
 ## Suggested v1.0 milestone breakdown (for review, not yet created)
 
-A GitHub Milestone "v1.0" with one issue per roadmap item above (10
+A GitHub Milestone "v1.0" with one issue per roadmap item above (11
 issues: engine, snapshots, port forwarding, export/import, simple-mode
 frontend, feature-merge/docs, stable data format, no known data-loss
-bugs, UEFI TtyTerm fix, visibility) is the natural first cut - each
-issue's own body would just be that item's "Scope"/"Done when" text
-from this file, so the two stay in sync by construction rather than by
-hand-copying. Items 1 (VirtualBox engine) and 5 (simple-mode frontend)
-are large enough that they would likely each split into several
-issues once actually scoped into PRs, the same way UX-2 split into 4
-PRs during planning rather than shipping as one. No issues are created
-yet - this is something to decide together once the audit above has
+bugs, UEFI TtyTerm fix, visibility, riscv-emu Linux packaging) is the
+natural first cut - each issue's own body would just be that item's
+"Scope"/"Done when" text from this file, so the two stay in sync by
+construction rather than by hand-copying. Items 1 (VirtualBox engine)
+and 5 (simple-mode frontend) are large enough that they would likely
+each split into several issues once actually scoped into PRs, the same
+way UX-2 split into 4 PRs during planning rather than shipping as one.
+No issues are created yet - this is something to decide together once
+the audit above has
 been reviewed, per the user's own instruction.
