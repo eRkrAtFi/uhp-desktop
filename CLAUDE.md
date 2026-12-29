@@ -61,6 +61,21 @@ locale) - quote it as it actually is, do not translate the fact away.
 - Squash-merge into `main`, then tag and create the release - never tag
   a branch directly, and never tag/release before the merge has
   actually landed on `main`.
+- Once a GitHub Release has been published (by the repo owner, not
+  left as a draft), never change anything about it - notes text,
+  attached files, or its draft/prerelease/latest state - without the
+  repo owner's own explicit, separate approval for that specific
+  change, even to fix a real mistake found in it. A draft is fair game
+  to edit freely while preparing it (see this file's own release-notes
+  workflow); a published release is not, regardless of who published
+  it or when. Confirmed directly (2026-12-29): `gh release edit
+  v0.8.0 --notes-file ...`, run to fix a factual error in the notes
+  text, silently rewrote the body of a release the repo owner had
+  already published minutes earlier - correcting a real mistake did
+  not make editing published, public content without asking for it
+  first okay. Found and fixed, show a diff of exactly what changed and
+  why, and wait for the repo owner to decide whether to keep it or
+  revert.
 - `main` is protected on GitHub (see repo Settings -> Branches): changes
   only land through a pull request with a passing `ci-ok` check (a
   summary job that always runs and passes once every other job either
