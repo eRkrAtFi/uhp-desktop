@@ -442,7 +442,15 @@ public partial class DeveloperEditor : UserControl
 
     private static void BrowseInto(TextBox box, string filter)
     {
-        var dialog = new OpenFileDialog { Filter = filter, FileName = box.Text };
+        // Default to "All files" (every filter string here has it as its
+        // own second group) rather than the extension-restricted first
+        // group: a real Linux kernel/initramfs is routinely shipped with
+        // no extension at all (vmlinuz, Image, zImage, uImage, or this
+        // project's own boot/KernelImage) and no finite wildcard list can
+        // enumerate every name a real build might use - confirmed directly
+        // during manual testing that boot/KernelImage was invisible under
+        // the Kernel filter's own first group despite being listed there.
+        var dialog = new OpenFileDialog { Filter = filter, FilterIndex = 2, FileName = box.Text };
         if (dialog.ShowDialog() == true) box.Text = dialog.FileName;
     }
 

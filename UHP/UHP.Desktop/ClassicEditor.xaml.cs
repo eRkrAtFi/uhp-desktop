@@ -123,7 +123,10 @@ public partial class ClassicEditor : UserControl
 
     private void IsoBrowseButton_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFileDialog { Filter = "ISO images (*.iso)|*.iso|All files (*.*)|*.*", FileName = IsoBox.Text };
+        // Default to "All files" (its own second filter group) - same
+        // reasoning as DeveloperEditor's own BrowseInto: a fixed extension
+        // list can never cover every real file a user might actually have.
+        var dialog = new OpenFileDialog { Filter = "ISO images (*.iso)|*.iso|All files (*.*)|*.*", FilterIndex = 2, FileName = IsoBox.Text };
         if (dialog.ShowDialog() == true) IsoBox.Text = dialog.FileName;
     }
 
@@ -132,6 +135,7 @@ public partial class ClassicEditor : UserControl
         var dialog = new OpenFileDialog
         {
             Filter = "Disk images (*.qcow2;*.img;*.raw;*.vmdk;*.vdi;*.vhdx)|*.qcow2;*.img;*.raw;*.vmdk;*.vdi;*.vhdx|All files (*.*)|*.*",
+            FilterIndex = 2,
             FileName = DiskPathBox.Text,
         };
         if (dialog.ShowDialog() == true) DiskPathBox.Text = dialog.FileName;
