@@ -255,7 +255,15 @@ placeholder:
   equivalent socket does today. See
   [`riscv-emu/README.md`](riscv-emu/README.md)'s own "Console input"
   section and `riscv-emu/src/consolesock.c`'s doc comment for the full
-  design.
+  design. A guest that exits very soon after a client connects (a
+  bare-metal ELF smoke test, typically) used to be able to lose some or
+  all of its own already-written output: riscv-emu could close the
+  socket while the OS still had already-`send()`'d bytes in flight,
+  turning the close into a TCP reset instead of a clean end-of-stream -
+  confirmed directly, 50/50 isolated runs before the fix, 0/50 after
+  (`consolesock_drain_and_close`, a graceful half-close with a short
+  bounded wait). `make console-exit-race-test` is the regression test
+  for this specifically.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway

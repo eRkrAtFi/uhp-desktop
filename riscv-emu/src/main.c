@@ -742,6 +742,18 @@ int main(int argc, char **argv)
         }
     }
 
+    /* The instruction loop (either branch above) has now ended on its
+     * own - whether the guest actually halted, the instruction limit
+     * was hit, or a gdb session simply quit/detached, this process is
+     * about to proceed to its own exit either way. Give an already-
+     * connected console client a graceful half-close rather than
+     * risking the OS turning whatever closes cs->client_sock next
+     * (here, or implicitly at process exit) into an RST - see
+     * consolesock_drain_and_close's own doc comment for why this
+     * matters specifically for a fast-exiting bare-metal ELF/UEFI
+     * workload. */
+    if (m.console_sock) consolesock_drain_and_close(&m);
+
     if (!m.cpu.halted)
         fprintf(stderr, "riscv-emu: instruction limit %llu reached at pc=%016llx\n",
                 (unsigned long long)max_insns, (unsigned long long)m.cpu.pc);

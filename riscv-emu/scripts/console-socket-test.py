@@ -48,22 +48,32 @@ RUN_TIMEOUT_SECONDS = 30
 LINE_RE = re.compile(r"console-stream: line (\d+)\r\n")
 
 
-def wait_for_port(host, port, timeout):
-    """See scripts/gdb-test.py's own identical helper - a real TCP
-    connect/close probe, not a guess. Safe here for the same reason it
-    always was for QEMU's own console chardev (never gdbstub.c's old
-    one-shot-listener problem): --console-port's own listener accepts
-    any number of sequential clients, so a bare probe connection is
-    never mistaken for a real one."""
+def connect_retrying(host, port, timeout):
+    """Connects for real, retrying the SAME eventual connection attempt
+    on a refused connect (nobody listening yet) until it succeeds -
+    never a separate connect-then-close probe first, unlike this
+    function's own previous shape (a bare probe connection, then a
+    separate real connect). #72 triage (2026-12-30): that WAS mistaken
+    for a real one after all - consolesock_poll's own accept() always
+    supersedes whatever client was there before (see its own doc
+    comment), so a probe this caller immediately closes is itself
+    accepted as "the client" exactly like a real one, which can
+    consume riscv-emu's one-client slot before the real connection
+    ever gets a turn. Confirmed directly not to matter for THIS
+    script's own guest (console-stream runs for several real seconds,
+    plenty of time for consolesock_poll to accept a real client after
+    the probe's own disconnect) - but scripts/console-exit-race-test.py's
+    own near-instant-exit guest reproduced real data loss from exactly
+    this shape, 50/50 runs, before being fixed to this one instead; kept
+    this way here too so neither script depends on how long its own
+    guest happens to run."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            probe = socket.create_connection((host, port), timeout=0.5)
-            probe.close()
-            return True
+            return socket.create_connection((host, port), timeout=0.5)
         except OSError:
             time.sleep(0.05)
-    return False
+    return None
 
 
 def recv_for(sock, seconds):
@@ -109,12 +119,12 @@ def main():
         cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     ok = True
     try:
-        if not wait_for_port("127.0.0.1", CONSOLE_PORT, STARTUP_TIMEOUT_SECONDS):
+        client1 = connect_retrying("127.0.0.1", CONSOLE_PORT, STARTUP_TIMEOUT_SECONDS)
+        if client1 is None:
             print("console-socket-test: FAIL - riscv-emu's own console port never came up")
             return 1
 
         # --- First client: read a little live output, then disconnect. ---
-        client1 = socket.create_connection(("127.0.0.1", CONSOLE_PORT), timeout=5)
         before_gap_text = recv_for(client1, 1.0).decode("ascii", "replace")
         client1.close()
         before_gap_lines = extract_line_numbers(before_gap_text)
