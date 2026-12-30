@@ -2861,6 +2861,7 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
                 "--disk", @"C:\fake\rootfs.img",
                 "--net",
                 "--console-port", GoldenConsolePort.ToString(),
+                "--console-wait-ms", "0",
                 "--mem", (512UL * 1024 * 1024).ToString(),
                 "--max", ulong.MaxValue.ToString(),
             }),
@@ -2874,6 +2875,7 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
             {
                 "--elf", @"C:\fake\baremetal.elf",
                 "--console-port", GoldenConsolePort.ToString(),
+                "--console-wait-ms", "0",
                 "--mem", (256UL * 1024 * 1024).ToString(),
                 "--max", ulong.MaxValue.ToString(),
             }),
