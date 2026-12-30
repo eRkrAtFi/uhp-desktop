@@ -313,6 +313,10 @@ static void gdb_run_until_stop(Machine *m, GdbConn *gc, BreakpointTable *bp,
             return;
         }
         if (m->net && (m->cpu.insns & 0xFFFull) == 0) net_poll(m);
+        /* A guest being debugged (running under 'c') still needs its own
+         * console to keep working - same cadence/reasoning as net_poll
+         * just above, see consolesock.c's own doc comment. */
+        if (m->console_sock && (m->cpu.insns & 0xFFFull) == 0) consolesock_poll(m);
         if (single_step) {
             snprintf(reply, reply_cap, "S%02x", GDB_SIGTRAP);
             return;
@@ -780,6 +784,7 @@ void gdbstub_run(Machine *m, int port, int wait_for_debugger, uint64_t max_insns
     while (!m->cpu.halted && m->cpu.insns < max_insns) {
         cpu_step(m);
         if (m->net && (m->cpu.insns & 0xFFFull) == 0) net_poll(m);
+        if (m->console_sock && (m->cpu.insns & 0xFFFull) == 0) consolesock_poll(m);
         if ((m->cpu.insns & 0xFFFull) == 0) {
             struct sockaddr_in client_addr;
             socklen_t addr_len = sizeof(client_addr);

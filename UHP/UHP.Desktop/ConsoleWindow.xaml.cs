@@ -118,12 +118,10 @@ public partial class ConsoleWindow : Window
     private void RefreshState()
     {
         var running = _source.IsRunning(_vm);
-        var (consoleKind, _) = _source.GetConsoleAvailability(_vm);
-        var noLiveConsole = consoleKind == ConsoleAvailability.NoLiveConsole;
 
         if (running && !_wasRunning) Terminal.Clear();
         _wasRunning = running;
-        Terminal.SetReadOnly(!running || noLiveConsole);
+        Terminal.SetReadOnly(!running);
 
         ForceStopButton.IsEnabled = running;
         SendCtrlCButton.IsEnabled = running;
@@ -131,17 +129,15 @@ public partial class ConsoleWindow : Window
         // GDB status (2026-12-28, #52) - same banner doubles as the GDB
         // stub status display while running, same reasoning as
         // MainWindow.RefreshConsoleTab's own identical change.
-        var gdbStatusText = running && !noLiveConsole ? _source.GetGdbStatusText(_vm) : null;
-        if (running && !noLiveConsole && gdbStatusText == null)
+        var gdbStatusText = running ? _source.GetGdbStatusText(_vm) : null;
+        if (running && gdbStatusText == null)
         {
             StoppedBannerBorder.Visibility = Visibility.Collapsed;
             return;
         }
 
         StoppedBannerBorder.Visibility = Visibility.Visible;
-        StoppedBannerText.Text = noLiveConsole
-            ? "Live console is not available after reconnecting to a riscv-emu environment. Output and input resume on the next Power On."
-            : gdbStatusText ?? BuildStoppedText(_source.GetLastRunInfo(_vm));
+        StoppedBannerText.Text = gdbStatusText ?? BuildStoppedText(_source.GetLastRunInfo(_vm));
     }
 
     // Same wording as MainWindow.RefreshConsoleTab's own ConsoleBannerText

@@ -31,7 +31,7 @@ QEMU     ?= qemu-system-riscv64
 GUEST_FLAGS := --target=riscv64-unknown-elf -march=rv64im -mabi=lp64 -mno-relax \
                -nostdlib -static -Wl,-T,tests/link.ld
 
-SRC := src/cpu.c src/devices.c src/main.c src/net.c src/dtb.c src/gdbstub.c
+SRC := src/cpu.c src/devices.c src/main.c src/net.c src/dtb.c src/gdbstub.c src/consolesock.c
 HDR := src/emu.h src/sockcompat.h
 BIN := riscv-emu.exe
 # virtio-net's user-mode NAT backend (src/net.c): Winsock for the actual
@@ -139,6 +139,17 @@ examples/attach-spin/spin.elf: examples/attach-spin/start.S examples/attach-spin
 
 attach-spin: examples/attach-spin/spin.elf
 
+# #71/#72 Phase 2 PR (c)'s own example: see stream.c's own comment for
+# why this writes continuously for several real seconds rather than
+# finishing quickly. Same build flags/linker-script convention as
+# attach-spin above.
+examples/console-stream/stream.elf: examples/console-stream/start.S examples/console-stream/stream.c examples/console-stream/link.ld
+	$(CLANG) --target=riscv64-unknown-elf -march=rv64im -mabi=lp64 -mcmodel=medany -mno-relax \
+	         -g -O0 -nostdlib -static -Wl,-T,examples/console-stream/link.ld -fuse-ld=lld \
+	         -o $@ examples/console-stream/start.S examples/console-stream/stream.c
+
+console-stream: examples/console-stream/stream.elf
+
 # M2's own differential test: the identical ELF, loaded by our own --elf
 # (PT_LOAD/e_entry, no firmware/kernel) vs real qemu-system-riscv64's
 # ELF loader (-bios none -kernel <elf> respects e_entry regardless of
@@ -165,6 +176,14 @@ baremetal-compare: $(BIN) examples/baremetal-hello/hello.elf
 # everyone running test-all locally, where lldb works.
 gdb-test: $(BIN) examples/baremetal-hello/hello.elf examples/attach-spin/spin.elf
 	python3 scripts/gdb-test.py
+
+# #71/#72 Phase 2 PR (c): riscv-emu's own --console-port ring buffer -
+# output written before a client disconnects, while it is gone (within
+# the buffer's own limit), and after a later client reconnects all
+# arrive in order with nothing missing or duplicated-out-of-order - see
+# scripts/console-socket-test.py's own top comment and consolesock.c's.
+console-socket-test: $(BIN) examples/console-stream/stream.elf
+	python3 scripts/console-socket-test.py
 
 # Phase 6's virtio-blk differential test: unlike every other test here, it
 # is C, not assembly - a virtqueue's descriptor/avail/used ring layout is
@@ -309,7 +328,7 @@ burst-test: $(BIN)
 # of this. gdb-test is (its own longest leg, attach-spin, is ~1-2s, not
 # minutes) - see its own comment for why it is included despite its own
 # conditional skip.
-test-all: compare virtio-compare integration-compare baremetal-compare gdb-test
+test-all: compare virtio-compare integration-compare baremetal-compare gdb-test console-socket-test
 	@echo "unit + differential + integration: all passed"
 
 clean:
@@ -319,4 +338,4 @@ clean:
 .PHONY: all test compare trace clean firmware virtio-test virtio-compare \
         integration integration-compare boot-test interactive-test \
         fs-compare burst-test test-all baremetal-hello baremetal-compare \
-        gdb-test attach-spin
+        gdb-test attach-spin console-stream console-socket-test

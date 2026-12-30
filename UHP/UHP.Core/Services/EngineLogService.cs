@@ -19,14 +19,15 @@ namespace UHP.Core.Services;
 /// this is the first time any of that diagnostic text is actually
 /// retrievable from a normal run.
 ///
-/// Deliberately NOT where an engine's own unrecognized stderr output (an
-/// actual error, anything at a failed start) goes - that must stay visible
-/// to the user through its existing path (OutputReceived/Console tab,
-/// StartResult.Message/Recent Tasks) exactly as before. Only lines a
-/// caller has already positively identified as known-safe, purely
-/// informational noise (see RiscvEmuProcessManager.IsKnownInformationalLine)
-/// are ever routed here instead of there - this service has no filtering
-/// logic of its own, it only ever writes what it is given.</summary>
+/// Both engines now route EVERY stderr line here (see
+/// VmProcessManager/RiscvEmuProcessManager's own ReadStderrAsync-shaped
+/// handling, #50) - never OutputReceived/the Console tab, which carries
+/// guest console output only. A failed/premature-exit Start still
+/// surfaces the real error text to the user, through its own
+/// StartResult.Message/Recent Tasks path (each engine's own bounded
+/// stderr tail - VmProcessManager.RunningVm.Stderr /
+/// RunningRiscvEmu.Stderr) - this service has no filtering logic of its
+/// own, it only ever writes what it is given.</summary>
 public static class EngineLogService
 {
     private const long MaxLogFileBytes = 1_000_000;

@@ -183,13 +183,13 @@ public interface IEngine : IConsoleSource
     /// Meant for a banner shown above the Console tab, not for the
     /// Console tab's own buffer - see
     /// RiscvEmuProcessManager.ReadStderrAsync's own remarks on why none
-    /// of riscv-emu's own GDB status lines reach OutputReceived at all
-    /// (2026-12-28: the live-attach "running, can attach" line used to,
-    /// and got spliced mid-word into the guest's own UART output - the
-    /// same unsynchronized-pumps race IsKnownInformationalLine already
-    /// fixed for other lines, now fixed for these the same way instead of
-    /// just silently dropping the information). Always null for QEMU,
-    /// same reasoning as IsWaitingForDebugger always being false there.</summary>
+    /// of riscv-emu's own stderr (GDB status lines included) reaches
+    /// OutputReceived at all any more (2026-12-28: the live-attach
+    /// "running, can attach" line used to, and got spliced mid-word into
+    /// the guest's own UART output - the same unsynchronized-pumps race
+    /// that later motivated removing stderr from OutputReceived
+    /// entirely, #50). Always null for QEMU, same reasoning as
+    /// IsWaitingForDebugger always being false there.</summary>
     string? GetGdbStatusText(string vmId);
 
     /// <summary>This engine's own install status - path, found/not-found/

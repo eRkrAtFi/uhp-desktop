@@ -198,7 +198,7 @@ if (QemuLocator.LooksLikeQemuDir(qemuDir) && RiscvEmuLocator.LooksLikeRiscvEmuDi
 
     var pauseRiscvVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-pause-riscv", Workload = new Workload { KernelPath = Path.Combine(riscvEmuDir, "boot", "KernelImage") } };
     var pauseRiscvManager = new RiscvEmuProcessManager();
-    Console.WriteLine(pauseRiscvManager.Start(pauseRiscvVm, riscvEmuDir));
+    Console.WriteLine(await pauseRiscvManager.Start(pauseRiscvVm, riscvEmuDir));
 
     var pauseQemuPid = pauseQemuManager.GetProcessId(pauseQemuVm.Id);
     var pauseRiscvPid = pauseRiscvManager.GetProcessId(pauseRiscvVm.Id);
@@ -328,7 +328,12 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
         };
 
         var riscvManager1 = new RiscvEmuProcessManager();
-        Console.WriteLine(riscvManager1.Start(riscvVm, riscvEmuDir));
+        // Subscribed before Start, not after - the reattach check below
+        // needs to know the guest has actually reached an interactive
+        // shell (see its own remarks), which this is how it finds out.
+        var preReattachConsole = new StringBuilder();
+        riscvManager1.OutputReceived += (id, bytes) => { if (id == riscvVm.Id) lock (preReattachConsole) preReattachConsole.Append(Encoding.UTF8.GetString(bytes)); };
+        Console.WriteLine(await riscvManager1.Start(riscvVm, riscvEmuDir));
         await Task.Delay(500); // let riscv-emu run for a moment before sampling it
         Console.WriteLine($"State: {(riscvManager1.IsRunning(riscvVm.Id) ? "Running" : "Stopped")}");
 
@@ -337,14 +342,80 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             ? $"Resource usage: {u.cpuPercent:0.#}% CPU, {u.memoryBytes / 1024.0 / 1024.0:0.#} MB"
             : "Resource usage: null (unexpected while running)");
 
+        // #72 triage, 2026-12-30: the reattach/live-output check right
+        // below used to run at whatever boot progress happened to exist
+        // 500ms after Start - which, for this Buildroot image's own
+        // close-to-a-minute DHCP wait (see BootToShell's own remarks
+        // above), was almost always still deep in silent early boot with
+        // nothing yet listening on the console's own tty to echo
+        // anything back. Not a reattach/replay bug - confirmed directly
+        // by adding client-port + replay-byte-count diagnostics: the
+        // ring buffer genuinely held 0 bytes at that point, because the
+        // guest had not produced any yet. Waiting for the real shell
+        // prompt first (same 100s budget/pattern as BootToShell) makes
+        // the check actually test what it claims to.
+        var preReattachDeadline = DateTime.UtcNow.AddMilliseconds(100000);
+        while (DateTime.UtcNow < preReattachDeadline)
+        {
+            lock (preReattachConsole) { if (preReattachConsole.ToString().Contains(GuestPrompt)) break; }
+            if (!riscvManager1.IsRunning(riscvVm.Id)) break;
+            await Task.Delay(200);
+        }
+        bool preReattachReachedShell;
+        lock (preReattachConsole) preReattachReachedShell = preReattachConsole.ToString().Contains(GuestPrompt);
+        Console.WriteLine($"Reached '{GuestPrompt}' prompt before reattach: {preReattachReachedShell}");
+
         Console.WriteLine("--- RiscvEmu reattach after simulated app restart ---");
         var riscvManager2 = new RiscvEmuProcessManager();
+        // #71/#72 Phase 2 PR (c): riscv-emu's guest console now survives a
+        // TryReattach, the same way VmProcessManager's own QEMU console
+        // chardev always has - see consolesock.c's own doc comment and
+        // ConsoleAvailability's own (now-removed) NoLiveConsole remarks.
+        var reattachedConsole = new StringBuilder();
+        riscvManager2.OutputReceived += (id, bytes) => { if (id == riscvVm.Id) lock (reattachedConsole) reattachedConsole.Append(Encoding.UTF8.GetString(bytes)); };
         Console.WriteLine($"Before reattach, a fresh instance reports: {(riscvManager2.IsRunning(riscvVm.Id) ? "Running" : "Stopped")}");
         var riscvReattached = riscvManager2.TryReattach(riscvVm);
         Console.WriteLine($"TryReattach returned: {riscvReattached}");
         Console.WriteLine($"After reattach: {(riscvManager2.IsRunning(riscvVm.Id) ? "Running" : "Stopped")}");
         if (riscvReattached)
         {
+            Check(riscvManager2.GetConsoleAvailability(riscvVm).kind == ConsoleAvailability.Stream, true,
+                "riscv-emu's own GetConsoleAvailability reports Stream (not NotRunning) after a TryReattach, now that --console-port replaces the old stdio-pipe console");
+
+            // Provoked, not assumed: by the time a TryReattach happens,
+            // boot may already be long finished and sitting silent at an
+            // idle shell prompt - nothing guarantees ambient output is
+            // still trickling out on its own within any fixed delay.
+            // Sending a bare newline to a real kernel console's own tty
+            // (local echo + prompt redraw) is a deterministic way to
+            // provoke at least one byte back - confirmed directly to
+            // matter (#72 triage, 2026-12-30): the old passive
+            // "just wait and see" version of this check was flaky for
+            // exactly this reason, not a real bug in the console path
+            // itself. Also proves SendInput's own write path (now a
+            // socket write, not a stdin pipe write) does not throw/
+            // silently break after a reattach - this used to be checked
+            // separately, right after the assertion below; now it is
+            // what makes the assertion deterministic instead.
+            riscvManager2.SendInput(riscvVm.Id, Encoding.UTF8.GetBytes("\n"));
+            await Task.Delay(1000);
+            int reattachedConsoleLength;
+            lock (reattachedConsole) reattachedConsoleLength = reattachedConsole.Length;
+            if (preReattachReachedShell)
+            {
+                // Only asserted once a real shell was confirmed listening
+                // before the reattach even happened - otherwise there is
+                // nothing yet on the guest side that would echo anything
+                // back to a bare newline, and 0 bytes would not mean the
+                // reattach/replay path is broken (see the wait above).
+                Check(reattachedConsoleLength > 0, true,
+                    "Live guest output actually arrives through OutputReceived over a reattached riscv-emu console socket", $" ({reattachedConsoleLength} byte(s) captured)");
+            }
+            else
+            {
+                Console.WriteLine($"Never reached a shell before reattach within the wait budget - skipping the live-output assertion ({reattachedConsoleLength} byte(s) captured anyway).");
+            }
+
             var usage2 = riscvManager2.GetResourceUsage(riscvVm.Id);
             Console.WriteLine(usage2 is { } u2
                 ? $"Resource usage via reattached instance: {u2.cpuPercent:0.#}% CPU, {u2.memoryBytes / 1024.0 / 1024.0:0.#} MB"
@@ -376,7 +447,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             var mgr = new RiscvEmuProcessManager();
             var console = new StringBuilder();
             mgr.OutputReceived += (id, bytes) => { if (id == vm.Id) lock (console) console.Append(Encoding.UTF8.GetString(bytes)); };
-            var startResult = mgr.Start(vm, riscvEmuDir);
+            var startResult = await mgr.Start(vm, riscvEmuDir);
             Console.WriteLine($"Start: {startResult}");
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
             while (DateTime.UtcNow < deadline)
@@ -620,35 +691,31 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             await Task.Delay(300);
         }
 
-        Console.WriteLine("\n--- Scenario 4: a bad --kernel path must surface an error, not vanish as an unrecognized stderr line ---");
+        Console.WriteLine("\n--- Scenario 4: a bad --kernel path must surface an error in Recent Tasks (StartResult.Message), never in the Console tab ---");
         {
-            var vm4 = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-bad-kernel", Workload = new Workload { KernelPath = Path.Combine(riscvEmuDir, "boot", "ThisKernelDoesNotExist") } };
+            var badKernelPath = Path.Combine(riscvEmuDir, "boot", "ThisKernelDoesNotExist");
+            var vm4 = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-bad-kernel", Workload = new Workload { KernelPath = badKernelPath } };
             var mgr = new RiscvEmuProcessManager();
             var console = new StringBuilder();
             mgr.OutputReceived += (id, bytes) => { if (id == vm4.Id) lock (console) console.Append(Encoding.UTF8.GetString(bytes)); };
-            Console.WriteLine(mgr.Start(vm4, riscvEmuDir));
+            var badKernelResult = await mgr.Start(vm4, riscvEmuDir);
+            Console.WriteLine(badKernelResult);
             await Task.Delay(1500);
             Console.WriteLine($"State after bad kernel path: {(mgr.IsRunning(vm4.Id) ? "Running (unexpected)" : "Stopped")}");
+            // #50: stderr (riscv-emu's own perror() line for the missing
+            // file, same as main.c's read_at/load_at call sites) never
+            // reaches OutputReceived/the Console tab at all any more -
+            // mirrors VmProcessManager's identical QEMU-side behavior.
+            // The real OS error text instead surfaces through this
+            // Start's own Failed StartResult.Message (RunningRiscvEmu.Stderr's
+            // tail, read by Start's own premature-exit branch) - that is
+            // the one and only place it is still visible to the user, via
+            // Recent Tasks.
+            Check(badKernelResult.Outcome == StartOutcome.Failed, true, "Start reports Failed for a kernel path that does not exist, not a bare 'Started.'", $" (actual: {badKernelResult.Outcome})");
+            Check(badKernelResult.Message.Contains(badKernelPath, StringComparison.Ordinal), true, "StartResult.Message contains the real bad path, so the actual OS error (e.g. 'No such file or directory') is visible in Recent Tasks", $" (actual message: {badKernelResult.Message})");
             lock (console)
             {
-                Console.WriteLine(console.Length > 0
-                    // \n-escaped, same reasoning as Scenario 5 below -
-                    // this is guest/process stderr text, not a line of
-                    // this harness's own output, and must never be
-                    // mistaken for one just because it happens to
-                    // contain a bare word on its own line.
-                    ? $"Error surfaced to the console view: {console.ToString().Trim().Replace("\r\n", "\\n").Replace("\n", "\\n").Replace("\r", "\\n")}"
-                    : "NOTHING reached the console view - this is the bug being checked for.");
-                // fix/selftest-stability: this was printed above but never
-                // actually asserted - added now, directly relevant to
-                // RiscvEmuProcessManager.IsKnownInformationalLine's own
-                // allowlist (added in the same change): this exact error
-                // line ("riscv-emu: short read on ..."/could-not-open, from
-                // main.c) must NOT be on that allowlist, or it would
-                // silently move to the engine log instead of staying here,
-                // reproducing the exact bug this scenario's own name
-                // describes.
-                Check(console.Length > 0, true, "A bad --kernel path's own error line still reaches the Console buffer - not accidentally swallowed by IsKnownInformationalLine's allowlist");
+                Check(console.Length == 0, true, "Nothing at all reaches the Console tab/OutputReceived for this failed start - stderr never feeds it any more", $" (actual length: {console.Length})");
             }
         }
 
@@ -998,13 +1065,15 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
         // provider to write through, and apparently nothing else in this
         // no-root-filesystem boot path ever reaches the real UART driver
         // either (confirmed millions of instructions execute - pc values
-        // deep in kernel code - with stderr showing only the three
-        // IsKnownInformationalLine lines plus per-200k-instruction stats,
-        // nothing else). The old Length > 0 pass was entirely the
-        // "loaded .../generated dtb" diagnostic lines bleeding into
-        // OutputReceived pre-fix - exactly the silent-but-running-guest
-        // edge case IsKnownInformationalLine's own doc comment already
-        // calls out, now actually observed rather than hypothetical. Per
+        // deep in kernel code - with stderr showing only a few known
+        // diagnostic lines plus per-200k-instruction stats, nothing
+        // else). The old Length > 0 pass was entirely the "loaded .../
+        // generated dtb" diagnostic lines bleeding into OutputReceived
+        // pre-fix - exactly the silent-but-running-guest edge case
+        // ReadStderrAsync's own doc comment already calls out, now
+        // actually observed rather than hypothetical (#50: every stderr
+        // line, not just a known-safe allowlist, is now kept out of
+        // OutputReceived). Per
         // the user's own rule (2026-12-19 plan approval, point 3b): this
         // is not a failure (GetState stays Running throughout, confirmed
         // below) and not a start error - a running-but-console-silent
@@ -1064,6 +1133,24 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
                 var graceful = await service.ShutdownAsync(shutdownVm, settings);
                 Console.WriteLine($"ShutdownAsync (\"{shutdownVm.Workload.ShutdownCommand}\"): \"{graceful.Message}\"");
                 Check(graceful.TimedOut, false, "ShutdownAsync (real responsive guest) TimedOut");
+
+                // ShutdownGracefullyAsync's own TimedOut==false only means
+                // Process.WaitForExitAsync observed the OS process exit -
+                // a signal independent of (and with no ordering guarantee
+                // relative to) the SEPARATE Process.Exited event that
+                // drives OnProcessExited's own async cleanup, which is
+                // what actually flips running.State to Stopped (after
+                // awaiting the console/stderr pump tasks draining, up to
+                // 10s). Checking GetState with zero delay in between was
+                // a real, reproducible race (#72 triage, 2026-12-30) -
+                // not a product bug, just this check not giving that
+                // independent async handler any time to run. Bounded poll
+                // instead of a fixed delay, matching GetState's own
+                // meaning elsewhere in this file ("may still say Stopping
+                // briefly").
+                var stoppedDeadline = DateTime.UtcNow.AddSeconds(5);
+                while (DateTime.UtcNow < stoppedDeadline && service.GetState(shutdownVm) != VmState.Stopped)
+                    await Task.Delay(100);
                 Check(service.GetState(shutdownVm) == VmState.Stopped, true, "GetState after a successful graceful shutdown (the guest exited on its own, nothing force-stopped it)", $" (actual: {service.GetState(shutdownVm)})");
             }
             else
@@ -2302,7 +2389,7 @@ Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md r
     Check(!kernelField.Required, true, "riscv-emu schema's Workload.KernelPath is NOT unconditionally required (RequiredWhen = IsLinuxKernel instead)");
     {
         var neitherVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-neither-kernel-nor-elf", Workload = new Workload { Kind = WorkloadKind.LinuxKernel } };
-        var neitherResult = new RiscvEmuProcessManager().Start(neitherVm, riscvEmuDir);
+        var neitherResult = await new RiscvEmuProcessManager().Start(neitherVm, riscvEmuDir);
         Check(neitherResult.Message.Contains("Needs either a Bare-metal ELF or a Kernel Image"), true, "Start() with neither Kernel Image nor Bare-metal ELF set fails cleanly, rather than launching with an empty path", $" (actual: {neitherResult})");
     }
 
@@ -2726,6 +2813,7 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
                 "--append", "loglevel=8",
                 "--disk", @"C:\fake\rootfs.img",
                 "--net",
+                "--console-port", GoldenConsolePort.ToString(),
                 "--mem", (512UL * 1024 * 1024).ToString(),
                 "--max", ulong.MaxValue.ToString(),
             }),
@@ -2738,6 +2826,7 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
             }, new List<string>
             {
                 "--elf", @"C:\fake\baremetal.elf",
+                "--console-port", GoldenConsolePort.ToString(),
                 "--mem", (256UL * 1024 * 1024).ToString(),
                 "--max", ulong.MaxValue.ToString(),
             }),
@@ -2745,10 +2834,10 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
 
         foreach (var (label, fixtureVm, expectedNoGdb) in riscvFixtures)
         {
-            var actualNoGdb = RiscvEmuBoot.Build(fixtureVm, riscvEmuDir, null).Arguments;
+            var actualNoGdb = RiscvEmuBoot.Build(fixtureVm, riscvEmuDir, GoldenConsolePort, null).Arguments;
             CheckArgv(actualNoGdb, expectedNoGdb, $"Golden argv unchanged: {label} (no GDB)");
 
-            var actualGdb = RiscvEmuBoot.Build(fixtureVm, riscvEmuDir, GoldenGdbPort).Arguments;
+            var actualGdb = RiscvEmuBoot.Build(fixtureVm, riscvEmuDir, GoldenConsolePort, GoldenGdbPort).Arguments;
             CheckArgv(actualGdb, WithRiscvGdb(expectedNoGdb), $"Golden argv unchanged: {label} (with GDB)");
         }
     }
@@ -3090,11 +3179,12 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             // twice (vision/NEXT.md's own "UART interleaving" entry),
             // sometimes spliced mid-word INTO them, since the two pumps
             // feeding this exact buffer (stdout for the guest, stderr for
-            // these diagnostics) raced with no synchronization at all. Both
-            // families of line now go through EngineLogService instead
-            // (RiscvEmuProcessManager.IsKnownInformationalLine) - riscvOutput
-            // here should be pure guest UART, identical to QEMU's own, not
-            // merely "ends with" it.
+            // these diagnostics) raced with no synchronization at all. Every
+            // stderr line now goes through EngineLogService instead (#50,
+            // ReadStderrAsync - none of it reaches OutputReceived any more,
+            // not just a known-safe allowlist) - riscvOutput here should be
+            // pure guest UART, identical to QEMU's own, not merely "ends
+            // with" it.
             //
             // EndsWith("") is always true in C# - confirmed directly to
             // have silently passed this exact check once, when QEMU's own
@@ -3111,7 +3201,7 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             Check(riscvLooksReal, true, $"riscv-emu UART output actually contains the program's own banner ('{expectedBanner}')");
             Check(qemuLooksReal, true, $"QEMU UART output actually contains the program's own banner ('{expectedBanner}')");
             Check(riscvLooksReal && qemuLooksReal && !riscvOutput.Contains("riscv-emu: "), true,
-                "riscv-emu's own Console buffer no longer carries ANY 'riscv-emu: ' diagnostic line - known-informational ones moved to the engine log (IsKnownInformationalLine), and this program's own clean halt never hits an actual error line either",
+                "riscv-emu's own Console buffer no longer carries ANY 'riscv-emu: ' diagnostic line - every stderr line moved to the engine log (#50, ReadStderrAsync), and this program's own clean halt never hits an actual error line either",
                 $" (actual: {riscvOutput.Replace("\n", "\\n")})");
             var uartMatches = riscvLooksReal && qemuLooksReal && riscvOutput == qemuOutput;
             Check(uartMatches, true, "UART output is now IDENTICAL between riscv-emu and QEMU, not just 'ends with' (no diagnostic preamble left to tolerate), both actually non-empty and real",

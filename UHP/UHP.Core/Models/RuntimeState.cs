@@ -39,13 +39,15 @@ public class RuntimeState
     /// Debug.GdbEnabled was set.</summary>
     public int? GdbPort { get; set; }
 
-    /// <summary>The local TCP port QEMU's console chardev listens on (see
-    /// VmProcessManager.RunningVm's own ConsolePort), so a reattached
-    /// Environment started with Display == "console" can reconnect and
-    /// show live output again - unlike the "-serial stdio" pipe this
-    /// replaced, a TCP socket is not tied to the app instance that
-    /// originally started the process. Null for every other Display
-    /// value and for every RiscvEmu VM.</summary>
+    /// <summary>The local TCP port the guest console listens on - QEMU's
+    /// own chardev socket (VmProcessManager.RunningVm's own ConsolePort,
+    /// set whenever Display == "console") or riscv-emu's own
+    /// --console-port listener (RiscvEmuProcessManager.RunningRiscvEmu's
+    /// own ConsolePort, set unconditionally - every RiscvEmu VM has one),
+    /// so a reattached Environment can reconnect and show live output
+    /// again - unlike a "-serial stdio"/stdio-pipe console, a TCP socket
+    /// is not tied to the app instance that originally started the
+    /// process. Null only for a QEMU VM whose Display is not "console".</summary>
     public int? ConsolePort { get; set; }
 
     /// <summary>Process.StartTime (UTC) at the moment this app itself
