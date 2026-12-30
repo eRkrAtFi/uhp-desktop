@@ -121,7 +121,26 @@ static void ring_replay(ConsoleSock *cs)
     for (i = 0; i < cs->ring_len; i++) {
         uint8_t byte = cs->ring[(cs->ring_head + i) % cs->ring_cap];
         int n = send(cs->client_sock, (const char *)&byte, 1, 0);
-        if (n <= 0) break;
+        if (n <= 0) {
+            int would_block;
+#ifdef _WIN32
+            would_block = (WSAGetLastError() == WSAEWOULDBLOCK);
+#else
+            would_block = (errno == EWOULDBLOCK || errno == EAGAIN);
+#endif
+            /* A momentarily full send buffer only costs this one byte -
+             * matches consolesock_output's own identical reasoning for
+             * the live path. Abandoning the entire rest of the replay
+             * over a single transient EWOULDBLOCK (the previous
+             * behavior) was needlessly fragile: a freshly-accepted
+             * socket's send buffer should normally have room for a
+             * replay well under the ring's own cap, but there is no
+             * reason to let one blip anywhere in a large replay erase
+             * everything after it. Anything else means the connection
+             * itself is actually gone, same as consolesock_output. */
+            if (would_block) continue;
+            break;
+        }
     }
 }
 
@@ -226,10 +245,20 @@ void consolesock_poll(Machine *m)
             sock_set_nonblocking(s, 1); /* never let a stalled client block the guest - same rule as live output */
             if (cs->client_sock != INVALID_SOCKET) {
                 fprintf(stderr, "riscv-emu: console client superseded by a new connection\n");
+                fflush(stderr);
                 closesocket(cs->client_sock);
             }
             cs->client_sock = s;
             fprintf(stderr, "riscv-emu: console client connected\n");
+            /* Flushed explicitly rather than left to stdio's own default
+             * buffering - confirmed directly to matter for diagnosing
+             * this exact accept/supersede/replay sequence (#72 triage,
+             * 2026-12-30): without it, this line and the "superseded"
+             * one above could reach the C# side's own async stderr
+             * reader out of their real order, or long after the events
+             * they describe, making a race look different than it
+             * actually was. */
+            fflush(stderr);
             ring_replay(cs);
         }
     }
@@ -260,6 +289,7 @@ void consolesock_poll(Machine *m)
                  * reattach, same as a GDB session detaching in
                  * gdbstub.c. */
                 fprintf(stderr, "riscv-emu: console client disconnected\n");
+                fflush(stderr);
                 closesocket(cs->client_sock);
                 cs->client_sock = INVALID_SOCKET;
             }

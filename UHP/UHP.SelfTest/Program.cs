@@ -354,19 +354,27 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             Check(riscvManager2.GetConsoleAvailability(riscvVm).kind == ConsoleAvailability.Stream, true,
                 "riscv-emu's own GetConsoleAvailability reports Stream (not NotRunning) after a TryReattach, now that --console-port replaces the old stdio-pipe console");
 
-            await Task.Delay(1000); // let some live output actually arrive over the reconnected socket
+            // Provoked, not assumed: by the time a TryReattach happens,
+            // boot may already be long finished and sitting silent at an
+            // idle shell prompt - nothing guarantees ambient output is
+            // still trickling out on its own within any fixed delay.
+            // Sending a bare newline to a real kernel console's own tty
+            // (local echo + prompt redraw) is a deterministic way to
+            // provoke at least one byte back - confirmed directly to
+            // matter (#72 triage, 2026-12-30): the old passive
+            // "just wait and see" version of this check was flaky for
+            // exactly this reason, not a real bug in the console path
+            // itself. Also proves SendInput's own write path (now a
+            // socket write, not a stdin pipe write) does not throw/
+            // silently break after a reattach - this used to be checked
+            // separately, right after the assertion below; now it is
+            // what makes the assertion deterministic instead.
+            riscvManager2.SendInput(riscvVm.Id, Encoding.UTF8.GetBytes("\n"));
+            await Task.Delay(1000);
             int reattachedConsoleLength;
             lock (reattachedConsole) reattachedConsoleLength = reattachedConsole.Length;
             Check(reattachedConsoleLength > 0, true,
                 "Live guest output actually arrives through OutputReceived over a reattached riscv-emu console socket", $" ({reattachedConsoleLength} byte(s) captured)");
-
-            // Not a strict assertion on the guest's own response content
-            // (depends on exactly how far boot has progressed by now) -
-            // this only proves SendInput's own write path (now a socket
-            // write, not a stdin pipe write) does not throw/silently
-            // break after a reattach.
-            riscvManager2.SendInput(riscvVm.Id, Encoding.UTF8.GetBytes("\n"));
-            await Task.Delay(300);
 
             var usage2 = riscvManager2.GetResourceUsage(riscvVm.Id);
             Console.WriteLine(usage2 is { } u2
@@ -1085,6 +1093,24 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
                 var graceful = await service.ShutdownAsync(shutdownVm, settings);
                 Console.WriteLine($"ShutdownAsync (\"{shutdownVm.Workload.ShutdownCommand}\"): \"{graceful.Message}\"");
                 Check(graceful.TimedOut, false, "ShutdownAsync (real responsive guest) TimedOut");
+
+                // ShutdownGracefullyAsync's own TimedOut==false only means
+                // Process.WaitForExitAsync observed the OS process exit -
+                // a signal independent of (and with no ordering guarantee
+                // relative to) the SEPARATE Process.Exited event that
+                // drives OnProcessExited's own async cleanup, which is
+                // what actually flips running.State to Stopped (after
+                // awaiting the console/stderr pump tasks draining, up to
+                // 10s). Checking GetState with zero delay in between was
+                // a real, reproducible race (#72 triage, 2026-12-30) -
+                // not a product bug, just this check not giving that
+                // independent async handler any time to run. Bounded poll
+                // instead of a fixed delay, matching GetState's own
+                // meaning elsewhere in this file ("may still say Stopping
+                // briefly").
+                var stoppedDeadline = DateTime.UtcNow.AddSeconds(5);
+                while (DateTime.UtcNow < stoppedDeadline && service.GetState(shutdownVm) != VmState.Stopped)
+                    await Task.Delay(100);
                 Check(service.GetState(shutdownVm) == VmState.Stopped, true, "GetState after a successful graceful shutdown (the guest exited on its own, nothing force-stopped it)", $" (actual: {service.GetState(shutdownVm)})");
             }
             else
