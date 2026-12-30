@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
 using UHP.Core.Models;
@@ -21,35 +23,53 @@ public class RunningRiscvEmu
     public required Process Process { get; init; }
     public RiscvEmuRunState State { get; set; } = RiscvEmuRunState.Running;
 
-    /// <summary>False only for a VM TryReattach picked back up by PID -
-    /// see ConsoleAvailability.NoLiveConsole's own remarks for why a
-    /// reattached process has no live stdio to read/write. True for every
-    /// VM this engine instance actually started itself via Start.</summary>
-    public bool HasLiveConsole { get; init; } = true;
+    /// <summary>The local TCP port riscv-emu's own --console-port listens
+    /// on - set for every VM this engine runs (unlike GdbPort below, this
+    /// is not gated on a Debug setting). See consolesock.c's own doc
+    /// comment and VmProcessManager.RunningVm.ConsolePort's identical
+    /// role for QEMU.</summary>
+    public required int ConsolePort { get; init; }
+
+    /// <summary>The actual live connection to ConsolePort, or null before
+    /// the first connect attempt finishes or after it drops - mirrors
+    /// VmProcessManager.RunningVm.ConsoleClient exactly (same type, same
+    /// reconnect-by-replacing-wholesale convention, see TryReattach).</summary>
+    public TcpClient? ConsoleClient { get; set; }
 
     /// <summary>Set when this Environment was started with
     /// Debug.GdbEnabled - the actual resolved port (see
     /// VmProcessManager.RunningVm.GdbPort's own identical remarks).</summary>
     public int? GdbPort { get; init; }
 
+    /// <summary>Bounded tail of this run's own riscv-emu stderr, drained
+    /// continuously by ReadStderrAsync - mirrors VmProcessManager.RunningVm.Stderr
+    /// (same BoundedTextBuffer type) exactly: stderr never reaches
+    /// OutputReceived/the Console tab at all any more (see ReadStderrAsync's
+    /// own remarks), so this is the one place a premature-exit StartResult
+    /// can still surface riscv-emu's own real error text (e.g. perror's
+    /// "No such file or directory" for a bad --kernel/--disk path) to
+    /// Recent Tasks' own Failed message.</summary>
+    public BoundedTextBuffer Stderr { get; } = new();
+
     /// <summary>Previous CPU-time sample - see RiscvEmuProcessManager.GetResourceUsage.</summary>
     public TimeSpan LastCpuTime { get; set; }
     public DateTime LastSampleTime { get; set; } = DateTime.UtcNow;
 
-    /// <summary>Serializes SendInput's own writes to this VM's stdin - see
+    /// <summary>Serializes SendInput's own writes to ConsoleClient - see
     /// SendInput's own remarks for why this exists. Guarded by
     /// WriteChainLock, not accessed directly.</summary>
     public Task WriteChain = Task.CompletedTask;
     public readonly object WriteChainLock = new();
 
     /// <summary>The fire-and-forget PumpAsync/ReadStderrAsync loops reading
-    /// this process's own stdout/stderr, if started - OnProcessExited
-    /// awaits both (bounded) before firing StateChanged/ProcessExited, so
-    /// a guest's own final console bytes (already sitting in the OS pipe
-    /// buffer the instant the process exits) get read and dispatched
-    /// through OutputReceived first - same reasoning as
-    /// VmProcessManager.RunningVm.ConsolePumpTask's own remarks.</summary>
-    public Task? StdoutPumpTask { get; set; }
+    /// ConsoleClient's own stream / this process's own stderr, if started -
+    /// OnProcessExited awaits both (bounded) before firing StateChanged/
+    /// ProcessExited, so a guest's own final console bytes (already
+    /// sitting in the OS receive buffer the instant the process exits)
+    /// get read and dispatched through OutputReceived first - same
+    /// reasoning as VmProcessManager.RunningVm.ConsolePumpTask's own
+    /// remarks.</summary>
+    public Task<long>? ConsolePumpTask { get; set; }
     public Task? StderrPumpTask { get; set; }
 }
 
@@ -190,12 +210,11 @@ public class RiscvEmuProcessManager : IEngine
 
     public Task<StartResult> StartAsync(EnvironmentConfig vm, AppSettings settings)
     {
-        // No comparable multi-second wait exists here (unlike QEMU's own
-        // QMP/console/chardev retry loops) - fired once, immediately, only
-        // so Recent Tasks' "Power On" row shows something other than the
-        // generic "Running..." placeholder for the brief moment this takes.
+        // Fired once, immediately, so Recent Tasks' "Power On" row shows
+        // something other than the generic "Running..." placeholder for
+        // the console-connect wait Start now does (see its own remarks).
         StartProgress?.Invoke(vm.Id, "Starting...");
-        return Task.FromResult(Start(vm, settings.RiscvEmuDir));
+        return Start(vm, settings.RiscvEmuDir);
     }
 
     public Task<ShutdownResult> ShutdownAsync(EnvironmentConfig vm, AppSettings settings) =>
@@ -205,19 +224,15 @@ public class RiscvEmuProcessManager : IEngine
     /// always null, regardless of run state.</summary>
     public Task<string?> GetGuestDetailAsync(EnvironmentConfig vm) => Task.FromResult<string?>(null);
 
-    /// <summary>Stream while running and this engine instance actually
-    /// started the process itself; NoLiveConsole while running but only
-    /// ever reattached to it by PID (see RunningRiscvEmu.HasLiveConsole's
-    /// own remarks) - riscv-emu's guest UART is the only display this
-    /// engine has ever had, but a reattached process has no live stdio to
-    /// show it over.</summary>
-    public (ConsoleAvailability kind, string? detail) GetConsoleAvailability(EnvironmentConfig vm)
-    {
-        if (!IsRunning(vm.Id)) return (ConsoleAvailability.NotRunning, null);
-        return _running.TryGetValue(vm.Id, out var running) && !running.HasLiveConsole
-            ? (ConsoleAvailability.NoLiveConsole, "Live console is not available after reconnecting to a riscv-emu environment. Output and input resume on the next Power On.")
-            : (ConsoleAvailability.Stream, null);
-    }
+    /// <summary>Always Stream while running - riscv-emu's guest UART is
+    /// the only display this engine has ever had, and (since
+    /// --console-port, #71/#72's PR (c)) it is now a reconnectable TCP
+    /// socket rather than the process's own stdio pipes, so a VM
+    /// TryReattach picked back up by PID gets a live console again too,
+    /// same as QEMU's own console chardev always has (see
+    /// VmProcessManager.GetConsoleAvailability's identical shape).</summary>
+    public (ConsoleAvailability kind, string? detail) GetConsoleAvailability(EnvironmentConfig vm) =>
+        IsRunning(vm.Id) ? (ConsoleAvailability.Stream, null) : (ConsoleAvailability.NotRunning, null);
 
     public VmHardwareDescription GetHardwareDescription(EnvironmentConfig vm)
     {
@@ -238,13 +253,14 @@ public class RiscvEmuProcessManager : IEngine
 
     /// <summary>Raised on this manager's own thread-pool read loop, not the
     /// UI thread - subscribers must marshal back via Dispatcher themselves.
-    /// Guest UART bytes (riscv-emu.exe's stdout) plus riscv-emu's own
-    /// genuine diagnostics from stderr (a failed --kernel/--disk path, an
-    /// unimplemented instruction, ...) - see ReadStderrAsync for exactly
-    /// what does and does not get forwarded from stderr. The routine
-    /// per-200k-instruction progress/stats noise never reaches here, so
-    /// this stays close to "what a person watching the VM needs to see,"
-    /// not a raw stderr tee.</summary>
+    /// Guest UART bytes only (from ConsolePumpTask's own --console-port
+    /// socket) - mirrors VmProcessManager's identical split: stderr never
+    /// reaches this event at all any more (see ReadStderrAsync's own
+    /// remarks and RunningRiscvEmu.Stderr), so a bad --kernel/--disk path's
+    /// own perror() line, or any other riscv-emu diagnostic, can never
+    /// land in the Console tab's own buffer - only ever in the engine log,
+    /// or, for a run that never actually started, in that Start's own
+    /// StartResult.Message.</summary>
     public event Action<string, byte[]>? OutputReceived;
     /// <summary>Periodic instruction-count/MIPS samples, parsed from
     /// riscv-emu.exe's own "riscv-emu: stats ..." stderr lines (see
@@ -264,10 +280,15 @@ public class RiscvEmuProcessManager : IEngine
     /// IsRunning already uses for VmRunState.Stopping.</summary>
     public bool IsRunning(string vmId) => GetState(vmId) is RiscvEmuRunState.Running or RiscvEmuRunState.Stopping;
 
-    public StartResult Start(EnvironmentConfig vm, string riscvEmuDir)
+    public async Task<StartResult> Start(EnvironmentConfig vm, string riscvEmuDir)
     {
         if (IsRunning(vm.Id)) return new StartResult(StartOutcome.Started, "Already running.");
 
+        // Every RiscvEmu VM gets a console port, unconditionally - unlike
+        // gdbPort below (Debug.GdbEnabled-gated), this is not optional any
+        // more (see consolesock.c's own doc comment and RiscvEmuBoot.Build's
+        // own remarks on why).
+        var consolePort = GetFreeTcpPort();
         // Debug.GdbPort == 0 means "pick any free port", same convention
         // VmProcessManager's own vncPort/gdbPort resolution uses.
         var gdbPort = vm.Debug.GdbEnabled ? (vm.Debug.GdbPort != 0 ? vm.Debug.GdbPort : GetFreeTcpPort()) : (int?)null;
@@ -275,7 +296,7 @@ public class RiscvEmuProcessManager : IEngine
         RiscvEmuBoot.BuildResult build;
         try
         {
-            build = RiscvEmuBoot.Build(vm, riscvEmuDir, gdbPort);
+            build = RiscvEmuBoot.Build(vm, riscvEmuDir, consolePort, gdbPort);
         }
         catch (Exception ex)
         {
@@ -287,9 +308,7 @@ public class RiscvEmuProcessManager : IEngine
             FileName = build.ExePath,
             UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardOutput = true,
             RedirectStandardError = true,
-            RedirectStandardInput = true,
             WorkingDirectory = riscvEmuDir,
         };
         foreach (var a in build.Arguments) psi.ArgumentList.Add(a);
@@ -304,10 +323,21 @@ public class RiscvEmuProcessManager : IEngine
             return new StartResult(StartOutcome.Failed, $"Failed to start riscv-emu: {ex.Message}");
         }
 
-        var running = new RunningRiscvEmu { Process = process, State = RiscvEmuRunState.Running, GdbPort = gdbPort };
+        var running = new RunningRiscvEmu { Process = process, State = RiscvEmuRunState.Running, ConsolePort = consolePort, GdbPort = gdbPort };
         _running[vm.Id] = running;
         process.EnableRaisingEvents = true;
         process.Exited += (_, _) => OnProcessExited(vm.Id);
+
+        // Fired here, BEFORE the console-connect await below - not at the
+        // very end of this method any more, now that there genuinely is
+        // an await in between. See fix/selftest-stability (#41, merged
+        // 2026-12-19, VmProcessManager.StartAsync's own identical
+        // ordering/remarks): a guest that runs to completion during an
+        // async gap between _running[vm.Id] = running and this call would
+        // otherwise never get a "Running" StateChanged notification
+        // before "Stopped" fires from OnProcessExited, silently losing
+        // the Recent Tasks "Power On" row.
+        StateChanged?.Invoke();
 
         // So a later app restart can tell this VM is still running instead
         // of reporting it Stopped - see VmProcessManager.TryReattach, which
@@ -318,28 +348,107 @@ public class RiscvEmuProcessManager : IEngine
             ProcessName = process.ProcessName,
             StartedUtc = process.StartTime.ToUniversalTime(),
             GdbPort = gdbPort,
+            ConsolePort = consolePort,
         });
 
-        // UART output (the guest console) goes to riscv-emu's own stdout,
-        // read as raw bytes (not through a text StreamReader) so a text
-        // reader's own decoding can't throw or substitute characters on
-        // whatever non-UTF8 bytes a guest program happens to write. stderr
-        // carries riscv-emu's own diagnostics and periodic stats, not any
-        // guest output, and is read as text instead - see ReadStderrAsync.
-        running.StdoutPumpTask = PumpAsync(vm.Id, process.StandardOutput.BaseStream);
-        running.StderrPumpTask = ReadStderrAsync(vm.Id, process.StandardError);
+        // stderr carries riscv-emu's own diagnostics and periodic stats,
+        // never guest output - read as text, not raw bytes. See
+        // ReadStderrAsync.
+        running.StderrPumpTask = ReadStderrAsync(vm.Id, process.StandardError, running);
 
-        StateChanged?.Invoke();
+        // riscv-emu needs a brief moment to open its --console-port
+        // listener after the process starts - same retry budget/reasoning
+        // as VmProcessManager.ConnectConsoleSocketWithRetryAsync, which
+        // this mirrors exactly.
+        running.ConsoleClient = await ConnectConsoleSocketWithRetryAsync(consolePort, process);
+        EngineLogService.AppendLine(vm.Id, $"RiscvEmuProcessManager.Start: console {(running.ConsoleClient != null ? "connected" : "failed to connect")}.");
+        if (running.ConsoleClient != null)
+        {
+            // Guest UART bytes - not necessarily valid UTF-8 - read as a
+            // byte stream rather than through a text StreamReader, same
+            // reasoning as VmProcessManager's own console pump.
+            running.ConsolePumpTask = PumpAsync(vm.Id, running.ConsoleClient.GetStream());
+        }
+        else if (process.HasExited)
+        {
+            // consolesock_wait_for_client (src/consolesock.c, #72 triage
+            // 2026-12-30: this exact gap is what the "hello.elf, byte-
+            // exact" SelfTest scenario caught) now gives a first client a
+            // brief, bounded chance to connect before the guest can
+            // possibly run to completion and exit - so this branch should
+            // be rare in practice, not the common case it would otherwise
+            // be for any fast-exiting bare-metal ELF/UEFI workload. Still
+            // handled defensively, same distinction
+            // VmProcessManager.StartAsync's own RanToCompletion branch
+            // draws: exit code 0 is a real, successful run this engine
+            // simply never got to see any output from (not a failure to
+            // report as one), anything else is a genuine Failed - with
+            // its own real exit code plus stderr tail (a bad --kernel/
+            // --disk path's perror() line is the common real case there),
+            // the one place that error text still surfaces now that
+            // ReadStderrAsync never forwards it to OutputReceived/the
+            // Console tab at all (see its own remarks).
+            if (process.ExitCode == 0)
+            {
+                return new StartResult(StartOutcome.RanToCompletion,
+                    "Ran to completion (exit code 0) before the console connected - its own output could not be captured.");
+            }
+            var tail = running.Stderr.Tail();
+            var tailSuffix = string.IsNullOrWhiteSpace(tail) ? "" : $" riscv-emu stderr (tail): {tail}";
+            return new StartResult(StartOutcome.Failed, $"Could not start: riscv-emu exited prematurely (exit code {process.ExitCode}).{tailSuffix}");
+        }
+        else
+        {
+            // Mirrors VmProcessManager.DescribeStartFailure exactly: still
+            // running, but the console never connected at all within the
+            // retry budget - genuinely broken, not "fine but slow."
+            try { process.Kill(entireProcessTree: true); } catch { }
+            return new StartResult(StartOutcome.Failed, "Could not start: riscv-emu's --console-port listener never accepted a connection - the process has been terminated.");
+        }
+
         return new StartResult(StartOutcome.Started, gdbPort.HasValue
             ? $"Started. GDB: 127.0.0.1:{gdbPort} - attach with lldb/gdb's own 'gdb-remote'/'target remote'."
             : "Started.");
     }
 
+    /// <summary>Shared retry budget for the "riscv-emu needs a brief
+    /// moment after Process.Start to open its --console-port listener"
+    /// wait - same 30s (StartupRetryAttempts x StartupRetryDelayMs) as
+    /// VmProcessManager's own identical constants, for the identical
+    /// reason.</summary>
+    private const int StartupRetryAttempts = 150;
+    private const int StartupRetryDelayMs = 200;
+
+    /// <summary>Connects to riscv-emu's own --console-port listener - at
+    /// Start (passing the just-launched process, so a riscv-emu that
+    /// fails to come up at all is not retried for the full budget
+    /// pointlessly) or at TryReattach (no process handle needed there:
+    /// the caller already confirmed it is alive by PID). Mirrors
+    /// VmProcessManager.ConnectConsoleSocketWithRetryAsync exactly.</summary>
+    private static async Task<TcpClient?> ConnectConsoleSocketWithRetryAsync(int port, Process? process)
+    {
+        for (var attempt = 0; attempt < StartupRetryAttempts; attempt++)
+        {
+            if (process?.HasExited == true) return null;
+            try
+            {
+                var client = new TcpClient();
+                await client.ConnectAsync(IPAddress.Loopback, port);
+                return client;
+            }
+            catch
+            {
+                await Task.Delay(StartupRetryDelayMs);
+            }
+        }
+        return null;
+    }
+
     private static int GetFreeTcpPort()
     {
-        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
-        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
         return port;
     }
@@ -388,37 +497,39 @@ public class RiscvEmuProcessManager : IEngine
         _running.TryGetValue(vmId, out var running) && running.State == RiscvEmuRunState.Running &&
         _gdbStatusText.TryGetValue(vmId, out var text) ? text : null;
 
-    /// <summary>Sends raw bytes to the guest's console input (riscv-emu's
-    /// UART now has a real receive side - see riscv-emu/README.md's
-    /// "Console input" section). One plain write, not byte-paced like
-    /// VmProcessManager's own SendInput (real QEMU's console still needs
-    /// that - see fs_compare.sh's own findings). riscv-emu's own
-    /// StdinRing used to silently drop bytes once it filled up faster
-    /// than the guest drained it, which per-byte pacing from here papered
-    /// over - fixed properly instead (the ring now waits for room rather
-    /// than dropping, see emu.h/main.c's own comments), proven lossless
-    /// for a single large (4096-byte), completely unpaced write by
-    /// riscv-emu/boot/burst_test.sh, so this no longer needs to pace
-    /// anything itself.
+    /// <summary>Sends raw bytes to the guest's console input, over
+    /// ConsoleClient (riscv-emu's --console-port - see consolesock.c's
+    /// own doc comment for the receive side: consolesock_poll drains
+    /// whatever arrives here into the same stdin_ring uart_read already
+    /// reads from, stopping rather than dropping once that ring has no
+    /// room, with the rest simply waiting in the OS socket receive buffer
+    /// for a later poll - so, like the old stdio-pipe path this replaced,
+    /// this needs no per-byte pacing of its own the way VmProcessManager's
+    /// own SendInput still does for real QEMU's console (see its own
+    /// remarks/fs_compare.sh's findings) - one plain write is enough.
+    /// A no-op if ConsoleClient never connected or has since dropped (see
+    /// GetConsoleAvailability/TryReattach) - not fatal, same as
+    /// VmProcessManager's own SendInput's identical null-check.
     ///
     /// Chained onto running.WriteChain rather than fired directly -
     /// Phase 5's xterm-based console calls this once per keystroke, not
     /// once per whole typed line the way the old Send-button UI did, so
     /// two of these can legitimately be in flight at once (one for each
     /// of two fast keystrokes). Firing both as independent, unawaited
-    /// WriteAsync calls on the same StandardInput stream has no ordering
-    /// guarantee between them - confirmed directly: a bare Enter (\r) in
-    /// the console sat on an unsubmitted line while its own characters
-    /// were all visibly present, because the \r's write had actually
-    /// landed ahead of one of the preceding characters'. Chaining each
-    /// write as a continuation of the previous one serializes them in
-    /// the exact order SendInput was called, with no delay added for the
+    /// WriteAsync calls on the same stream has no ordering guarantee
+    /// between them - confirmed directly: a bare Enter (\r) in the
+    /// console sat on an unsubmitted line while its own characters were
+    /// all visibly present, because the \r's write had actually landed
+    /// ahead of one of the preceding characters'. Chaining each write as
+    /// a continuation of the previous one serializes them in the exact
+    /// order SendInput was called, with no delay added for the
     /// overwhelmingly common case of one call completing well before the
     /// next arrives.</summary>
     public void SendInput(string vmId, byte[] data)
     {
         if (!_running.TryGetValue(vmId, out var running) || running.Process.HasExited) return;
-        var stream = running.Process.StandardInput.BaseStream;
+        if (running.ConsoleClient is not { Connected: true } client) return;
+        var stream = client.GetStream();
         lock (running.WriteChainLock)
         {
             running.WriteChain = running.WriteChain.ContinueWith(_ => SendAsync(stream, data)).Unwrap();
@@ -585,7 +696,7 @@ public class RiscvEmuProcessManager : IEngine
             // that flip, with VmService's LastRunStore.Save moved to
             // subscribe to it instead of ProcessExited.
             var pumpTasks = new List<Task>();
-            if (running.StdoutPumpTask != null) pumpTasks.Add(running.StdoutPumpTask);
+            if (running.ConsolePumpTask != null) pumpTasks.Add(running.ConsolePumpTask);
             if (running.StderrPumpTask != null) pumpTasks.Add(running.StderrPumpTask);
             if (pumpTasks.Count > 0)
             {
@@ -594,9 +705,9 @@ public class RiscvEmuProcessManager : IEngine
                 var winner = await Task.WhenAny(allPumps, Task.Delay(TimeSpan.FromSeconds(10)));
                 sw.Stop();
                 if (winner == allPumps)
-                    EngineLogService.AppendLine(vmId, $"RiscvEmuProcessManager.OnProcessExited: stdout/stderr pumps finished {sw.ElapsedMilliseconds} ms after the process exited.");
+                    EngineLogService.AppendLine(vmId, $"RiscvEmuProcessManager.OnProcessExited: console/stderr pumps finished {sw.ElapsedMilliseconds} ms after the process exited.");
                 else
-                    EngineLogService.AppendLine(vmId, $"RiscvEmuProcessManager.OnProcessExited: stdout/stderr pumps did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
+                    EngineLogService.AppendLine(vmId, $"RiscvEmuProcessManager.OnProcessExited: console/stderr pumps did not finish within {sw.ElapsedMilliseconds} ms of the process exiting - proceeding anyway, last-run output may be incomplete.");
             }
 
             // See VmProcessManager.OnProcessExited's own identical remarks
@@ -604,6 +715,7 @@ public class RiscvEmuProcessManager : IEngine
             SafeEventInvoke.Invoke(BeforeStopped, vmId, nameof(BeforeStopped));
             running.State = RiscvEmuRunState.Stopped;
             _running.Remove(vmId);
+            try { running.ConsoleClient?.Dispose(); } catch (Exception) { }
         }
         _waitingForDebugger.Remove(vmId);
         _gdbStatusText.Remove(vmId);
@@ -618,23 +730,17 @@ public class RiscvEmuProcessManager : IEngine
     public int? GetLastExitCode(string vmId) => _lastExitCode.TryGetValue(vmId, out var code) ? code : null;
 
     /// <summary>Called once per VM at app startup (see MainWindow.LoadVms) -
-    /// mirrors VmProcessManager.TryReattach for the riscv-emu engine, but
-    /// unlike it, this one's console has no live output or input after
-    /// reattaching: this engine talks to the guest over the child
-    /// process's own stdio pipes (RedirectStandardInput/Output/Error in
-    /// Start, above), not a TCP socket - those pipe handles belong to the
-    /// app instance that originally called Process.Start, and there is no
-    /// OS mechanism for an unrelated process to obtain them after the
-    /// fact, however it refers to the exact same process by PID.
-    /// VmProcessManager's own reattach does not have this problem (see its
-    /// ConsolePort/RunningVm.ConsolePort remarks) - PR #11 moved QEMU's
-    /// guest console onto a local TCP socket specifically so a second
-    /// instance's TryReattach could open its own fresh client connection
-    /// to the same port, confirmed working end-to-end (uefi-shell,
-    /// reconnect after an app restart). Giving riscv-emu the same kind of
-    /// socket-based console (e.g. `--serial tcp:127.0.0.1:port` instead of
-    /// stdio) would close this gap the same way - tracked in
-    /// vision/NEXT.md, not done here.</summary>
+    /// mirrors VmProcessManager.TryReattach, including its console
+    /// reconnect: riscv-emu's --console-port listener (#71/#72's PR (c))
+    /// is a plain TCP socket, kept listening regardless of who - or
+    /// whether anyone - is connected, exactly like QEMU's own console
+    /// chardev, so a LATER app instance can open its own fresh client
+    /// connection to the same port the same way. Before this, this
+    /// engine talked to the guest over the original process's own stdio
+    /// pipes, which belonged to the app instance that originally called
+    /// Process.Start and could never be recovered after the fact -
+    /// ConsoleAvailability.NoLiveConsole (removed) used to report that
+    /// gap; there is nothing left for it to report now.</summary>
     public bool TryReattach(EnvironmentConfig vm)
     {
         if (IsRunning(vm.Id)) return true;
@@ -663,6 +769,34 @@ public class RiscvEmuProcessManager : IEngine
             return false;
         }
 
+        // Synchronous, with a short timeout, not the Start-time retry
+        // loop - see VmProcessManager.TryReattach's own identical
+        // reasoning: this process has already been running for a while,
+        // so its listener is either there already or genuinely never
+        // coming back. state.ConsolePort is only ever null for a VM whose
+        // RuntimeState was written before this feature existed and is
+        // still running across the upgrade - degrades to no live console
+        // for that one in-flight run, not a crash.
+        TcpClient? consoleClient = null;
+        if (state.ConsolePort is { } consolePort)
+        {
+            try
+            {
+                var client = new TcpClient();
+                if (client.ConnectAsync(IPAddress.Loopback, consolePort).Wait(TimeSpan.FromSeconds(2)) && client.Connected)
+                    consoleClient = client;
+                else
+                    client.Dispose();
+            }
+            catch (Exception)
+            {
+                // No console output after reattach is not fatal - Stop/
+                // Force Stop/live status all still work regardless; the
+                // user can still restart the Environment to get a live
+                // console.
+            }
+        }
+
         // LastCpuTime must start from the process's *current* accumulated
         // total, not the Zero a freshly-started process correctly gets -
         // see VmProcessManager.TryReattach's own remarks (same bug,
@@ -674,11 +808,15 @@ public class RiscvEmuProcessManager : IEngine
             State = RiscvEmuRunState.Running,
             LastCpuTime = process.TotalProcessorTime,
             GdbPort = state.GdbPort,
-            HasLiveConsole = false,
+            ConsolePort = state.ConsolePort ?? 0,
+            ConsoleClient = consoleClient,
         };
         _running[vm.Id] = running;
         process.EnableRaisingEvents = true;
         process.Exited += (_, _) => OnProcessExited(vm.Id);
+
+        if (consoleClient != null)
+            running.ConsolePumpTask = PumpAsync(vm.Id, consoleClient.GetStream());
 
         if (process.HasExited)
         {
@@ -690,76 +828,81 @@ public class RiscvEmuProcessManager : IEngine
         return true;
     }
 
-    private async Task PumpAsync(string vmId, Stream stream)
+    /// <summary>Returns the total byte count actually dispatched through
+    /// OutputReceived - mirrors VmProcessManager.PumpAsync exactly (same
+    /// signature, same logging), now that this reads ConsoleClient's own
+    /// socket stream rather than a stdio pipe.</summary>
+    private async Task<long> PumpAsync(string vmId, Stream stream)
     {
         var buffer = new byte[4096];
+        long totalBytes = 0;
         try
         {
             while (true)
             {
                 var n = await stream.ReadAsync(buffer, 0, buffer.Length);
-                if (n <= 0) break;
+                if (n <= 0)
+                {
+                    EngineLogService.AppendLine(vmId, $"RiscvEmuProcessManager.PumpAsync: console pump ended cleanly (ReadAsync returned {n}, EOF) after {totalBytes} byte(s) total.");
+                    break;
+                }
+                totalBytes += n;
                 var chunk = new byte[n];
                 Buffer.BlockCopy(buffer, 0, chunk, 0, n);
                 OutputReceived?.Invoke(vmId, chunk);
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // The pipe going away just means the process exited; OnProcessExited
-            // (wired to Process.Exited) is the source of truth for that, not this.
+            // The socket going away just means the process exited (or the
+            // connection dropped) - OnProcessExited (wired to
+            // Process.Exited) is the source of truth for the former; a
+            // later TryReattach picks the latter back up. Logged (unlike
+            // the old stdio-pipe version's silent catch) since a dropped
+            // socket is no longer always-benign the way EOF-from-exit is -
+            // see VmProcessManager.PumpAsync's own identical reasoning.
+            EngineLogService.AppendLine(vmId, $"RiscvEmuProcessManager.PumpAsync: console pump ended after {totalBytes} byte(s) total ({ex.GetType().Name}: {ex.Message}).");
         }
+        return totalBytes;
     }
 
     /// <summary>stderr carries only riscv-emu's own text (never guest UART
-    /// bytes - see Start's own remarks), so this reads it as text, not raw
-    /// bytes. Several kinds of line come through here: the machine-
-    /// readable "riscv-emu: stats ..." sample (src/main.c), which is
-    /// parsed and raised as StatsReceived, not shown; the older, purely
-    /// human-readable "riscv-emu: NNN insns, ... pc=..." progress line
-    /// printed right next to it (same numbers, different format - see
-    /// src/main.c's own comment on why both exist), which is redundant
-    /// with the one above and is dropped; a short, fixed allowlist of
-    /// known-safe, always-informational lines (IsKnownInformationalLine -
-    /// "loaded ...", "generated dtb...", "attached disk...", "virtio-net
-    /// attached"); and every GDB stub lifecycle line (IsGdbWaitLine/
+    /// bytes - those come exclusively through ConsolePumpTask's own
+    /// --console-port socket, see Start's own remarks), so this reads it
+    /// as text, not raw bytes. Mirrors VmProcessManager's own stderr
+    /// handling exactly (#50): stderr NEVER reaches OutputReceived/the
+    /// Console tab, full stop - it was the source of a real, repeated bug
+    /// otherwise (confirmed directly, three times, most recently
+    /// 2026-12-28: a GDB lifecycle line spliced mid-word into the guest's
+    /// own output, "hello" becoming "h" + the diagnostic line + "ello",
+    /// because PumpAsync's console pump and this stderr pump are two
+    /// independent, unsynchronized writers into the same event with no
+    /// ordering between them at all - see vision/NEXT.md's "UART
+    /// interleaving" entry). Every line instead goes to one of: the
+    /// machine-readable "riscv-emu: stats ..." sample (src/main.c),
+    /// parsed and raised as StatsReceived, not logged at all; the older,
+    /// purely human-readable "riscv-emu: NNN insns, ... pc=..." progress
+    /// line printed right next to it (same numbers, redundant - dropped
+    /// entirely, logged nowhere); a GDB stub lifecycle line (IsGdbWaitLine/
     /// IsGdbConnectedLine/IsGdbRunningCanAttachLine/
     /// IsGdbAttachedWhileRunningLine/IsGdbDetachedLine/
-    /// IsGdbEmptyConnectionLine) - all of these go to EngineLogService
-    /// instead of OutputReceived, and the GDB ones also update
-    /// _gdbStatusText (GetGdbStatusText), the UI's own banner above the
-    /// Console tab (MainWindow.RefreshConsoleTab/ConsoleWindow.RefreshState),
-    /// which exists for exactly the reason none of these lines are allowed
-    /// to reach OutputReceived at all: this stream and the guest's own
-    /// real UART (PumpAsync, stdout) are two independent, unsynchronized
-    /// pumps feeding the same OutputReceived event with no ordering
-    /// between them at all (see vision/NEXT.md's "UART interleaving"
-    /// entry) - confirmed directly, three times now, splicing one of
-    /// these exact lines mid-word into the guest's own output in the
-    /// Console tab's own buffer (most recently 2026-12-28: the live-attach
-    /// "running, can attach" line split the guest's own first word,
-    /// "hello", into "h" + the diagnostic line + "ello", in the repo
-    /// owner's own manual test of #52). A GDB wait/running/attached/
-    /// detached state used to additionally stay visible in the Console
-    /// tab on top of going to the log (unlike IsKnownInformationalLine's
-    /// own lines) specifically so a silently-blocked guest was never a
-    /// mystery - the banner now carries that same explanation instead,
-    /// without the splicing risk of also writing it into the shared
-    /// buffer. Everything else NOT on either allowlist - "unknown
-    /// option", a bad --kernel/--disk path's bare perror() line, the
-    /// instruction-limit-reached notice, and any future/unrecognized
-    /// stderr text - keeps going to OutputReceived exactly as before.
-    /// That last category is deliberately allowlist-based the other way
-    /// around from the known-safe ones: anything NOT explicitly recognized
-    /// as safe-to-hide stays visible by default, so a genuine error (or
-    /// anything this file's own author never anticipated) can never
-    /// silently disappear into the log only - a guest that never produces
-    /// any of its own stdout (a kernel Image that fails to even start)
-    /// still has its own real diagnostic text in the Console tab, same as
-    /// before this change; only lines proven to always be either redundant
-    /// with "the guest is now visibly running" or now covered by the GDB
-    /// status banner move to the log alone.</summary>
-    private async Task ReadStderrAsync(string vmId, StreamReader reader)
+    /// IsGdbEmptyConnectionLine), which also updates _gdbStatusText
+    /// (GetGdbStatusText) - the UI's own banner above the Console tab
+    /// (MainWindow.RefreshConsoleTab/ConsoleWindow.RefreshState) - so a
+    /// GDB-blocked guest is still explained without ever writing into the
+    /// shared console buffer; or, for everything else (an "unknown
+    /// option", a bad --kernel/--disk path's own perror() line, the
+    /// instruction-limit-reached notice, --console-port's own listener-
+    /// ready/client-connected/disconnected notices, and any future/
+    /// unrecognized stderr text alike - there is no longer any allowlist
+    /// distinguishing these from one another, since none of them can ever
+    /// reach OutputReceived any more regardless), both EngineLogService
+    /// (always-available history) and running.Stderr (the bounded tail
+    /// Start's own premature-exit StartResult reads - see its remarks) -
+    /// this is the one remaining place a bad path's real OS error text
+    /// (e.g. "No such file or directory") still surfaces to the user, via
+    /// Recent Tasks' own Failed message, not the Console tab.</summary>
+    private async Task ReadStderrAsync(string vmId, StreamReader reader, RunningRiscvEmu running)
     {
         try
         {
@@ -768,7 +911,6 @@ public class RiscvEmuProcessManager : IEngine
                 var stats = TryParseStats(line);
                 if (stats is { } s) { StatsReceived?.Invoke(vmId, s); continue; }
                 if (IsNoisyProgressLine(line)) continue;
-                if (IsKnownInformationalLine(line)) { EngineLogService.AppendLine(vmId, line); continue; }
                 if (IsGdbWaitLine(line))
                 {
                     EngineLogService.AppendLine(vmId, line);
@@ -802,7 +944,8 @@ public class RiscvEmuProcessManager : IEngine
                     continue;
                 }
                 if (IsGdbEmptyConnectionLine(line)) { EngineLogService.AppendLine(vmId, line); continue; }
-                OutputReceived?.Invoke(vmId, Encoding.UTF8.GetBytes(line + "\n"));
+                running.Stderr.Append(line);
+                EngineLogService.AppendLine(vmId, line);
             }
         }
         catch
@@ -815,37 +958,15 @@ public class RiscvEmuProcessManager : IEngine
     private static bool IsNoisyProgressLine(string line) =>
         line.StartsWith("riscv-emu: ", StringComparison.Ordinal) && line.Contains(" insns, ", StringComparison.Ordinal);
 
-    /// <summary>The exact, fixed set of riscv-emu stderr lines confirmed
-    /// (by reading src/main.c, src/net.c, src/gdbstub.c directly) to be
-    /// unconditional - never behind a debug/trace flag - and purely
-    /// informational on a successful path, never an error: ELF/raw-binary
-    /// segment loads, generated DTB, disk/network attach, and the gdbstub's
-    /// own connect notices. Every other riscv-emu C source's own
-    /// fprintf(stderr line not covered here is either an actual error path
-    /// (bad file, unknown option, out of memory, ...) or gated behind
-    /// RISCV_EMU_SBIDBG (never set by this app) - both correctly fall
-    /// through to ReadStderrAsync's own default (OutputReceived) instead of
-    /// matching here. Deliberately prefix-based, not an exact string match -
-    /// several of these carry a variable path/address/size - but each
-    /// prefix is specific enough that it cannot also match any of this
-    /// file's own genuine error lines (checked directly against every
-    /// fprintf(stderr call site in riscv-emu's own source).</summary>
-    private static bool IsKnownInformationalLine(string line) =>
-        line.StartsWith("riscv-emu: loaded ", StringComparison.Ordinal) ||
-        line.StartsWith("riscv-emu: generated dtb at ", StringComparison.Ordinal) ||
-        line.StartsWith("riscv-emu: attached disk ", StringComparison.Ordinal) ||
-        line.StartsWith("riscv-emu: virtio-net attached", StringComparison.Ordinal);
-
-    /// <summary>NOT part of IsKnownInformationalLine above - a GDB wait is
-    /// an ongoing state that needs explaining (see IsKnownInformationalLine's
-    /// own remarks on that distinction), not a one-off fact already
-    /// redundant with "visibly Running". Originally (2026-12-19) this also
-    /// stayed visible directly in the Console tab, on top of the log, so a
-    /// silently-blocked guest was never a mystery; since 2026-12-28 that
+    /// <summary>A GDB wait is an ongoing state that needs explaining, not a
+    /// one-off fact. Originally (2026-12-19) this also stayed visible
+    /// directly in the Console tab, on top of the log, so a silently-
+    /// blocked guest was never a mystery; since 2026-12-28 that
     /// explanation lives in the GetGdbStatusText banner instead (see
     /// ReadStderrAsync's own remarks) - still goes to the log and still
     /// drives IEngine.IsWaitingForDebugger, just no longer written into the
-    /// Console tab's own shared buffer.</summary>
+    /// Console tab's own shared buffer (now true of every stderr line,
+    /// not just this one - see ReadStderrAsync's own remarks).</summary>
     private static bool IsGdbWaitLine(string line) =>
         line.StartsWith("riscv-emu: waiting for a GDB/lldb connection", StringComparison.Ordinal);
 

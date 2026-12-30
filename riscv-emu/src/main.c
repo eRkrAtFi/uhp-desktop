@@ -172,6 +172,13 @@ static void usage(const char *argv0)
         "                     executed yet, especially for a short program that\n"
         "                     would otherwise finish before a debugger's first\n"
         "                     command ever reaches it\n"
+        "  --console-port <p> serve the guest UART on 127.0.0.1:<p> (loopback\n"
+        "                     only) over TCP instead of this process's own\n"
+        "                     stdin/stdout - a client that reconnects later\n"
+        "                     gets the recent output replayed first (see\n"
+        "                     --console-buffer-kb), then live output/input\n"
+        "  --console-buffer-kb <n>  how much recent UART output to keep for\n"
+        "                     a --console-port reconnect to replay (default 128)\n"
         "  --help             show this message\n"
         "\n"
         "With a bare <raw-binary> and no --load/--entry/--kernel, the file is\n"
@@ -489,6 +496,8 @@ int main(int argc, char **argv)
     uint64_t mem_size = MEM_SIZE;
     int peek_requested = 0;
     int gdb_port = 0, gdb_wait = 0;
+    int console_port = 0;
+    uint64_t console_buffer_kb = 128;
     uint8_t *data;
 
     memset(&m, 0, sizeof(m));
@@ -601,6 +610,10 @@ int main(int argc, char **argv)
             gdb_port = (int)strtoul(argv[++i], NULL, 0);
         } else if (!strcmp(argv[i], "--gdb-wait")) {
             gdb_wait = 1;
+        } else if (!strcmp(argv[i], "--console-port") && i + 1 < argc) {
+            console_port = (int)strtoul(argv[++i], NULL, 0);
+        } else if (!strcmp(argv[i], "--console-buffer-kb") && i + 1 < argc) {
+            console_buffer_kb = strtoull(argv[++i], NULL, 0);
         } else if (!strcmp(argv[i], "--mem") && i + 1 < argc) {
             i++; /* already consumed in the pre-scan pass above */
         } else if (!strcmp(argv[i], "--elf") && i + 1 < argc) {
@@ -666,6 +679,19 @@ int main(int argc, char **argv)
      * charge a human's command-line-typing time to the guest either. */
     if (!m.deterministic_time) realtime_clock_init(&m);
 
+    if (console_port) {
+        if (!consolesock_start(&m, console_port, (size_t)console_buffer_kb * 1024))
+            fprintf(stderr, "riscv-emu: --console-port failed to start; guest UART falls back to stdio\n");
+        else
+            /* Give the caller that just launched this process (the C#
+             * side's own ConnectConsoleSocketWithRetryAsync) a brief,
+             * bounded chance to connect before the guest can possibly
+             * run to completion and exit - see consolesock_wait_for_client's
+             * own doc comment for why this matters specifically for a
+             * fast-exiting bare-metal ELF/UEFI workload. */
+            consolesock_wait_for_client(&m);
+    }
+
     if (gdb_port) {
         /* Owns the whole instruction-stepping loop itself (breakpoints,
          * single-step, Ctrl-C) - see src/gdbstub.c's own top comment.
@@ -688,6 +714,9 @@ int main(int argc, char **argv)
              * anyway. Gated on m.net so a run with no --net pays nothing
              * but the mask check. */
             if (m.net && (m.cpu.insns & 0xFFFull) == 0) net_poll(&m);
+            /* Same cadence/reasoning as net_poll just above - see
+             * consolesock.c's own doc comment. */
+            if (m.console_sock && (m.cpu.insns & 0xFFFull) == 0) consolesock_poll(&m);
             if (m.cpu.insns >= next_report) {
                 double secs = (double)(clock() - t_start) / CLOCKS_PER_SEC;
                 double ips = secs > 0 ? (double)m.cpu.insns / secs : 0.0;

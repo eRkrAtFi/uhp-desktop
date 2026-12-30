@@ -244,6 +244,18 @@ placeholder:
   whichever workload type is selected), two in the Classic editor.
   Each link opens its own guide in notepad.exe, with a clear notice
   instead of a crash if the install is somehow missing that file.
+- riscv-emu's own guest console now also reconnects after this app
+  restarts, the same way a QEMU Environment's console always has
+  (`--console-port`, replacing the old stdio-pipe console): a fixed-
+  capacity ring buffer (128 KB by default, `--console-buffer-kb`) keeps
+  the guest's recent output regardless of whether anyone is connected -
+  a newly (re)connected client is replayed the whole buffer before
+  switching to live output, so a brief gap recovers what fits in it
+  instead of losing everything written during it the way QEMU's own
+  equivalent socket does today. See
+  [`riscv-emu/README.md`](riscv-emu/README.md)'s own "Console input"
+  section and `riscv-emu/src/consolesock.c`'s doc comment for the full
+  design.
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway

@@ -42,8 +42,13 @@ void uart_write(Machine *m, uint64_t addr, int width, uint64_t val)
     (void)width;
     if (off == 0) {
         int ch = (int)(val & 0xff);
-        putchar(ch);
-        fflush(stdout);
+        /* --console-port active: the byte goes to the ring buffer and
+         * any live-attached client instead of stdio - see consolesock.c's
+         * own top comment. Without it (every existing invocation that
+         * never passes --console-port), this is exactly the putchar/
+         * fflush it always was. */
+        if (m->console_sock) consolesock_output(m, ch);
+        else { putchar(ch); fflush(stdout); }
         if (getenv("RISCV_EMU_SBIDBG"))
             fprintf(stderr, "[%llu] uart THR write <- %d ('%c')\n",
                     (unsigned long long)m->cpu.insns, ch, (ch >= 32 && ch < 127) ? ch : '?');

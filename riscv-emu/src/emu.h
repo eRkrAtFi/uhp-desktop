@@ -353,6 +353,13 @@ typedef struct {
      * DeviceID 0, same convention. */
     void *net;
 
+    /* Opaque ConsoleSock state (src/consolesock.c) - NULL means no
+     * --console-port was given, exactly like net's own NULL meaning "no
+     * --net": uart_write/uart_read then behave exactly as before this
+     * feature existed (devices.c's own gate). Set once, from main.c, if
+     * --console-port was given; never reassigned after that. */
+    void *console_sock;
+
     /* Real time vs. deterministic time (see cpu.c's realtime_mtime/
      * wfi_sleep_realtime and main.c's --deterministic-time) - host
      * resources/config, not guest architectural state, same reasoning as
@@ -476,6 +483,28 @@ extern const uint8_t net_guest_mac[6];
  * and acts on every newly-available frame on that queue immediately
  * (ARP/DHCP/ICMP/UDP/TCP dispatch all happen here; see net.c). */
 void net_transmit(Machine *m);
+
+/* --- console-over-socket (src/consolesock.c) ------------------------------
+ * Optional (--console-port <port>) replacement for the guest UART's
+ * plain stdio path - see consolesock.c's own top comment for the full
+ * design (ring buffer, non-blocking, single-client sequential reattach,
+ * the same shape as QEMU's own console chardev). consolesock_start
+ * opens the listener and sets m->console_sock (NULL if never given,
+ * exactly like m->net's own NULL meaning "no --net"); consolesock_poll
+ * is called on the same cadence as net_poll, from every instruction
+ * loop that exists (main.c's plain loop AND gdbstub.c's own, including
+ * during an actual 'c'/'s' run - a debugged guest's console must keep
+ * working too); consolesock_output is what uart_write (devices.c) calls
+ * instead of putchar/fflush while m->console_sock is set.
+ * consolesock_wait_for_client, called once from main.c right after
+ * consolesock_start succeeds (before the guest's own instruction loop
+ * starts), gives a first client a brief, bounded chance to connect
+ * before the guest can possibly run to completion and exit - see its
+ * own definition for why. */
+int consolesock_start(Machine *m, int port, size_t ring_capacity);
+void consolesock_poll(Machine *m);
+void consolesock_output(Machine *m, int ch);
+void consolesock_wait_for_client(Machine *m);
 
 /* --- devicetree (src/dtb.c) -----------------------------------------------
  * Builds the complete DTB this machine's guest Linux needs, node for node
