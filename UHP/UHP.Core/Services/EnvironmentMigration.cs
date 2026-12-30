@@ -74,7 +74,23 @@ public static class EnvironmentMigration
     /// Firmware.ManualOverride added - see MigrateV4ToV5 for why a v4
     /// UEFI-application Environment does NOT just get this field's own
     /// C# default (false for every other workload type, but not safe to
-    /// assume blindly for this one - see that method's own remarks).</summary>
+    /// assume blindly for this one - see that method's own remarks).
+    ///
+    /// #71 (v1.0: a stable, migration-tested data format): from v1.0
+    /// onward, no field on EnvironmentConfig/Platform/Firmware/Workload/
+    /// DebugConfiguration is ever removed or repurposed (given a
+    /// different meaning under the same name) - only added, with a
+    /// default that makes an old file's genuine absence of it
+    /// unambiguous (see EnvironmentConfig.Description's own remarks for
+    /// the pattern every addition since has already followed: an added
+    /// field needs no SchemaVersion bump at all, only a bump changes
+    /// what already exists in a way plain JSON deserialization cannot
+    /// paper over by itself). A real historical file for every version
+    /// in this comment is exercised end-to-end (load, save, reload,
+    /// never quarantined) by UHP.SelfTest's own "#71: a real on-disk
+    /// fixture for every schema version ever shipped" test - extend that
+    /// fixture set, not just this comment, the next time a version is
+    /// added here.</summary>
     public const int CurrentSchemaVersion = 5;
 
     /// <summary>True if the raw JSON for one config file predates this
