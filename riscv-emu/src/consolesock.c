@@ -88,6 +88,12 @@
 #define CONSOLE_CONNECT_WAIT_MS 2000
 #define CONSOLE_CONNECT_POLL_MS 10
 
+/* How long consolesock_drain_and_close (below) blocks waiting for the
+ * client's own FIN in return before giving up and closing anyway -
+ * same budget as CONSOLE_CONNECT_WAIT_MS above, for the same "just
+ * needs a moment, not a promise" reasoning. */
+#define CONSOLE_DRAIN_WAIT_MS 2000
+
 static void sleep_ms(unsigned ms)
 {
 #ifdef _WIN32
@@ -260,6 +266,26 @@ void consolesock_poll(Machine *m)
             if (cs->client_sock != INVALID_SOCKET) {
                 fprintf(stderr, "riscv-emu: console client superseded by a new connection\n");
                 fflush(stderr);
+                /* Defensive, not a confirmed fix: a graceful half-close
+                 * (FIN) before closesocket(), the same shape as
+                 * consolesock_drain_and_close's own fix for the guest-
+                 * exit case, in case the superseded client still has
+                 * bytes genuinely already sent to it sitting unread
+                 * anywhere. #72 triage (2026-12-30): tried directly to
+                 * reproduce an RST/lost-output here the same way the
+                 * guest-exit case was reproduced (unread output, and
+                 * separately unread input the old client sent the
+                 * server) and could not - see scripts/
+                 * console-supersede-test.py's own top comment for both
+                 * attempts. The RST-on-close mechanism confirmed
+                 * elsewhere in this file is specific to the whole
+                 * process exiting right after, not an ordinary in-
+                 * process closesocket() like this one. Kept anyway: it
+                 * costs nothing (no wait is added - this runs on every
+                 * poll, on the interpreter thread, and must never block
+                 * the guest, see this file's own top comment), and is
+                 * the same hygiene the guest-exit case needed for real. */
+                shutdown(cs->client_sock, SD_SEND);
                 closesocket(cs->client_sock);
             }
             cs->client_sock = s;
@@ -377,4 +403,58 @@ void consolesock_wait_for_client(Machine *m)
         if (cs->client_sock != INVALID_SOCKET) return;
         sleep_ms(CONSOLE_CONNECT_POLL_MS);
     }
+}
+
+/* Called once, from main.c, right after the guest's own instruction
+ * loop ends on its own (halted, or hit the instruction limit) - never
+ * on a forced/external kill (SIGKILL/TerminateProcess), which has no
+ * graceful counterpart to run at all. Without this, whatever closes
+ * cs->client_sock next - explicitly here, or implicitly once the
+ * process itself exits - can send an RST instead of a clean FIN
+ * whenever the OS still considers any of consolesock_output's own
+ * already-send()'d bytes in flight, and an RST can make the client's
+ * own read fail (losing bytes that genuinely were already sent)
+ * instead of seeing a normal EOF once everything has arrived.
+ * Confirmed directly (#72 triage, 2026-12-30): a fast-exiting bare-
+ * metal ELF guest reproduced exactly this, 1 run in 20, with real
+ * UART output silently truncated client-side; before this feature
+ * existed (riscv-emu's own console was a plain stdio pipe, not a
+ * socket - PR #71/#72's own "(c)"), this failure mode could not occur
+ * at all - a pipe's EOF has no RST-shaped equivalent.
+ *
+ * shutdown(SD_SEND) is the key step - a half-close (FIN), never the
+ * abortive, RST-prone path a bare closesocket() can become once the
+ * process itself is also busy tearing down; the OS still delivers
+ * everything already handed to it via send() before a FIN, same as
+ * any graceful TCP close. The bounded wait afterward for the client's
+ * own FIN in return (same non-blocking-poll shape as
+ * consolesock_wait_for_client, not a blocking recv()) only gives the
+ * OS a known window to actually finish that delivery before this
+ * process exits for good - there is nothing further of this process's
+ * own to read from the client, the loop below only ever discards
+ * whatever comes back. */
+void consolesock_drain_and_close(Machine *m)
+{
+    ConsoleSock *cs = (ConsoleSock *)m->console_sock;
+    int waited;
+    if (!cs || cs->client_sock == INVALID_SOCKET) return;
+
+    shutdown(cs->client_sock, SD_SEND);
+    for (waited = 0; waited < CONSOLE_DRAIN_WAIT_MS; waited += CONSOLE_CONNECT_POLL_MS) {
+        char discard[256];
+        int n = recv(cs->client_sock, discard, sizeof(discard), 0);
+        if (n == 0) break; /* client's own FIN - it has seen everything */
+        if (n < 0) {
+            int would_block;
+#ifdef _WIN32
+            would_block = (WSAGetLastError() == WSAEWOULDBLOCK);
+#else
+            would_block = (errno == EWOULDBLOCK || errno == EAGAIN);
+#endif
+            if (!would_block) break; /* connection already gone some other way */
+            sleep_ms(CONSOLE_CONNECT_POLL_MS);
+        }
+    }
+    closesocket(cs->client_sock);
+    cs->client_sock = INVALID_SOCKET;
 }

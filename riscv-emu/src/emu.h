@@ -500,11 +500,17 @@ void net_transmit(Machine *m);
  * consolesock_start succeeds (before the guest's own instruction loop
  * starts), gives a first client a brief, bounded chance to connect
  * before the guest can possibly run to completion and exit - see its
- * own definition for why. */
+ * own definition for why. consolesock_drain_and_close, called once
+ * from main.c right after the guest's own instruction loop ends on
+ * its own (never on a forced/external kill), gives an already-
+ * connected client a graceful half-close instead of risking an RST
+ * that could lose output genuinely already sent - see its own
+ * definition for why. */
 int consolesock_start(Machine *m, int port, size_t ring_capacity);
 void consolesock_poll(Machine *m);
 void consolesock_output(Machine *m, int ch);
 void consolesock_wait_for_client(Machine *m);
+void consolesock_drain_and_close(Machine *m);
 
 /* --- devicetree (src/dtb.c) -----------------------------------------------
  * Builds the complete DTB this machine's guest Linux needs, node for node
