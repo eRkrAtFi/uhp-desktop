@@ -128,6 +128,16 @@ this: see this PR's own `finish.ps1` version report for the result.
 Worth tightening the margin or retrying inside the check itself in a
 future pass, not investigated further here.
 
+**Resolved, 2026-12-30 (#72 triage): the "worth tightening the margin"
+follow-up above is the same issue as "Known issue: eth0/DHCP boot-time
+timing" below - both closed by `fix/selftest-dhcp` (timeout raised
+20s->90s with real data, a WARN added instead of a silent retry). One
+residual non-SelfTest-flakiness gap noted there (Buildroot's own
+`wait_iface` has no retry if its 15s guest-side deadline is missed) is
+a guest-network-reliability item, not data/output loss or test
+flakiness - out of #72's scope, left here as a pointer rather than a
+separate section.**
+
 ## Known issue: short-lived VM UX (Recent Tasks color, missed stop log, Console on Stopped)
 
 **Since 2026-12-11 (UX-1, `feature/console-tab`): fixed, except the
@@ -527,6 +537,22 @@ stdio-redirected pipes, so `TryReattach` can reconnect a fresh client
 the same way QEMU's already does, and `NoLiveConsole` becomes
 unreachable for this engine too.
 
+**Fix plan (#72 triage, 2026-12-30), approved: `feature/riscv-emu-console-socket`.**
+riscv-emu already has a precedent for exactly this - `gdbstub.c`'s own
+accept/poll loop and `sockcompat.h` (already Windows+Linux, already
+exercised by the `emulator-linux` CI job) - a console listener mirrors
+that, single-client/sequential-reattach, not true multi-client
+fan-out (neither QEMU's own reconnect path nor the GDB stub support
+concurrent clients either). Decided design: a ring buffer in riscv-emu
+(configurable, e.g. last 64-256 KB) - a newly-attached client gets the
+buffer replayed first, then live output; the write side is
+non-blocking (oldest buffered bytes overwritten under a slow/absent
+client, never a guest stall). Explicitly NOT QEMU parity (which simply
+drops output while no client is attached) and NOT a dual-write to
+stdout/an engine log - document both the buffer's own size limit and
+that QEMU's existing behavior is more lossy than riscv-emu's will be
+once this lands.
+
 ## Known issue: `UHP_SELFTEST_PAUSE_AT` blocks forever with no loud warning or timeout
 
 `UHP.SelfTest/Program.cs` (~line 225, PR #23, already on `main`): when
@@ -544,6 +570,10 @@ repeated warning (not a single `Console.WriteLine`) plus a bounded own
 wait (e.g. a `WaitUntilAsync`-style loop with a timeout that fails the
 check instead of hanging) so an accidentally-set variable produces a
 clear, fast failure instead of an indefinite hang.
+
+**Fix plan (#72 triage, 2026-12-30): closed by PR (d) in the Phase 2
+plan** (`fix/selftest-flakes-and-stop-detection`) - the bounded
+timeout + loud repeated warning described above, nothing more.
 
 ## Known issue: WebView2CompositionControl tried and reverted - no measurable benefit once Console moved out of the ScrollViewer
 
@@ -765,6 +795,15 @@ necessarily every way the tail end of a very short run's output can
 still be clipped. Flagged here for whoever investigates next; not
 chased further in this session since it has not reproduced again and
 is outside the scope of the branches that found it.
+
+**#72 triage, 2026-12-30: this is QEMU's own console-capture path, not
+riscv-emu's stdout/stderr interleave bug below - PR (d) in the Phase 2
+plan does not touch this one.** Not reproduced since first seen
+(2026-12-12). Fix plan: re-run this specific check under the stress
+pass (PR (e), `test/stress-flaky-checks`); if it still does not
+reproduce there, record "not reproduced, monitoring" as this item's
+own closing note per #72's own allowed resolution rather than leaving
+it open indefinitely with no evidence either way.
 
 ## Known issue: QEMU bare-metal ELF repeat-run check lost one full run's console output (CI only, 4/5) - likely a real product bug, not "wait and see if it repeats"
 
@@ -1034,6 +1073,13 @@ bring. `UHP.SelfTest`'s own 20-runs-in-a-row regression check (added
 for the RST-loss fix above) got an `-smp 2` sibling, 8 runs, to guard
 this specific failure mode too.
 
+**#72 triage, 2026-12-30: resolved**, per the two fixes above
+(`-no-shutdown` for the RST-loss path, hart-parking in both example
+`start.S` files for the `-smp`-corruption path) - no action in the
+Phase 2 plan, listed here only so #72's own "every item ends with a
+linked fix or a recorded conclusion" requirement is explicit, not
+implied by reading the whole section above.
+
 ## Known issue: riscv-emu's own stderr diagnostics can interleave mid-stream into the guest's UART output (product bug, not a SelfTest artifact)
 
 Observed 2026-12-17 via `finish.ps1` on `fix/ux2-polish` (commit
@@ -1194,6 +1240,18 @@ live, manual repro in the running app rather than showing up in
 `finish.ps1`'s own output - CLAUDE.md's manual-UI-verification rule
 describes exactly this gap.
 
+**Fix plan (#72 triage, 2026-12-30), approved: closed by PR (d) in the
+Phase 2 plan** (`fix/selftest-flakes-and-stop-detection`) -
+**deferred until after PR (c)** (`feature/riscv-emu-console-socket`):
+once the guest's own UART output goes over the new console socket and
+riscv-emu's own diagnostics stay on stderr, the two are naturally
+separate channels again and this race cannot reach the shared
+`OutputReceived` buffer the way it does today via two unsynchronized
+pumps both writing into it. PR (d) only needs to confirm this directly
+(re-run the scenarios that reproduced it above, several times) and
+record it resolved - no new synchronization code needed on top of what
+(c) already does, unless that confirmation says otherwise.
+
 ## Known issue: eth0/DHCP boot-time timing - not changing the 20s limit without data
 
 Also observed 2026-12-17, same `finish.ps1` run described above (and
@@ -1275,6 +1333,12 @@ late." Worth a longer `wait-delay`, or (better) a retry from the
 guest's own init on this specific failure, independent of this test's
 own limit.
 
+**#72 triage, 2026-12-30: this section and the `/proc`/`/sys` one
+above are both resolved** (`fix/selftest-dhcp`, as described). The
+`wait_iface` no-retry follow-up immediately above remains open but is
+a guest-network-reliability gap, not data/output loss or a flaky
+SelfTest check - out of #72's scope, left here rather than closed.
+
 ## Known issue: "stop during Power On" SelfTest check failed twice in one day - likely a real bug, not just test timing
 
 Failed twice on 2026-12-18, independently: once on a local `finish.ps1`
@@ -1339,6 +1403,20 @@ drop the row." A real fix needs `_lastKnownState` seeded to something
 other than the default the moment `StartAsync` begins (e.g. `Starting`,
 written right where `_running[vm.Id]` itself is first set), not a
 change to this check.
+
+**Resolved, 2026-12-19, PR #41 (`fix/selftest-stability`)** - exactly
+this fix, confirmed directly against the current code before writing
+this note (#72 triage, 2026-12-30), not assumed from the PR title
+alone: `VmProcessManager.StartAsync` now calls `StateChanged?.Invoke()`
+right after `_running[vm.Id] = running` (`VmProcessManager.cs:558`),
+with its own comment explicitly naming this section as the bug it
+closes; `RiscvEmuProcessManager.StartAsync` already did the equivalent
+at the same point before this fix (per that same comment). The
+deterministic regression test this section's own failing-line text
+came from (`UHP.SelfTest/Program.cs`, "A separate \"Ran to completion\"
+row also appears...") still exists and passed cleanly in this PR's own
+`finish.ps1` run (535 PASS / 0 FAIL). Fixed for both engines - no
+further action for #72.
 
 ## Incident (2026-12-13): two real Recycle Bin items found with $I but no $R - not caused by this app
 
@@ -1670,6 +1748,13 @@ until green and reported fixed - not investigated further in this PR,
 since this PR's own changes cannot have caused it and issue #72 is
 where eliminating SelfTest flakiness like this is actually in scope.
 
+**Fix plan (#72 triage, 2026-12-30), approved: closed by PR (d) in the
+Phase 2 plan** (`fix/selftest-flakes-and-stop-detection`) - investigate
+the suspected `TryReattach`-to-first-`SendInput` race first; apply a
+bounded wait/retry after reconnect before the first `SendInput` if the
+repro confirms it, otherwise record "not reproduced" explicitly as
+this item's own closing note, same as the UART-matching flake above.
+
 ## Open item: while running, guest state (QMP) shows twice on the Summary tab
 
 Manual test feedback on #76 (2026-12-29), found right after that PR's
@@ -1723,3 +1808,23 @@ done on whether a Markdown renderer dependency is worth adding, or
 whether something hand-rolled covers the plain Markdown these 7 files
 actually use (headings, lists, bold, code spans/blocks - no tables or
 images) without one.
+
+## Note (2026-12-30, #72 triage): `CheckKnownFail`/`knownFailCount` is dormant - nothing is currently quarantined
+
+Checked directly (`UHP.SelfTest/Program.cs`): the one-off `CheckKnownFail`
+quarantine mechanism issue #72 asks to "eliminate every check ever
+quarantined with" was removed once `guest-images-v2` (PR #22) fixed the
+single check it ever covered (see this file's own `/proc`/`/sys` section
+above) - `knownFailCount`/the summary's own "KNOWN-FAIL" label were left in
+place afterward "in case a future issue needs the same mechanism again"
+(the removal comment's own words), but nothing has reused it since, and
+grepping the whole repo for `CheckKnownFail`/`KnownFail` finds no other
+call site. So #72's own "eliminate every quarantined check" requirement is
+already true today - there is nothing left to eliminate.
+
+**Decision: leave `knownFailCount` and the "KNOWN-FAIL" summary label in
+place, dormant.** It costs nothing to keep (one counter, one summary
+column, always 0), and removing it would also remove the one place a
+future genuinely-quarantined check would plug into without reinventing the
+mechanism - consistent with the intent the original removal comment
+already recorded. No code change from this finding.
