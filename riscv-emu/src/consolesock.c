@@ -40,11 +40,51 @@
  * input-side rule). The buffer's own size is a hard limit, not a
  * promise: a gap longer than it holds still loses whatever fell out the
  * back, same as any fixed-size scrollback.
+ *
+ * consolesock_wait_for_client is the one exception to "never waits," and
+ * deliberately so: it runs once, from main.c, BEFORE the guest's own
+ * instruction loop ever starts - not a write path, and not reachable
+ * once the guest is actually running. Without it, a guest that completes
+ * in well under a second (a bare-metal ELF smoke test is the common
+ * case) could run to completion and exit before the very first client
+ * (the C# caller that just launched this process) finishes its own TCP
+ * connect - unlike a disconnect-then-reconnect GAP mid-run, which the
+ * ring buffer already tolerates, losing the race for the FIRST connect
+ * loses that guest's entire output for good: the ring buffer's own
+ * memory dies with the process, nothing left to replay to anyone.
+ * Bounded (CONSOLE_CONNECT_WAIT_MS), not indefinite - an ad-hoc manual
+ * run with no client ever coming still has to start eventually, same
+ * "just needs a moment, not a promise" budget this project's own
+ * client-side startup retries already use elsewhere (~2s), not
+ * --gdb-wait's open-ended "a human has to physically attach a debugger"
+ * wait.
  */
 #include "sockcompat.h"
 #include "emu.h"
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
+
+/* How long consolesock_wait_for_client (below) blocks before giving up
+ * on a first client ever showing up - see this file's own top comment. */
+#define CONSOLE_CONNECT_WAIT_MS 2000
+#define CONSOLE_CONNECT_POLL_MS 10
+
+static void sleep_ms(unsigned ms)
+{
+#ifdef _WIN32
+    Sleep(ms);
+#else
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+#endif
+}
 
 typedef struct {
     SOCKET listen_sock;
@@ -241,5 +281,26 @@ void consolesock_output(Machine *m, int ch)
                 cs->client_sock = INVALID_SOCKET;
             }
         }
+    }
+}
+
+/* See this file's own top comment for why this exists and why it is
+ * the one exception to "never waits." Called exactly once, from
+ * main.c, before the guest's own instruction loop starts - returns
+ * immediately once a client has connected (the common case, usually
+ * within a few milliseconds of this process starting), or after
+ * CONSOLE_CONNECT_WAIT_MS if nobody ever does (an ad-hoc manual run
+ * with --console-port but no client - not an error, just means this
+ * guest's own console output falls back to being ring-buffer-only
+ * until something does eventually connect). */
+void consolesock_wait_for_client(Machine *m)
+{
+    ConsoleSock *cs = (ConsoleSock *)m->console_sock;
+    int waited;
+    if (!cs) return;
+    for (waited = 0; waited < CONSOLE_CONNECT_WAIT_MS; waited += CONSOLE_CONNECT_POLL_MS) {
+        consolesock_poll(m);
+        if (cs->client_sock != INVALID_SOCKET) return;
+        sleep_ms(CONSOLE_CONNECT_POLL_MS);
     }
 }

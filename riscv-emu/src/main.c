@@ -682,6 +682,14 @@ int main(int argc, char **argv)
     if (console_port) {
         if (!consolesock_start(&m, console_port, (size_t)console_buffer_kb * 1024))
             fprintf(stderr, "riscv-emu: --console-port failed to start; guest UART falls back to stdio\n");
+        else
+            /* Give the caller that just launched this process (the C#
+             * side's own ConnectConsoleSocketWithRetryAsync) a brief,
+             * bounded chance to connect before the guest can possibly
+             * run to completion and exit - see consolesock_wait_for_client's
+             * own doc comment for why this matters specifically for a
+             * fast-exiting bare-metal ELF/UEFI workload. */
+            consolesock_wait_for_client(&m);
     }
 
     if (gdb_port) {

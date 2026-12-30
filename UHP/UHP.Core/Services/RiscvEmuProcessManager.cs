@@ -369,23 +369,39 @@ public class RiscvEmuProcessManager : IEngine
             // reasoning as VmProcessManager's own console pump.
             running.ConsolePumpTask = PumpAsync(vm.Id, running.ConsoleClient.GetStream());
         }
+        else if (process.HasExited)
+        {
+            // consolesock_wait_for_client (src/consolesock.c, #72 triage
+            // 2026-12-30: this exact gap is what the "hello.elf, byte-
+            // exact" SelfTest scenario caught) now gives a first client a
+            // brief, bounded chance to connect before the guest can
+            // possibly run to completion and exit - so this branch should
+            // be rare in practice, not the common case it would otherwise
+            // be for any fast-exiting bare-metal ELF/UEFI workload. Still
+            // handled defensively, same distinction
+            // VmProcessManager.StartAsync's own RanToCompletion branch
+            // draws: exit code 0 is a real, successful run this engine
+            // simply never got to see any output from (not a failure to
+            // report as one), anything else is a genuine Failed - with
+            // its own real exit code plus stderr tail (a bad --kernel/
+            // --disk path's perror() line is the common real case there),
+            // the one place that error text still surfaces now that
+            // ReadStderrAsync never forwards it to OutputReceived/the
+            // Console tab at all (see its own remarks).
+            if (process.ExitCode == 0)
+            {
+                return new StartResult(StartOutcome.RanToCompletion,
+                    "Ran to completion (exit code 0) before the console connected - its own output could not be captured.");
+            }
+            var tail = running.Stderr.Tail();
+            var tailSuffix = string.IsNullOrWhiteSpace(tail) ? "" : $" riscv-emu stderr (tail): {tail}";
+            return new StartResult(StartOutcome.Failed, $"Could not start: riscv-emu exited prematurely (exit code {process.ExitCode}).{tailSuffix}");
+        }
         else
         {
-            // Mirrors VmProcessManager.DescribeStartFailure exactly: a
-            // console that never connects means this run never actually
-            // started - and if the process has already exited (a bad
-            // --kernel/--disk path's perror() line is the common real
-            // case here), its own real exit code plus stderr tail is what
-            // makes this StartResult.Message useful instead of a bare
-            // "Could not start" - the one place that error text still
-            // surfaces now that ReadStderrAsync never forwards it to
-            // OutputReceived/the Console tab at all (see its own remarks).
-            if (process.HasExited)
-            {
-                var tail = running.Stderr.Tail();
-                var tailSuffix = string.IsNullOrWhiteSpace(tail) ? "" : $" riscv-emu stderr (tail): {tail}";
-                return new StartResult(StartOutcome.Failed, $"Could not start: riscv-emu exited prematurely (exit code {process.ExitCode}).{tailSuffix}");
-            }
+            // Mirrors VmProcessManager.DescribeStartFailure exactly: still
+            // running, but the console never connected at all within the
+            // retry budget - genuinely broken, not "fine but slow."
             try { process.Kill(entireProcessTree: true); } catch { }
             return new StartResult(StartOutcome.Failed, "Could not start: riscv-emu's --console-port listener never accepted a connection - the process has been terminated.");
         }

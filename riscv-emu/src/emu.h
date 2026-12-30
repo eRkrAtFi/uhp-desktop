@@ -495,10 +495,16 @@ void net_transmit(Machine *m);
  * loop that exists (main.c's plain loop AND gdbstub.c's own, including
  * during an actual 'c'/'s' run - a debugged guest's console must keep
  * working too); consolesock_output is what uart_write (devices.c) calls
- * instead of putchar/fflush while m->console_sock is set. */
+ * instead of putchar/fflush while m->console_sock is set.
+ * consolesock_wait_for_client, called once from main.c right after
+ * consolesock_start succeeds (before the guest's own instruction loop
+ * starts), gives a first client a brief, bounded chance to connect
+ * before the guest can possibly run to completion and exit - see its
+ * own definition for why. */
 int consolesock_start(Machine *m, int port, size_t ring_capacity);
 void consolesock_poll(Machine *m);
 void consolesock_output(Machine *m, int ch);
+void consolesock_wait_for_client(Machine *m);
 
 /* --- devicetree (src/dtb.c) -----------------------------------------------
  * Builds the complete DTB this machine's guest Linux needs, node for node
