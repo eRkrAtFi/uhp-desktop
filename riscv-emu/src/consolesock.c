@@ -202,16 +202,39 @@ void consolesock_poll(Machine *m)
     ConsoleSock *cs = (ConsoleSock *)m->console_sock;
     if (!cs) return;
 
-    if (cs->client_sock == INVALID_SOCKET) {
+    /* accept() is tried on every poll regardless of whether a client is
+     * already attached, not only when cs->client_sock is INVALID_SOCKET
+     * - a new incoming connection always means a reattach (this file's
+     * own single-client, sequential-reattach design) and must supersede
+     * whatever was there before immediately, rather than sitting
+     * accepted-at-the-TCP-level-but-never-accept()ed in the OS backlog
+     * forever. Confirmed directly to matter (#72 triage, 2026-12-30,
+     * UHP.SelfTest's own "reattach after simulated app restart"
+     * scenario): the OLD client's own TcpClient object going out of
+     * scope on the far end - without an orderly close, e.g. a crash, or
+     * simply never explicitly disposed - never makes this recv() below
+     * see a clean close, so the old branch's accept()-only-when-nobody-
+     * attached logic could starve a legitimately reattaching new client
+     * indefinitely even though its own ConnectAsync had already
+     * succeeded (completed at the kernel level, in the listen backlog,
+     * independent of this process ever calling accept() on it). */
+    {
         struct sockaddr_in client_addr;
         socklen_t addr_len = sizeof(client_addr);
         SOCKET s = accept(cs->listen_sock, (struct sockaddr *)&client_addr, &addr_len);
         if (s != INVALID_SOCKET) {
             sock_set_nonblocking(s, 1); /* never let a stalled client block the guest - same rule as live output */
+            if (cs->client_sock != INVALID_SOCKET) {
+                fprintf(stderr, "riscv-emu: console client superseded by a new connection\n");
+                closesocket(cs->client_sock);
+            }
             cs->client_sock = s;
             fprintf(stderr, "riscv-emu: console client connected\n");
             ring_replay(cs);
         }
+    }
+
+    if (cs->client_sock == INVALID_SOCKET) {
         return; /* nothing else to do until a client is actually attached */
     }
 
