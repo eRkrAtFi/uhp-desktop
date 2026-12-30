@@ -251,13 +251,20 @@ void consolesock_poll(Machine *m)
             cs->client_sock = s;
             fprintf(stderr, "riscv-emu: console client connected\n");
             /* Flushed explicitly rather than left to stdio's own default
-             * buffering - confirmed directly to matter for diagnosing
-             * this exact accept/supersede/replay sequence (#72 triage,
-             * 2026-12-30): without it, this line and the "superseded"
-             * one above could reach the C# side's own async stderr
-             * reader out of their real order, or long after the events
-             * they describe, making a race look different than it
-             * actually was. */
+             * buffering - keeps this line and the "superseded" one above
+             * in their real order relative to each other on a reader
+             * that only ever sees them close together (gdb/manual runs).
+             * #72 triage, 2026-12-30: a reattach scenario's own
+             * live-output check once looked like it was losing a race
+             * right here - turned out to be unrelated (UHP.SelfTest's
+             * own Console.Out vs this process's stderr interleaving
+             * non-deterministically once both are merged into one log
+             * file by the shell, plus the check itself running before
+             * the guest had produced anything at all yet - see
+             * Program.cs's own "RiscvEmu reattach after simulated app
+             * restart" remarks) - kept anyway since flushing promptly is
+             * simply correct for a diagnostic line, not because it was
+             * the actual fix. */
             fflush(stderr);
             ring_replay(cs);
         }
