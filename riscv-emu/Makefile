@@ -185,6 +185,18 @@ gdb-test: $(BIN) examples/baremetal-hello/hello.elf examples/attach-spin/spin.el
 console-socket-test: $(BIN) examples/console-stream/stream.elf
 	python3 scripts/console-socket-test.py
 
+# #72 triage (2026-12-30), regression test for consolesock_drain_and_close:
+# a fast-exiting guest's own full UART output must arrive every time, not
+# just usually - see scripts/console-exit-race-test.py's own top comment.
+console-exit-race-test: $(BIN) examples/baremetal-hello/hello.elf
+	python3 scripts/console-exit-race-test.py
+
+# #72 triage (2026-12-30), regression test for the same PR's shutdown()
+# fix in consolesock_poll's own "superseded by a new connection" path -
+# see scripts/console-supersede-test.py's own top comment.
+console-supersede-test: $(BIN) examples/console-stream/stream.elf
+	python3 scripts/console-supersede-test.py
+
 # Phase 6's virtio-blk differential test: unlike every other test here, it
 # is C, not assembly - a virtqueue's descriptor/avail/used ring layout is
 # tedious and error-prone to build by hand in asm, so tests/virtio_start.S
@@ -328,7 +340,7 @@ burst-test: $(BIN)
 # of this. gdb-test is (its own longest leg, attach-spin, is ~1-2s, not
 # minutes) - see its own comment for why it is included despite its own
 # conditional skip.
-test-all: compare virtio-compare integration-compare baremetal-compare gdb-test console-socket-test
+test-all: compare virtio-compare integration-compare baremetal-compare gdb-test console-socket-test console-exit-race-test console-supersede-test
 	@echo "unit + differential + integration: all passed"
 
 clean:
