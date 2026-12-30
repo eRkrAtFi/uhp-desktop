@@ -59,6 +59,20 @@
  * --gdb-wait's open-ended "a human has to physically attach a debugger"
  * wait.
  */
+/* nanosleep/struct timespec are POSIX.1-2001 (XPG realtime extension,
+ * _POSIX_C_SOURCE >= 199309L) - not guaranteed visible under this
+ * project's own -std=c99 (strict ANSI) without asking for it explicitly.
+ * Must be defined before ANY header is included, not just before
+ * <time.h> itself: glibc's own <features.h> (pulled in transitively by
+ * sockcompat.h's <sys/socket.h>, included below) locks in feature-test
+ * visibility the first time it is processed, so defining this any later
+ * has no effect. Confirmed directly: emulator-linux CI's own build
+ * failed with "storage size of 'ts' isn't known" / implicit nanosleep
+ * without this, even though devices.c/main.c's own, separate <time.h>
+ * includes (time()/clock() only, never nanosleep) never needed it. */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 199309L
+#endif
 #include "sockcompat.h"
 #include "emu.h"
 #include <stdlib.h>
