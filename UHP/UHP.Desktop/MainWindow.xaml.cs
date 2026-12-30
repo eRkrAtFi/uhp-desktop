@@ -927,10 +927,6 @@ public partial class MainWindow : Window
                 _vmService.RecordTask("Console", item.Config.Name, false,
                     "Display is gtk/sdl - it shows its own window, not a console here. Edit the Environment and set Display to 'console' to change that.");
                 break;
-            case ConsoleAvailability.NoLiveConsole:
-                _vmService.RecordTask("Console", item.Config.Name, false,
-                    detail ?? "Live console is not available after reconnecting to this Environment.");
-                break;
         }
     }
 
@@ -1246,11 +1242,9 @@ public partial class MainWindow : Window
         if (item == null) return;
 
         var running = _vmService.IsRunning(item.Config);
-        var (consoleKind, _) = _vmService.GetConsoleAvailability(item.Config);
-        var noLiveConsole = consoleKind == ConsoleAvailability.NoLiveConsole;
         if (running && !_detailTerminalWasRunning) DetailConsoleTerminal.Clear();
         _detailTerminalWasRunning = running;
-        DetailConsoleTerminal.SetReadOnly(!running || noLiveConsole);
+        DetailConsoleTerminal.SetReadOnly(!running);
 
         var lastRun = _vmService.GetLastRunInfo(item.Config);
         ConsoleLastRunText.Text = BuildLastRunText(lastRun);
@@ -1263,12 +1257,10 @@ public partial class MainWindow : Window
         // buffer directly (it used to be, and raced with the guest's own
         // UART output there).
         var gdbStatusText = running ? _vmService.GetGdbStatusText(item.Config) : null;
-        ConsoleBannerBorder.Visibility = running && !noLiveConsole && gdbStatusText == null ? Visibility.Collapsed : Visibility.Visible;
-        ConsoleBannerText.Text = noLiveConsole
-            ? "Live console is not available after reconnecting to a riscv-emu environment. Output and input resume on the next Power On."
-            : running ? gdbStatusText ?? "" : lastRun != null
-                ? "Stopped - showing the output of the last run (read-only). Power On starts a new run and opens here automatically."
-                : "Stopped - never run yet.";
+        ConsoleBannerBorder.Visibility = running && gdbStatusText == null ? Visibility.Collapsed : Visibility.Visible;
+        ConsoleBannerText.Text = running ? gdbStatusText ?? "" : lastRun != null
+            ? "Stopped - showing the output of the last run (read-only). Power On starts a new run and opens here automatically."
+            : "Stopped - never run yet.";
     }
 
     /// <summary>"Last run {time} - ran {duration} - exit code {code}", or
@@ -1550,18 +1542,14 @@ public partial class MainWindow : Window
             RedrawCpuHistory(selectedVm.Config.Id);
 
             var running = _vmService.IsRunning(selectedVm.Config);
-            var noLiveConsole = _vmService.GetConsoleAvailability(selectedVm.Config).kind == ConsoleAvailability.NoLiveConsole;
-            // Running with a live console: the live, in-memory buffer
-            // (freshest). Stopped, or running-but-reattached-with-no-live-
-            // I/O (riscv-emu only - see ConsoleAvailability.NoLiveConsole's
-            // own remarks): the persisted last-run file when one exists -
-            // the live buffer alone would be empty for a VM that was
-            // already stopped (or already running, unattached) before this
-            // app instance even started, even though its last run's output
-            // is still sitting on disk. Falls back to the live buffer if
-            // there is no last-run file at all (never run, or deleted) -
-            // never a hard error either way.
-            var seedBuffer = running && !noLiveConsole
+            // Running: the live, in-memory buffer (freshest). Stopped: the
+            // persisted last-run file when one exists - the live buffer
+            // alone would be empty for a VM that was already stopped before
+            // this app instance even started, even though its last run's
+            // output is still sitting on disk. Falls back to the live
+            // buffer if there is no last-run file at all (never run, or
+            // deleted) - never a hard error either way.
+            var seedBuffer = running
                 ? _vmService.GetConsoleBuffer(selectedVm.Config.Id)
                 : _vmService.GetLastRunInfo(selectedVm.Config)?.Output ?? _vmService.GetConsoleBuffer(selectedVm.Config.Id);
             DetailConsoleTerminal.Attach(_vmService, selectedVm.Config.Id, seedBuffer, selectedVm.Config.Debug.EnterSends, selectedVm.Config.Debug.ConvertLfToCrlf);

@@ -490,6 +490,18 @@ nothing else queued behind it, that wait never ends. Fixed the same way
 stdout already was: `_setmode(_fileno(stdin), _O_BINARY)`, right next to
 it in `main()`.
 
+**Update (2026-12-30, #71/#72 Phase 2 PR (c)):** `--console-port <port>`
+gives the guest UART an *optional* second channel - a loopback TCP
+socket (`src/consolesock.c`), the same shape as QEMU's own console
+chardev, with a fixed-capacity ring buffer that survives a disconnect
+and replays itself to whoever reconnects. Everything above this note
+(the background stdin-reader thread, `StdinRing`, the two host-side
+bugs) is what `uart_read`/`uart_write` still use when `--console-port`
+is never passed - every existing test/script in this repo. See
+`consolesock.c`'s own top comment for the full design and
+`scripts/console-socket-test.py` for the dedicated test
+(`make console-socket-test`).
+
 ## Build
 
 ```sh

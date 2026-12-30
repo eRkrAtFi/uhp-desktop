@@ -21,12 +21,17 @@ public static class RiscvEmuBoot
         public required List<string> Arguments { get; init; }
     }
 
-    /// <summary>gdbPort is the already-resolved port (Debug.GdbPort's own
-    /// value, or a freshly picked free one if that was 0) - null when
+    /// <summary>consolePort is the already-resolved, freshly picked free
+    /// port the guest UART's --console-port listens on - unlike gdbPort,
+    /// every RiscvEmu VM gets one, not just a Debug.GdbEnabled-gated
+    /// subset (see RiscvEmuProcessManager.Start/consolesock.c's own
+    /// remarks on why this engine's console moved off stdio entirely).
+    /// gdbPort is the already-resolved port (Debug.GdbPort's own value, or
+    /// a freshly picked free one if that was 0) - null when
     /// Debug.GdbEnabled is not set. Resolving "any free port" is a host
     /// concern (TcpListener), not something this pure argument-list
     /// builder does itself - see RiscvEmuProcessManager.Start.</summary>
-    public static BuildResult Build(EnvironmentConfig vm, string riscvEmuDir, int? gdbPort = null)
+    public static BuildResult Build(EnvironmentConfig vm, string riscvEmuDir, int consolePort, int? gdbPort = null)
     {
         if (!RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             throw new InvalidOperationException($"riscv-emu.exe or its boot/firmware.bin was not found in '{riscvEmuDir}'.");
@@ -63,6 +68,11 @@ public static class RiscvEmuBoot
         }
         if (!string.IsNullOrWhiteSpace(vm.Workload.DiskPath)) { args.Add("--disk"); args.Add(vm.Workload.DiskPath); }
         if (vm.Platform.NetworkMode == "user") args.Add("--net");
+        // See consolesock.c's own doc comment: a persistent, reconnectable
+        // TCP console, replacing this engine's old stdio-pipe UART. No
+        // config field for this (unlike --gdb's Debug.GdbEnabled) - every
+        // RiscvEmu VM gets one, always.
+        args.Add("--console-port"); args.Add(consolePort.ToString());
         if (vm.Platform.MemoryMB > 0) { args.Add("--mem"); args.Add(((ulong)vm.Platform.MemoryMB * 1024UL * 1024UL).ToString()); }
         if (gdbPort.HasValue)
         {

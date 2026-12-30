@@ -518,11 +518,13 @@ public partial class DeveloperEditor : UserControl
             try
             {
                 // Same "<auto>" convention as VmProcessManager.
-                // PreviewArguments - a real GDB port number is resolved
-                // only once Power On actually runs, never here.
+                // PreviewArguments - real port numbers (console, GDB) are
+                // resolved only once Power On actually runs, never here.
+                const int placeholderConsolePort = 54320;
                 const int placeholderGdbPort = 54321;
-                var build = RiscvEmuBoot.Build(previewEnv, _settings.RiscvEmuDir, model.GdbEnabled ? placeholderGdbPort : (int?)null);
-                AppendArgLines(lines, build.Arguments.Select(a => a == placeholderGdbPort.ToString() ? "<auto>" : a).ToList());
+                var build = RiscvEmuBoot.Build(previewEnv, _settings.RiscvEmuDir, placeholderConsolePort, model.GdbEnabled ? placeholderGdbPort : (int?)null);
+                AppendArgLines(lines, build.Arguments.Select(a =>
+                    a == placeholderConsolePort.ToString() || a == placeholderGdbPort.ToString() ? "<auto>" : a).ToList());
             }
             catch (System.InvalidOperationException)
             {

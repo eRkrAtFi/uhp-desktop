@@ -198,7 +198,7 @@ if (QemuLocator.LooksLikeQemuDir(qemuDir) && RiscvEmuLocator.LooksLikeRiscvEmuDi
 
     var pauseRiscvVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-pause-riscv", Workload = new Workload { KernelPath = Path.Combine(riscvEmuDir, "boot", "KernelImage") } };
     var pauseRiscvManager = new RiscvEmuProcessManager();
-    Console.WriteLine(pauseRiscvManager.Start(pauseRiscvVm, riscvEmuDir));
+    Console.WriteLine(await pauseRiscvManager.Start(pauseRiscvVm, riscvEmuDir));
 
     var pauseQemuPid = pauseQemuManager.GetProcessId(pauseQemuVm.Id);
     var pauseRiscvPid = pauseRiscvManager.GetProcessId(pauseRiscvVm.Id);
@@ -328,7 +328,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
         };
 
         var riscvManager1 = new RiscvEmuProcessManager();
-        Console.WriteLine(riscvManager1.Start(riscvVm, riscvEmuDir));
+        Console.WriteLine(await riscvManager1.Start(riscvVm, riscvEmuDir));
         await Task.Delay(500); // let riscv-emu run for a moment before sampling it
         Console.WriteLine($"State: {(riscvManager1.IsRunning(riscvVm.Id) ? "Running" : "Stopped")}");
 
@@ -339,12 +339,35 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
 
         Console.WriteLine("--- RiscvEmu reattach after simulated app restart ---");
         var riscvManager2 = new RiscvEmuProcessManager();
+        // #71/#72 Phase 2 PR (c): riscv-emu's guest console now survives a
+        // TryReattach, the same way VmProcessManager's own QEMU console
+        // chardev always has - see consolesock.c's own doc comment and
+        // ConsoleAvailability's own (now-removed) NoLiveConsole remarks.
+        var reattachedConsole = new StringBuilder();
+        riscvManager2.OutputReceived += (id, bytes) => { if (id == riscvVm.Id) lock (reattachedConsole) reattachedConsole.Append(Encoding.UTF8.GetString(bytes)); };
         Console.WriteLine($"Before reattach, a fresh instance reports: {(riscvManager2.IsRunning(riscvVm.Id) ? "Running" : "Stopped")}");
         var riscvReattached = riscvManager2.TryReattach(riscvVm);
         Console.WriteLine($"TryReattach returned: {riscvReattached}");
         Console.WriteLine($"After reattach: {(riscvManager2.IsRunning(riscvVm.Id) ? "Running" : "Stopped")}");
         if (riscvReattached)
         {
+            Check(riscvManager2.GetConsoleAvailability(riscvVm).kind == ConsoleAvailability.Stream, true,
+                "riscv-emu's own GetConsoleAvailability reports Stream (not NotRunning) after a TryReattach, now that --console-port replaces the old stdio-pipe console");
+
+            await Task.Delay(1000); // let some live output actually arrive over the reconnected socket
+            int reattachedConsoleLength;
+            lock (reattachedConsole) reattachedConsoleLength = reattachedConsole.Length;
+            Check(reattachedConsoleLength > 0, true,
+                "Live guest output actually arrives through OutputReceived over a reattached riscv-emu console socket", $" ({reattachedConsoleLength} byte(s) captured)");
+
+            // Not a strict assertion on the guest's own response content
+            // (depends on exactly how far boot has progressed by now) -
+            // this only proves SendInput's own write path (now a socket
+            // write, not a stdin pipe write) does not throw/silently
+            // break after a reattach.
+            riscvManager2.SendInput(riscvVm.Id, Encoding.UTF8.GetBytes("\n"));
+            await Task.Delay(300);
+
             var usage2 = riscvManager2.GetResourceUsage(riscvVm.Id);
             Console.WriteLine(usage2 is { } u2
                 ? $"Resource usage via reattached instance: {u2.cpuPercent:0.#}% CPU, {u2.memoryBytes / 1024.0 / 1024.0:0.#} MB"
@@ -376,7 +399,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             var mgr = new RiscvEmuProcessManager();
             var console = new StringBuilder();
             mgr.OutputReceived += (id, bytes) => { if (id == vm.Id) lock (console) console.Append(Encoding.UTF8.GetString(bytes)); };
-            var startResult = mgr.Start(vm, riscvEmuDir);
+            var startResult = await mgr.Start(vm, riscvEmuDir);
             Console.WriteLine($"Start: {startResult}");
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
             while (DateTime.UtcNow < deadline)
@@ -626,7 +649,7 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             var mgr = new RiscvEmuProcessManager();
             var console = new StringBuilder();
             mgr.OutputReceived += (id, bytes) => { if (id == vm4.Id) lock (console) console.Append(Encoding.UTF8.GetString(bytes)); };
-            Console.WriteLine(mgr.Start(vm4, riscvEmuDir));
+            Console.WriteLine(await mgr.Start(vm4, riscvEmuDir));
             await Task.Delay(1500);
             Console.WriteLine($"State after bad kernel path: {(mgr.IsRunning(vm4.Id) ? "Running (unexpected)" : "Stopped")}");
             lock (console)
@@ -2302,7 +2325,7 @@ Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md r
     Check(!kernelField.Required, true, "riscv-emu schema's Workload.KernelPath is NOT unconditionally required (RequiredWhen = IsLinuxKernel instead)");
     {
         var neitherVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-neither-kernel-nor-elf", Workload = new Workload { Kind = WorkloadKind.LinuxKernel } };
-        var neitherResult = new RiscvEmuProcessManager().Start(neitherVm, riscvEmuDir);
+        var neitherResult = await new RiscvEmuProcessManager().Start(neitherVm, riscvEmuDir);
         Check(neitherResult.Message.Contains("Needs either a Bare-metal ELF or a Kernel Image"), true, "Start() with neither Kernel Image nor Bare-metal ELF set fails cleanly, rather than launching with an empty path", $" (actual: {neitherResult})");
     }
 
@@ -2726,6 +2749,7 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
                 "--append", "loglevel=8",
                 "--disk", @"C:\fake\rootfs.img",
                 "--net",
+                "--console-port", GoldenConsolePort.ToString(),
                 "--mem", (512UL * 1024 * 1024).ToString(),
                 "--max", ulong.MaxValue.ToString(),
             }),
@@ -2738,6 +2762,7 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
             }, new List<string>
             {
                 "--elf", @"C:\fake\baremetal.elf",
+                "--console-port", GoldenConsolePort.ToString(),
                 "--mem", (256UL * 1024 * 1024).ToString(),
                 "--max", ulong.MaxValue.ToString(),
             }),
@@ -2745,10 +2770,10 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
 
         foreach (var (label, fixtureVm, expectedNoGdb) in riscvFixtures)
         {
-            var actualNoGdb = RiscvEmuBoot.Build(fixtureVm, riscvEmuDir, null).Arguments;
+            var actualNoGdb = RiscvEmuBoot.Build(fixtureVm, riscvEmuDir, GoldenConsolePort, null).Arguments;
             CheckArgv(actualNoGdb, expectedNoGdb, $"Golden argv unchanged: {label} (no GDB)");
 
-            var actualGdb = RiscvEmuBoot.Build(fixtureVm, riscvEmuDir, GoldenGdbPort).Arguments;
+            var actualGdb = RiscvEmuBoot.Build(fixtureVm, riscvEmuDir, GoldenConsolePort, GoldenGdbPort).Arguments;
             CheckArgv(actualGdb, WithRiscvGdb(expectedNoGdb), $"Golden argv unchanged: {label} (with GDB)");
         }
     }

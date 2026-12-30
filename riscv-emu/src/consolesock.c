@@ -1,0 +1,245 @@
+/* vision/NEXT.md's own "riscv-emu's console cannot survive a reattach
+ * (unlike QEMU's)" item, and the Phase 2 (#71/#72) plan's PR (c): gives
+ * the guest UART an optional persistent loopback TCP channel, the same
+ * shape as QEMU's own "-chardev socket,...,server=on,wait=off" console -
+ * RiscvEmuProcessManager.cs can now reconnect to a still-running guest
+ * after UHP itself restarts, the same way VmProcessManager already does
+ * for QEMU (see its own TryReattach).
+ *
+ * Only active with --console-port <port> on the command line - every
+ * existing invocation that never passes it (every Makefile-driven test,
+ * boot.sh, fs_compare.sh, ...) is completely unaffected: uart_write/
+ * uart_read fall back to plain stdio exactly as before (see devices.c's
+ * own m->console_sock checks).
+ *
+ * Mirrors gdbstub.c's own listener (bind/listen once, then a non-
+ * blocking accept() polled on the same cadence as net_poll - see
+ * consolesock_poll, called from both main.c's plain loop and
+ * gdbstub.c's own loop) and reuses sockcompat.h, already proven on both
+ * Windows and Linux by the existing emulator-linux CI job. One client
+ * at a time, sequential reattach, same as both gdbstub.c and this
+ * engine's own GDB stub - this only ever needs to serve one UHP
+ * instance reattaching after its own restart, never true concurrent
+ * fan-out.
+ *
+ * Decided design (not QEMU parity, and not a dual-write to stdout/a log
+ * file - see vision/NEXT.md's own fix-plan note for the alternatives
+ * considered): a fixed-capacity ring buffer holds the most recent
+ * output (--console-buffer-kb, default 128 KB) regardless of whether
+ * anyone is attached. A newly-accepted client is replayed the whole
+ * ring before switching to live output, so a reconnect recovers
+ * whatever fits in that window, not nothing - genuinely better than
+ * QEMU's own same-shaped channel, which drops everything written while
+ * disconnected. Every write path here (ring_push, the live send() in
+ * consolesock_output, the replay send() loop in ring_replay) is non-
+ * blocking and never waits on the client: a slow or absent reader can
+ * only ever cost itself missed bytes, never stall the guest's own
+ * instruction loop - the one hard requirement this feature cannot
+ * compromise on, since nothing else in this emulator ever blocks on
+ * host I/O either (see StdinRing's own doc comment on the equivalent
+ * input-side rule). The buffer's own size is a hard limit, not a
+ * promise: a gap longer than it holds still loses whatever fell out the
+ * back, same as any fixed-size scrollback.
+ */
+#include "sockcompat.h"
+#include "emu.h"
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    SOCKET listen_sock;
+    SOCKET client_sock; /* INVALID_SOCKET when nobody is currently attached */
+    uint8_t *ring;
+    size_t ring_cap;
+    size_t ring_len;  /* valid bytes currently buffered, <= ring_cap */
+    size_t ring_head; /* index of the OLDEST buffered byte */
+} ConsoleSock;
+
+/* Appends one byte, overwriting the oldest byte once full - see this
+ * file's own top comment for why this never blocks and never fails. */
+static void ring_push(ConsoleSock *cs, uint8_t byte)
+{
+    if (cs->ring_len < cs->ring_cap) {
+        cs->ring[(cs->ring_head + cs->ring_len) % cs->ring_cap] = byte;
+        cs->ring_len++;
+    } else {
+        cs->ring[cs->ring_head] = byte;
+        cs->ring_head = (cs->ring_head + 1) % cs->ring_cap;
+    }
+}
+
+/* Best-effort, non-blocking replay of the whole ring to a freshly-
+ * accepted client, oldest byte first - stops at the first short/would-
+ * block send rather than looping to force the rest out (same "never
+ * stall the guest" rule as every other send on this socket); a client
+ * too slow to drain its own replay backlog on attach just gets however
+ * much fit, then live output from here on, not a guarantee of the
+ * complete buffered history. */
+static void ring_replay(ConsoleSock *cs)
+{
+    size_t i;
+    for (i = 0; i < cs->ring_len; i++) {
+        uint8_t byte = cs->ring[(cs->ring_head + i) % cs->ring_cap];
+        int n = send(cs->client_sock, (const char *)&byte, 1, 0);
+        if (n <= 0) break;
+    }
+}
+
+int consolesock_start(Machine *m, int port, size_t ring_capacity)
+{
+    ConsoleSock *cs;
+    struct sockaddr_in addr;
+
+    if (!net_sockets_init()) {
+        fprintf(stderr, "riscv-emu: WSAStartup failed, --console-port ignored\n");
+        return 0;
+    }
+    cs = calloc(1, sizeof(ConsoleSock));
+    if (!cs) return 0;
+    cs->ring = malloc(ring_capacity ? ring_capacity : 1);
+    if (!cs->ring) { free(cs); return 0; }
+    cs->ring_cap = ring_capacity ? ring_capacity : 1;
+    cs->client_sock = INVALID_SOCKET;
+
+    cs->listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (cs->listen_sock == INVALID_SOCKET) {
+        fprintf(stderr, "riscv-emu: --console-port: socket() failed\n");
+        free(cs->ring);
+        free(cs);
+        return 0;
+    }
+    {
+        int yes = 1;
+        setsockopt(cs->listen_sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof(yes));
+    }
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    /* 127.0.0.1 only, deliberately - same reasoning as --gdb's own
+     * listener: never 0.0.0.0. */
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(cs->listen_sock, (struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR) {
+        fprintf(stderr, "riscv-emu: --console-port: bind() to 127.0.0.1:%d failed\n", port);
+        closesocket(cs->listen_sock);
+        free(cs->ring);
+        free(cs);
+        return 0;
+    }
+    if (listen(cs->listen_sock, 1) == SOCKET_ERROR) {
+        fprintf(stderr, "riscv-emu: --console-port: listen() failed\n");
+        closesocket(cs->listen_sock);
+        free(cs->ring);
+        free(cs);
+        return 0;
+    }
+    if (!sock_set_nonblocking(cs->listen_sock, 1)) {
+        fprintf(stderr, "riscv-emu: --console-port: could not make the listen socket non-blocking, --console-port is ignored\n");
+        closesocket(cs->listen_sock);
+        free(cs->ring);
+        free(cs);
+        return 0;
+    }
+    m->console_sock = cs;
+    fprintf(stderr, "riscv-emu: console available on 127.0.0.1:%d (reconnecting replays up to %zu KB of recent output)\n",
+            port, cs->ring_cap / 1024);
+    return 1;
+}
+
+/* Same cadence as net_poll/gdbstub's own accept polling (both callers -
+ * main.c's plain loop and gdbstub.c's own, including gdb_run_until_stop
+ * during an actual 'c'/'s' - call this every ~0xFFF instructions, never
+ * once per instruction). Accepts a new client when nobody is currently
+ * attached and replays the ring to it; otherwise drains whatever the
+ * attached client has sent into stdin_ring, the exact ring uart_read
+ * already pops from - this just becomes that ring's producer instead of
+ * stdin_reader_thread's background thread while --console-port is
+ * active (see this file's own top comment on why both existing side by
+ * side, unused, is harmless, and devices.c's own m->console_sock gate on
+ * the OUTPUT side for why they are never both live at once in practice).
+ */
+void consolesock_poll(Machine *m)
+{
+    ConsoleSock *cs = (ConsoleSock *)m->console_sock;
+    if (!cs) return;
+
+    if (cs->client_sock == INVALID_SOCKET) {
+        struct sockaddr_in client_addr;
+        socklen_t addr_len = sizeof(client_addr);
+        SOCKET s = accept(cs->listen_sock, (struct sockaddr *)&client_addr, &addr_len);
+        if (s != INVALID_SOCKET) {
+            sock_set_nonblocking(s, 1); /* never let a stalled client block the guest - same rule as live output */
+            cs->client_sock = s;
+            fprintf(stderr, "riscv-emu: console client connected\n");
+            ring_replay(cs);
+        }
+        return; /* nothing else to do until a client is actually attached */
+    }
+
+    /* Drain input into stdin_ring, stopping (not dropping, not
+     * blocking) once it has no room left - the client's own unread
+     * bytes simply wait in the OS socket receive buffer for a later
+     * poll to find room again, the same backpressure StdinRing's own
+     * background-thread producer already relies on, just without that
+     * producer's spin-wait (which would block the guest here - this
+     * runs on the interpreter thread itself, not a separate one). */
+    for (;;) {
+        unsigned int w = __atomic_load_n(&m->stdin_ring.write_pos, __ATOMIC_RELAXED);
+        unsigned int r = __atomic_load_n(&m->stdin_ring.read_pos, __ATOMIC_ACQUIRE);
+        uint8_t byte;
+        int n;
+        if (w - r >= STDIN_RING_SIZE) break;
+        n = recv(cs->client_sock, (char *)&byte, 1, 0);
+        if (n <= 0) {
+            if (n == 0) {
+                /* Clean close (UHP disconnecting deliberately, or the far
+                 * end just going away) - the guest keeps running
+                 * untouched; go back to listening for the next
+                 * reattach, same as a GDB session detaching in
+                 * gdbstub.c. */
+                fprintf(stderr, "riscv-emu: console client disconnected\n");
+                closesocket(cs->client_sock);
+                cs->client_sock = INVALID_SOCKET;
+            }
+            /* n < 0: WSAEWOULDBLOCK/EWOULDBLOCK/EAGAIN, the overwhelmingly
+             * common case (nothing typed yet) - nothing to act on. */
+            break;
+        }
+        m->stdin_ring.buf[w % STDIN_RING_SIZE] = byte;
+        __atomic_store_n(&m->stdin_ring.write_pos, w + 1, __ATOMIC_RELEASE);
+    }
+}
+
+/* Called from uart_write (devices.c) in place of putchar/fflush while
+ * --console-port is active. Always buffers (ring_push, which never
+ * fails or blocks) and, if a client happens to be attached, also tries
+ * to deliver the byte live, non-blocking. WSAEWOULDBLOCK/EWOULDBLOCK (a
+ * momentarily full send buffer - the client is attached but reading too
+ * slowly) just drops this one byte from the LIVE stream without
+ * touching the connection - it is still in the ring for a future
+ * reconnect's replay. Any other send() failure means the connection is
+ * actually gone; treated exactly like consolesock_poll's own recv()
+ * finding a clean close, so cs->client_sock never keeps pointing at a
+ * socket that can never accept another byte again. */
+void consolesock_output(Machine *m, int ch)
+{
+    ConsoleSock *cs = (ConsoleSock *)m->console_sock;
+    uint8_t byte;
+    if (!cs) return;
+    byte = (uint8_t)ch;
+    ring_push(cs, byte);
+    if (cs->client_sock != INVALID_SOCKET) {
+        int n = send(cs->client_sock, (const char *)&byte, 1, 0);
+        if (n <= 0) {
+            int would_block;
+#ifdef _WIN32
+            would_block = (WSAGetLastError() == WSAEWOULDBLOCK);
+#else
+            would_block = (errno == EWOULDBLOCK || errno == EAGAIN);
+#endif
+            if (!would_block) {
+                closesocket(cs->client_sock);
+                cs->client_sock = INVALID_SOCKET;
+            }
+        }
+    }
+}
