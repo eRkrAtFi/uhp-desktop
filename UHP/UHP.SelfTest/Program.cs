@@ -541,6 +541,36 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             }
         }
 
+        Console.WriteLine("\n--- Regression test (issue #91): WaitForNewText can return an incomplete reply if it lands in a separate chunk from the command's own echo; WaitForText cannot ---");
+        {
+            // Deterministic, not dependent on real host load/guest timing at
+            // all - simulates exactly what consolesock_output (one send()
+            // per UART byte) + PumpAsync (no line-reassembly) structurally
+            // allow: the guest's own command echo arriving in one
+            // OutputReceived chunk, and the real reply arriving in a LATER,
+            // separate one. 350ms (one 300ms poll window plus margin) is
+            // the exact delay the standalone repro that found this (see
+            // issue #91) confirmed makes WaitForNewText return before the
+            // real reply has arrived at all.
+            const string cmd = "uname -a";
+            const string echo = cmd + "\r\n";
+            const string realReply = "Linux riscv-emu 6.18.64 #1 Thu Dec 10 19:24:31 UTC 2026 riscv64 GNU/Linux\r\nriscv-emu# ";
+
+            var consoleNew = new StringBuilder();
+            lock (consoleNew) { consoleNew.Append(echo); }
+            var delayedAppendNew = Task.Run(async () => { await Task.Delay(350); lock (consoleNew) { consoleNew.Append(realReply); } });
+            var viaWaitForNewText = await WaitForNewText(consoleNew, 0, cmd, 4000);
+            await delayedAppendNew;
+            Check(viaWaitForNewText.Contains("riscv64"), false, "WaitForNewText with a reply delayed past one poll window returns BEFORE the real reply arrives (the bug this test documents, not a goal)", $" (actual: {viaWaitForNewText.Replace("\r", "").Replace("\n", "\\n")})");
+
+            var consoleText = new StringBuilder();
+            lock (consoleText) { consoleText.Append(echo); }
+            var delayedAppendText = Task.Run(async () => { await Task.Delay(350); lock (consoleText) { consoleText.Append(realReply); } });
+            var viaWaitForText = await WaitForText(consoleText, 0, cmd, 4000, t => t.Contains("riscv-emu#"));
+            await delayedAppendText;
+            Check(viaWaitForText.Contains("riscv64"), true, "WaitForText with the exact same delayed reply still gets the full text - this is why Scenario 1's own uname -a check now uses it instead");
+        }
+
         // Boot-time DHCP on eth0 (BR2_SYSTEM_DHCP, Buildroot's own mechanism,
         // not anything this project wrote) runs in the background precisely
         // so it never blocks boot - confirmed directly that the shell prompt
@@ -611,7 +641,21 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             {
                 var before = console.Length;
                 SendLine(mgr, vmId, "uname -a");
-                var reply = await WaitForNewText(console, before, "uname -a", 4000);
+                // WaitForText (waits for the prompt to reappear), not
+                // WaitForNewText (returns on the first new byte) - issue #91:
+                // the guest's own command echo and its later, real reply can
+                // land in separate PumpAsync chunks (consolesock_output sends
+                // one byte per send(), PumpAsync does no line-reassembly at
+                // all), so WaitForNewText could return with just the leftover
+                // echo text - no "riscv64" at all - if the real reply arrived
+                // even one 300ms poll late. Confirmed directly (standalone
+                // repro, byte-for-byte copies of both functions): any reply
+                // delay past one poll window made WaitForNewText return an
+                // incomplete reply every time, while WaitForText always got
+                // the full one regardless of delay - same fix already applied
+                // once for a different call site, see this file's own
+                // WaitForEth0Ipv4Async FAIL-diagnostics block.
+                var reply = await WaitForText(console, before, "uname -a", 4000, t => t.Contains(GuestPrompt));
                 Check(reply.Contains("riscv64"), true, "uname -a reply contains 'riscv64'", $" (raw: {reply.Trim()})");
             }
             mgr.ForceStop(vm1);
