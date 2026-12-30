@@ -215,8 +215,33 @@ if (QemuLocator.LooksLikeQemuDir(qemuDir) && RiscvEmuLocator.LooksLikeRiscvEmuDi
 
         if (Environment.GetEnvironmentVariable("UHP_SELFTEST_PAUSE_AT") == "both-engines-running")
         {
-            Console.WriteLine("UHP_SELFTEST_PAUSE_AT=both-engines-running - pausing here forever; expecting to be force-killed from outside.");
-            while (true) { await Task.Delay(1000); }
+            // vision/NEXT.md's own "blocks forever with no loud warning or
+            // timeout" entry: this used to be `while (true) { await
+            // Task.Delay(1000); }` - correct for verify-job-object-kill.ps1's
+            // own use (it force-kills this process within a second or two of
+            // reading the PID file above), but a stray UHP_SELFTEST_PAUSE_AT
+            // left set by accident (inherited from a prior manual run) hung
+            // an unrelated finish.ps1/CI invocation indefinitely, with
+            // nothing louder than this one Console.WriteLine already
+            // scrolled past. Bounded instead: 60s is generous for the
+            // intended external-kill use (seconds, not minutes) while still
+            // failing fast - and loudly, repeated every 5s so it cannot be
+            // missed in a scrolling log - for the accidental case.
+            var pauseDeadline = DateTime.UtcNow.AddSeconds(60);
+            while (DateTime.UtcNow < pauseDeadline)
+            {
+                var remaining = (int)Math.Ceiling((pauseDeadline - DateTime.UtcNow).TotalSeconds);
+                Console.WriteLine($"*** UHP_SELFTEST_PAUSE_AT=both-engines-running - waiting to be force-killed from outside ({remaining}s left; if you did not set this on purpose, see vision/NEXT.md) ***");
+                await Task.Delay(TimeSpan.FromSeconds(5));
+            }
+            // Reaching this line at all proves the intended external kill
+            // (verify-job-object-kill.ps1, normally within a second or two)
+            // never happened - fail loudly instead of the old silent
+            // infinite hang, then fall through to this scenario's own
+            // normal cleanup below.
+            Check(false, true,
+                "UHP_SELFTEST_PAUSE_AT=both-engines-running was force-killed from outside within the bounded wait",
+                " (if this was not set on purpose, unset it - see vision/NEXT.md's own entry for this variable)");
         }
     }
 
