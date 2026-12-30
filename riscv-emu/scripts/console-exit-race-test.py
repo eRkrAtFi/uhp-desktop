@@ -22,6 +22,12 @@ to prove the full banner arrives every time, not that it usually does
 within some read budget). Repeated COUNT times (default 50, matching
 this PR's own request) since the race is real but intermittent, not
 deterministic on every single run.
+
+--console-wait-ms 0 (added in the fix/console-wait-for-first-client PR,
+see scripts/console-wait-late-client-test.py's own top comment) matches
+what UHP.Desktop's RiscvEmuBoot.Build always passes now - the client
+here connects near-instantly regardless, so this does not change what
+this test is actually exercising, only keeps its command line realistic.
 """
 import os
 import socket
@@ -69,7 +75,7 @@ def run_once(port):
     an RST showing up here at all - not just a truncation - is itself
     exactly the regression this test exists to catch."""
     proc = subprocess.Popen(
-        [RISCV_EMU, "--console-port", str(port), "--elf", ELF],
+        [RISCV_EMU, "--console-port", str(port), "--console-wait-ms", "0", "--elf", ELF],
         cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         sock = connect_retrying("127.0.0.1", port, STARTUP_TIMEOUT_SECONDS)

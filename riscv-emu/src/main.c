@@ -179,6 +179,11 @@ static void usage(const char *argv0)
         "                     --console-buffer-kb), then live output/input\n"
         "  --console-buffer-kb <n>  how much recent UART output to keep for\n"
         "                     a --console-port reconnect to replay (default 128)\n"
+        "  --console-wait-ms <n>  how long to wait for a first --console-port\n"
+        "                     client before running the guest regardless\n"
+        "                     (default 2000); 0 waits with no timeout at all -\n"
+        "                     see src/consolesock.c's own remarks on why a\n"
+        "                     fixed default is not always enough\n"
         "  --help             show this message\n"
         "\n"
         "With a bare <raw-binary> and no --load/--entry/--kernel, the file is\n"
@@ -498,6 +503,7 @@ int main(int argc, char **argv)
     int gdb_port = 0, gdb_wait = 0;
     int console_port = 0;
     uint64_t console_buffer_kb = 128;
+    int console_wait_ms = -1; /* -1 = use consolesock_wait_for_client's own compiled-in default */
     uint8_t *data;
 
     memset(&m, 0, sizeof(m));
@@ -614,6 +620,8 @@ int main(int argc, char **argv)
             console_port = (int)strtoul(argv[++i], NULL, 0);
         } else if (!strcmp(argv[i], "--console-buffer-kb") && i + 1 < argc) {
             console_buffer_kb = strtoull(argv[++i], NULL, 0);
+        } else if (!strcmp(argv[i], "--console-wait-ms") && i + 1 < argc) {
+            console_wait_ms = (int)strtol(argv[++i], NULL, 0);
         } else if (!strcmp(argv[i], "--mem") && i + 1 < argc) {
             i++; /* already consumed in the pre-scan pass above */
         } else if (!strcmp(argv[i], "--elf") && i + 1 < argc) {
@@ -684,12 +692,14 @@ int main(int argc, char **argv)
             fprintf(stderr, "riscv-emu: --console-port failed to start; guest UART falls back to stdio\n");
         else
             /* Give the caller that just launched this process (the C#
-             * side's own ConnectConsoleSocketWithRetryAsync) a brief,
-             * bounded chance to connect before the guest can possibly
-             * run to completion and exit - see consolesock_wait_for_client's
-             * own doc comment for why this matters specifically for a
-             * fast-exiting bare-metal ELF/UEFI workload. */
-            consolesock_wait_for_client(&m);
+             * side's own ConnectConsoleSocketWithRetryAsync) a chance to
+             * connect before the guest can possibly run to completion
+             * and exit - see consolesock_wait_for_client's own doc
+             * comment for why this matters specifically for a
+             * fast-exiting bare-metal ELF/UEFI workload, and why the
+             * wait budget is --console-wait-ms's own value (0 = no
+             * timeout), not always the same fixed default. */
+            consolesock_wait_for_client(&m, console_wait_ms);
     }
 
     if (gdb_port) {
