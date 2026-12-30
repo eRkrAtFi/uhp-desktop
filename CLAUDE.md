@@ -269,6 +269,28 @@ locale) - quote it as it actually is, do not translate the fact away.
   own Job Object isolation only wraps processes it launches itself, and
   does not help here.
 
+## Stress-test runs (UHP.SelfTest loop)
+
+- `UHP/scripts/stress-selftest-loop.ps1` repeats an already-built
+  `UHP.SelfTest.dll` N times in a row (`dotnet <dll>` directly, not
+  through `dotnet build`/`finish.ps1`) to surface anything that only
+  reproduces once in several runs. While a stress loop like this is
+  actively running in the main working directory, never run `make
+  clean`, `dotnet build`/`finish.ps1`, `git checkout`/`switch`, or
+  anything else that rebuilds or replaces files under that directory
+  (`riscv-emu/`, `UHP/`) from the same shell or a second one - the loop
+  is reading the already-published Release DLL (and, for any `riscv-emu`
+  scenario it starts, the already-built `riscv-emu.exe`) directly off
+  disk on every single iteration; replacing either mid-run risks a
+  spurious failure that looks like a real regression but is actually
+  just the file being rewritten out from under a still-running process,
+  or genuinely corrupting a riscv-emu guest process that is mid-run
+  against a binary that is being overwritten at the same time. Let the
+  loop finish (or stop it first, by its own PID) before touching the
+  main working directory again. A separate git worktree is unaffected
+  by this - the loop only ever reads the one directory it was pointed
+  at.
+
 ## Personal data in committed content
 
 - Nothing committed to this repository - code, tests, documentation,

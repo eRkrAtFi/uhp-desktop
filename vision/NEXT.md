@@ -816,6 +816,69 @@ reproduce there, record "not reproduced, monitoring" as this item's
 own closing note per #72's own allowed resolution rather than leaving
 it open indefinitely with no evidence either way.
 
+**Resolved, 2026-12-30 (#72 triage, PR (e) - see the new "Stress run"
+section below for the full 6-run result): did not reproduce.** This
+exact check (`UART output matches between riscv-emu and QEMU`) passed
+clean in all 6 stress runs. Recorded as "not reproduced, monitoring"
+per this item's own stated closing plan - not chased further.
+
+## Stress run (2026-12-30, #72 triage, PR (e)): 6x full UHP.SelfTest, one real bug found - already fixed by #87
+
+Ran `UHP/scripts/stress-selftest-loop.ps1` (6 consecutive full
+`UHP.SelfTest` runs against an already-published Release DLL, no
+rebuild in between) against `main @ 0148044` - deliberately *before*
+#87/#88/#89 (the three #72-triage fixes that landed afterward), so this
+run's own failures are evidence of what #72 was asking to find, not of
+anything already fixed by the time it ran.
+
+**Result: 5/6 runs clean (539 PASS / 0 FAIL each). Run 3 of 6: 535 PASS
+/ 4 FAIL.** All 4 failures were the exact same root cause, in the same
+scenario ("Bare-metal ELF Environment... UART output matches"):
+riscv-emu's own captured UART output for `examples/baremetal-hello`
+was truncated to a single byte (`"h"`) instead of the full
+`"hello from bare-metal RISC-V\ncount=0\n...count=4\n"` banner. This is
+exactly the TCP-RST-on-guest-exit bug #87 fixed
+(`consolesock_drain_and_close`) - the same guest, the same truncation
+shape (a partial prefix, not garbage or an exception), confirmed
+separately and far more thoroughly by #87's own dedicated regression
+test (`console-exit-race-test.py`, 50/50 reproducible in isolation
+before the fix, 0/50 after). This stress run's own 1-in-6 rate is
+consistent with that same race, just hit far less often here because
+each `UHP.SelfTest` run only exercises this exact guest/console
+sequence a handful of times rather than 50 in a row.
+
+**No other regressions, flakes, or new failures of any kind across all
+6 runs** - in particular: the existing "QEMU own console-capture" item
+above did not reproduce (see its own updated note), and the "console
+client superseded by a new connection" path (#87's own eviction fix -
+`shutdown()` instead of a bare close on supersede) was exercised
+cleanly multiple times across the run's own reattach scenarios with no
+issues of any kind.
+
+#88 (stale `publish\riscv-emu\riscv-emu.exe` never refreshed by
+`finish.ps1`) and #89 (`--console-wait-ms`, a fast-exiting guest
+losing output if its one real client took longer than a fixed 2000ms
+to connect at all) were found separately, via a CI flake investigation
+during #88's own review, not by this local stress run - but are part
+of the same #72 triage effort and are now merged too. One correction
+along the way, for the record: an earlier comment on #72
+(https://github.com/eRkrAtFi/uhp-desktop/issues/72#issuecomment-8229942231)
+incorrectly claimed there was no first-client wait at all; corrected in
+a follow-up reply
+(https://github.com/eRkrAtFi/uhp-desktop/issues/72#issuecomment-8231124271)
+once `consolesock_wait_for_client`'s own pre-existing (if too rigid)
+2000ms wait was actually read, with the real, more precise gap (fixed,
+non-configurable) identified instead.
+
+**#72's own "no known data-loss or output-loss bugs; no flaky SelfTest
+checks" goal: nothing further found by this stress pass that #87/#88/#89
+do not already cover.** `stress-selftest-loop.ps1` itself is kept in
+`UHP/scripts/` as a reusable tool for the next time this kind of pass
+is worth running again - see this file's own top comment for usage; its
+own raw per-run output is not committed (large, timestamped, and
+specific to one run - this section already carries everything from it
+that is worth keeping).
+
 ## Known issue: QEMU bare-metal ELF repeat-run check lost one full run's console output (CI only, 4/5) - likely a real product bug, not "wait and see if it repeats"
 
 Observed 2026-12-19, CI's `app` job on PR #44 (`fix/gdb-attach-while-
