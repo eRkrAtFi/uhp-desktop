@@ -263,7 +263,17 @@ placeholder:
   confirmed directly, 50/50 isolated runs before the fix, 0/50 after
   (`consolesock_drain_and_close`, a graceful half-close with a short
   bounded wait). `make console-exit-race-test` is the regression test
-  for this specifically.
+  for this specifically. A separate case of the same underlying risk:
+  a fast-exiting guest whose one real client was simply slow to connect
+  (a loaded CI machine, not an error) could lose its entire output even
+  with no RST involved at all - the first-client wait riscv-emu already
+  had was a fixed 2s budget, not a promise, and the guest would run to
+  completion and exit with nobody ever having connected. `--console-wait-ms`
+  makes that budget configurable (0 = wait with no timeout at all) -
+  UHP.Desktop always passes 0, confirmed directly: 20/20 isolated runs
+  with a client connecting 3s late lost the guest's entire output before
+  this, 0/20 after. `make console-wait-late-client-test` is the
+  regression test for this specifically.
 - Every Browse dialog in both editors (Kernel/Initramfs/Elf/Efi/Disk/
   Cdrom/Firmware/UEFI code+vars in Developer; Iso/Disk in Classic; Add
   existing disk on the Storage page) now defaults to "All files" rather

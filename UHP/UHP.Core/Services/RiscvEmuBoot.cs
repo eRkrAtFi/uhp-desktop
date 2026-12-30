@@ -73,6 +73,18 @@ public static class RiscvEmuBoot
         // config field for this (unlike --gdb's Debug.GdbEnabled) - every
         // RiscvEmu VM gets one, always.
         args.Add("--console-port"); args.Add(consolePort.ToString());
+        // #72 triage (2026-12-30): riscv-emu's own default wait for a first
+        // client (2000ms, consolesock.c) is not always enough even for a
+        // well-behaved caller - confirmed directly on a loaded CI runner.
+        // UHP always connects right after launching this process
+        // (ConnectConsoleSocketWithRetryAsync, already running by the time
+        // this returns) and has its own independent, generous retry/give-up
+        // budget (StartupRetryAttempts x StartupRetryDelayMs, 30s) with an
+        // explicit process.Kill() if that's ever exhausted - so there is no
+        // risk of an orphaned process waiting forever with nobody ever
+        // going to connect; 0 here just removes riscv-emu's own, separate,
+        // shorter timeout from the picture entirely.
+        args.Add("--console-wait-ms"); args.Add("0");
         if (vm.Platform.MemoryMB > 0) { args.Add("--mem"); args.Add(((ulong)vm.Platform.MemoryMB * 1024UL * 1024UL).ToString()); }
         if (gdbPort.HasValue)
         {

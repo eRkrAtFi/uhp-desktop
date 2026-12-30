@@ -197,6 +197,13 @@ console-exit-race-test: $(BIN) examples/baremetal-hello/hello.elf
 console-supersede-test: $(BIN) examples/console-stream/stream.elf
 	python3 scripts/console-supersede-test.py
 
+# #72 triage (2026-12-30), regression test for --console-wait-ms: a
+# fast-exiting guest must not lose its own output just because the one
+# client that was ever going to connect took a while to actually do it -
+# see scripts/console-wait-late-client-test.py's own top comment.
+console-wait-late-client-test: $(BIN) examples/baremetal-hello/hello.elf
+	python3 scripts/console-wait-late-client-test.py
+
 # Phase 6's virtio-blk differential test: unlike every other test here, it
 # is C, not assembly - a virtqueue's descriptor/avail/used ring layout is
 # tedious and error-prone to build by hand in asm, so tests/virtio_start.S
@@ -340,7 +347,7 @@ burst-test: $(BIN)
 # of this. gdb-test is (its own longest leg, attach-spin, is ~1-2s, not
 # minutes) - see its own comment for why it is included despite its own
 # conditional skip.
-test-all: compare virtio-compare integration-compare baremetal-compare gdb-test console-socket-test console-exit-race-test console-supersede-test
+test-all: compare virtio-compare integration-compare baremetal-compare gdb-test console-socket-test console-exit-race-test console-supersede-test console-wait-late-client-test
 	@echo "unit + differential + integration: all passed"
 
 clean:

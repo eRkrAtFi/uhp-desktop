@@ -52,12 +52,33 @@
  * ring buffer already tolerates, losing the race for the FIRST connect
  * loses that guest's entire output for good: the ring buffer's own
  * memory dies with the process, nothing left to replay to anyone.
- * Bounded (CONSOLE_CONNECT_WAIT_MS), not indefinite - an ad-hoc manual
+ *
+ * Bounded by default (CONSOLE_CONNECT_WAIT_MS, 2000ms) - an ad-hoc manual
  * run with no client ever coming still has to start eventually, same
  * "just needs a moment, not a promise" budget this project's own
- * client-side startup retries already use elsewhere (~2s), not
- * --gdb-wait's open-ended "a human has to physically attach a debugger"
- * wait.
+ * client-side startup retries already use elsewhere (~2s). --console-wait-ms
+ * (main.c) overrides that default per invocation, with 0 meaning wait
+ * with NO timeout at all - the caller that actually launched this
+ * process and intends to connect to it is the one who should decide how
+ * long "a moment" is allowed to be, not a value hardcoded here.
+ *
+ * #72 triage (2026-12-30): confirmed directly that the hardcoded default
+ * alone is not always enough even for a well-behaved caller - a slower-
+ * than-usual CI runner (GitHub Actions Windows, antivirus-scanning a
+ * freshly built .exe is a known cause of exactly this kind of delay)
+ * made a test's own first connection attempt land after this budget had
+ * already expired; with a near-instant-halting guest, the whole process
+ * had already run to completion and exited by then, with nothing left
+ * listening for the other 8 of the test's own 10-second retry window.
+ * Reproduced deterministically (not just as a rare flake) by forcing a
+ * connection attempt 3s after process start with no override in effect:
+ * 10/10 runs failed to connect at all. UHP.Desktop now always passes
+ * --console-wait-ms 0 (RiscvEmuBoot.Build) - unlike QEMU's own -S + cont,
+ * there is no separate "resume" step to forget to send: this just waits
+ * for the one connection UHP's own ConnectConsoleSocketWithRetryAsync is
+ * already about to make, for as long as that takes, same as --gdb-wait's
+ * own "a human has to physically attach a debugger" wait already does
+ * for a human debugger instead of an automated caller.
  */
 /* nanosleep/struct timespec are POSIX.1-2001 (XPG realtime extension,
  * _POSIX_C_SOURCE >= 199309L) - not guaranteed visible under this
@@ -388,17 +409,30 @@ void consolesock_output(Machine *m, int ch)
  * the one exception to "never waits." Called exactly once, from
  * main.c, before the guest's own instruction loop starts - returns
  * immediately once a client has connected (the common case, usually
- * within a few milliseconds of this process starting), or after
- * CONSOLE_CONNECT_WAIT_MS if nobody ever does (an ad-hoc manual run
- * with --console-port but no client - not an error, just means this
- * guest's own console output falls back to being ring-buffer-only
- * until something does eventually connect). */
-void consolesock_wait_for_client(Machine *m)
+ * within a few milliseconds of this process starting).
+ *
+ * wait_ms < 0 means "use the compiled-in default" (CONSOLE_CONNECT_WAIT_MS,
+ * 2000ms - an ad-hoc manual run with --console-port but no client is not
+ * an error, just means this guest's own console falls back to being
+ * ring-buffer-only until something does eventually connect); wait_ms == 0
+ * means wait with no timeout at all, until a client actually connects;
+ * any other value is that many milliseconds instead of the compiled-in
+ * default. See --console-wait-ms (main.c) and this file's own top
+ * comment for why a caller needs to be able to override this at all. */
+void consolesock_wait_for_client(Machine *m, int wait_ms)
 {
     ConsoleSock *cs = (ConsoleSock *)m->console_sock;
     int waited;
     if (!cs) return;
-    for (waited = 0; waited < CONSOLE_CONNECT_WAIT_MS; waited += CONSOLE_CONNECT_POLL_MS) {
+    if (wait_ms < 0) wait_ms = CONSOLE_CONNECT_WAIT_MS;
+    if (wait_ms == 0) {
+        for (;;) {
+            consolesock_poll(m);
+            if (cs->client_sock != INVALID_SOCKET) return;
+            sleep_ms(CONSOLE_CONNECT_POLL_MS);
+        }
+    }
+    for (waited = 0; waited < wait_ms; waited += CONSOLE_CONNECT_POLL_MS) {
         consolesock_poll(m);
         if (cs->client_sock != INVALID_SOCKET) return;
         sleep_ms(CONSOLE_CONNECT_POLL_MS);
