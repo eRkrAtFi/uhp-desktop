@@ -233,15 +233,44 @@ if (-not $versionFinished) {
 }
 Write-Host "riscv-emu.exe --version: $($riscvEmuVersionOutput.Trim())" -ForegroundColor Green
 
-if (-not $AllowDirty) {
+# Computed unconditionally (not just under -not $AllowDirty like the throw
+# below) - the "refresh publish\riscv-emu" step further down needs this
+# same value regardless of $AllowDirty, to print what it found even when
+# not treating a mismatch as fatal.
+$headShortRiscv = (git rev-parse --short HEAD).Trim()
+if ((-not $AllowDirty) -and ($riscvEmuVersionOutput -notmatch [regex]::Escape($headShortRiscv))) {
     # Same guarantee, and same reasoning, as the UHP.Desktop.exe
     # version/HEAD check further below - checked here too since
     # riscv-emu.exe is built from a completely separate toolchain
     # (gcc/make, not dotnet publish) with no shared code path with that
     # later check at all.
-    $headShortRiscv = (git rev-parse --short HEAD).Trim()
-    if ($riscvEmuVersionOutput -notmatch [regex]::Escape($headShortRiscv)) {
-        throw "riscv-emu.exe --version reports '$($riscvEmuVersionOutput.Trim())', which does not contain the current branch HEAD ('$headShortRiscv') - a stale or out-of-tree riscv-emu.exe would otherwise be used for SelfTest's own differential checks without anyone noticing."
+    throw "riscv-emu.exe --version reports '$($riscvEmuVersionOutput.Trim())', which does not contain the current branch HEAD ('$headShortRiscv') - a stale or out-of-tree riscv-emu.exe would otherwise be used for SelfTest's own differential checks without anyone noticing."
+}
+
+# #72 triage (2026-12-30): publish\riscv-emu only exists locally once
+# package-portable.ps1 has been run here at some point - but once it does,
+# AppSettings.DefaultRiscvEmuDir picks it by default for any brand-new
+# settings.json (a portable install, or this machine's own first-run
+# isolated test data dirs), and RiscvEmuLocator.LooksLikeRiscvEmuDir only
+# checks that riscv-emu.exe/boot\firmware.bin exist there, never their
+# version - so a copy made once and never refreshed drifts behind main
+# with nothing ever noticing. Confirmed directly: this machine's own
+# publish\riscv-emu\riscv-emu.exe was still a build from 2026-11-27, before
+# #84 added --console-port, and a UHP.Desktop test instance pointed at it
+# failed immediately ("unknown option --console-port") - see
+# vision/NEXT.md's own note on this. Refreshed here, from the same
+# riscv-emu.exe just built and version-checked above, every finish.ps1 run
+# - never creates publish\riscv-emu itself if it does not already exist,
+# that opt-in stays package-portable.ps1's own job.
+$publishRiscvEmuDir = Join-Path $PSScriptRoot "publish\riscv-emu"
+if (Test-Path $publishRiscvEmuDir) {
+    Write-Host "`n=== Refresh bundled riscv-emu (publish\riscv-emu) ===" -ForegroundColor Cyan
+    . (Join-Path $PSScriptRoot "scripts\riscv-emu-bundle.ps1")
+    Copy-RiscvEmuBundle -SourceDir $riscvEmuDirResolved -DestDir $publishRiscvEmuDir | Out-Null
+    $publishRiscvEmuVersionOutput = Get-RiscvEmuVersionOutput -ExePath (Join-Path $publishRiscvEmuDir "riscv-emu.exe")
+    Write-Host "publish\riscv-emu\riscv-emu.exe --version: $publishRiscvEmuVersionOutput" -ForegroundColor Green
+    if ((-not $AllowDirty) -and ($publishRiscvEmuVersionOutput -notmatch [regex]::Escape($headShortRiscv))) {
+        throw "publish\riscv-emu\riscv-emu.exe --version reports '$publishRiscvEmuVersionOutput' after refreshing it from the build just verified above, which does not contain the current branch HEAD ('$headShortRiscv') - investigate before trusting this bundled copy; the refresh above should have made this impossible."
     }
 }
 

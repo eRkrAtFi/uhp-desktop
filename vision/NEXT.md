@@ -1878,3 +1878,45 @@ column, always 0), and removing it would also remove the one place a
 future genuinely-quarantined check would plug into without reinventing the
 mechanism - consistent with the intent the original removal comment
 already recorded. No code change from this finding.
+
+## Resolved (2026-12-30, #72 triage): stale `publish\riscv-emu\riscv-emu.exe` going unnoticed
+
+Found while manually testing `fix/consolesock-graceful-close-on-exit`
+(#87) in a real, isolated UHP.Desktop instance: a brand-new Environment
+picked up `UHP\publish\riscv-emu\riscv-emu.exe` by default
+(`AppSettings.DefaultRiscvEmuDir`) and failed immediately with "unknown
+option --console-port" - that copy was a build from 2026-11-27, from
+before #84 added `--console-port` at all. Root cause: `finish.ps1`
+rebuilds+version-checks `riscv-emu.exe` only inside the `riscv-emu/`
+checkout itself; only `package-portable.ps1` ever wrote
+`publish\riscv-emu\riscv-emu.exe`, and nothing ever re-ran it locally
+after the one time someone did, so it silently drifted behind `main`.
+The release zip (`release.yml`) was never affected - it always builds
+riscv-emu fresh on a clean CI checkout before bundling.
+
+**Fixed** in `fix/refresh-bundled-riscv-emu`: `finish.ps1` now refreshes
+`publish\riscv-emu` from the same `riscv-emu.exe` it just built and
+version-checked, every run, if that folder already exists locally (never
+creates it - that stays `package-portable.ps1`'s own opt-in step), and
+verifies the refreshed copy's own `--version` again afterward. The copy
+logic itself was pulled out of `package-portable.ps1` into a new shared
+`scripts/riscv-emu-bundle.ps1`, dot-sourced by both, instead of
+duplicating it. Also refuses (throws, kills nothing) if the bundled
+`riscv-emu.exe` is currently backing a running guest - since #84/#87, a
+riscv-emu guest can keep running fully detached from UHP, and overwriting
+a running .exe's on-disk bytes would desync the file from what is
+actually executing without any error at all.
+
+**Idea, not implemented**: `RiscvEmuLocator.LooksLikeRiscvEmuDir` (and
+its QEMU equivalent) only check that the expected files exist, never
+their version - `finish.ps1`'s own fix above only helps the one bundled
+copy it knows to look at (`publish\riscv-emu`), not a `RiscvEmuDir`
+pointed anywhere else (a different portable install, a stale manual
+checkout). A warning on the Engines page when a located/configured
+engine's own reported version looks suspicious (can't build a kernel/host
+build, or EngineId's own version check fails some other way) would catch
+this class of problem at run time instead of relying on every local dev
+environment staying disciplined about re-running a packaging script.
+Deferred - no concrete design yet (what counts as "suspicious" without a
+good notion of "expected version" at runtime is the open question), and
+not blocking anything today.
