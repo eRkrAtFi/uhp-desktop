@@ -2076,6 +2076,208 @@ Console.WriteLine("\n--- EnvironmentMigration.MigrateV2ToV3/MigrateV3ToV4 / IsFr
     Check(newerSchemaSvc.IsReadOnlyNewerSchema(v5Env), false, "VmService.IsReadOnlyNewerSchema is False for an ordinary, current-schema config");
 }
 
+Console.WriteLine("\n--- #71: a real on-disk fixture for every schema version ever shipped (v1-v5) opens, saves, reloads identically, and is never quarantined ---");
+// Unlike the individual migration-step tests above (which build an
+// in-memory EnvironmentConfig and call one MigrateVxToVx+1 directly),
+// every fixture below is the literal JSON text a real build of that
+// version would have written - only the properties that version's own
+// EnvironmentConfig actually had, nothing from a later version leaked
+// in. v2-v5 did not exist as real on-disk fixtures anywhere in this
+// file before this test; only v1 and the pre-v1 flat shape did (see
+// the "riscv-emu VM saved before MemoryMB existed" and
+// "MigrateV1ToV2" tests above). A single LoadAll() loads all five at
+// once, the same way a real vms\ folder accumulates Environments saved
+// across several app versions.
+{
+    var store = new EnvironmentStore();
+    var v1Id = $"selftest-fixture-v1-{Guid.NewGuid():N}";
+    var v2Id = $"selftest-fixture-v2-{Guid.NewGuid():N}";
+    var v3Id = $"selftest-fixture-v3-{Guid.NewGuid():N}";
+    var v4Id = $"selftest-fixture-v4-{Guid.NewGuid():N}";
+    var v5Id = $"selftest-fixture-v5-{Guid.NewGuid():N}";
+
+    // v1: the original Environment/Platform/Workload/Debug split -
+    // Workload has no KernelPath/InitrdPath/KernelCmdline/EfiAppPath,
+    // EnvironmentConfig has no EditorKind, Firmware has no UEFI/
+    // ManualOverride fields at all. QEMU's own -kernel/-initrd/-append
+    // still live in ExtraArgs here (the only place they could, before
+    // v2) - loading this also exercises the v1-to-v2 extraction as
+    // part of the same end-to-end pipeline a real upgrade goes through.
+    var v1Json = $$"""
+    {
+      "Id": "{{v1Id}}",
+      "Name": "selftest-fixture-v1",
+      "EngineId": "Qemu",
+      "Platform": { "Architecture": "x86_64", "MachineType": "", "CpuCores": 2, "MemoryMB": 2048, "Accelerator": "tcg", "NetworkMode": "user" },
+      "Firmware": { "FirmwarePath": "" },
+      "Workload": { "DiskPath": "", "CdromPath": "", "BootOrder": "c", "ExtraArgs": "-kernel k.bin -initrd i.img -append \"console=ttyS0\"", "ShutdownCommand": "poweroff" },
+      "Debug": { "Display": "gtk", "EnterSends": "CR" },
+      "CreatedUtc": "2025-01-01T00:00:00Z",
+      "SchemaVersion": 1
+    }
+    """;
+
+    // v2 (v0.4.1): KernelPath/InitrdPath/KernelCmdline are now real
+    // fields - a genuine v2 file already has them extracted, ExtraArgs
+    // left clean. Still no UEFI/EditorKind/ManualOverride.
+    var v2Json = $$"""
+    {
+      "Id": "{{v2Id}}",
+      "Name": "selftest-fixture-v2",
+      "EngineId": "RiscvEmu",
+      "Platform": { "Architecture": "riscv64", "MachineType": "", "CpuCores": 1, "MemoryMB": 512, "Accelerator": "tcg", "NetworkMode": "user" },
+      "Firmware": { "FirmwarePath": "" },
+      "Workload": { "DiskPath": "disk.img", "CdromPath": "", "KernelPath": "Image", "InitrdPath": "initramfs.cpio.gz", "BootOrder": "c", "KernelCmdline": "loglevel=8", "ExtraArgs": "", "ShutdownCommand": "poweroff" },
+      "Debug": { "Display": "gtk", "EnterSends": "CR" },
+      "CreatedUtc": "2025-03-01T00:00:00Z",
+      "SchemaVersion": 2
+    }
+    """;
+
+    // v3 (UEFI development, roadmap item 4): Firmware.UefiProfile/
+    // UefiCodePath/UefiVarsTemplatePath and Workload.EfiAppPath exist
+    // now. Still no EditorKind/ManualOverride. No JsonStringEnumConverter
+    // is registered anywhere in this app - WorkloadKind/EditorKind are
+    // always plain integers on disk (declaration order: WorkloadKind 0 =
+    // LinuxKernel, 1 = BareMetalElf, 2 = UefiApplication; EditorKind 0 =
+    // Classic, 1 = Developer), never the enum member's name as a string.
+    var v3Json = $$"""
+    {
+      "Id": "{{v3Id}}",
+      "Name": "selftest-fixture-v3",
+      "EngineId": "Qemu",
+      "Platform": { "Architecture": "x86_64", "MachineType": "q35", "CpuCores": 4, "MemoryMB": 4096, "Accelerator": "tcg", "NetworkMode": "user" },
+      "Firmware": { "FirmwarePath": "", "UefiProfile": "OVMF", "UefiCodePath": "C:\\ovmf\\code.fd", "UefiVarsTemplatePath": "C:\\ovmf\\vars.fd" },
+      "Workload": { "Kind": 2, "DiskPath": "", "CdromPath": "", "BootOrder": "c", "ExtraArgs": "", "ShutdownCommand": "poweroff", "EfiAppPath": "EFI\\BOOT\\BOOTX64.EFI" },
+      "Debug": { "Display": "gtk", "EnterSends": "CR" },
+      "CreatedUtc": "2025-06-01T00:00:00Z",
+      "SchemaVersion": 3
+    }
+    """;
+
+    // v4 (UX-2 PR 4, New Environment type picker): EditorKind exists
+    // now - Classic here (the v5 fixture below covers Developer), to
+    // prove migration never overwrites a value already on disk (only
+    // a PRE-v4 file with no EditorKind at all gets defaulted).
+    var v4Json = $$"""
+    {
+      "Id": "{{v4Id}}",
+      "Name": "selftest-fixture-v4",
+      "EngineId": "Qemu",
+      "EditorKind": 0,
+      "Platform": { "Architecture": "x86_64", "MachineType": "", "CpuCores": 2, "MemoryMB": 2048, "Accelerator": "whpx", "NetworkMode": "user" },
+      "Firmware": { "FirmwarePath": "" },
+      "Workload": { "Kind": 0, "DiskPath": "disk.qcow2", "CdromPath": "install.iso", "BootOrder": "cd", "ExtraArgs": "", "ShutdownCommand": "poweroff" },
+      "Debug": { "Display": "gtk", "EnterSends": "CR" },
+      "CreatedUtc": "2025-09-01T00:00:00Z",
+      "SchemaVersion": 4
+    }
+    """;
+
+    // v5 (UX-2 PR 4 follow-up): Firmware.ManualOverride exists now -
+    // explicitly true here, on a Bare-metal ELF Environment, so this
+    // is also the one fixture at exactly CurrentSchemaVersion (every
+    // field a current build would itself write).
+    var v5Json = $$"""
+    {
+      "Id": "{{v5Id}}",
+      "Name": "selftest-fixture-v5",
+      "EngineId": "Qemu",
+      "EditorKind": 1,
+      "Platform": { "Architecture": "x86_64", "MachineType": "q35", "CpuCores": 1, "MemoryMB": 256, "Accelerator": "tcg", "NetworkMode": "none" },
+      "Firmware": { "FirmwarePath": "C:\\firmware\\custom.rom", "UefiProfile": "", "UefiCodePath": "", "UefiVarsTemplatePath": "", "ManualOverride": true },
+      "Workload": { "Kind": 1, "DiskPath": "", "CdromPath": "", "BootOrder": "c", "ExtraArgs": "", "ShutdownCommand": "poweroff", "ElfPath": "C:\\images\\attack-spin.elf" },
+      "Debug": { "Display": "gtk", "EnterSends": "CR", "GdbEnabled": false, "GdbPort": 0, "GdbWaitForDebugger": false },
+      "CreatedUtc": "2025-12-19T00:00:00Z",
+      "SchemaVersion": 5
+    }
+    """;
+
+    var fixtures = new[]
+    {
+        (Id: v1Id, Json: v1Json, Version: 1),
+        (Id: v2Id, Json: v2Json, Version: 2),
+        (Id: v3Id, Json: v3Json, Version: 3),
+        (Id: v4Id, Json: v4Json, Version: 4),
+        (Id: v5Id, Json: v5Json, Version: 5),
+    };
+    var fixturePaths = fixtures.ToDictionary(f => f.Id, f => Path.Combine(AppPaths.VmsDir, f.Id + ".json"));
+    var corruptIds = fixtures.ToDictionary(f => f.Id, f => $"{f.Id}-corrupt");
+    var corruptPaths = corruptIds.ToDictionary(kv => kv.Key, kv => Path.Combine(AppPaths.VmsDir, kv.Value + ".json"));
+
+    try
+    {
+        Directory.CreateDirectory(AppPaths.VmsDir);
+        foreach (var f in fixtures)
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(f.Json);
+            Check(EnvironmentMigration.LooksLikeNewShapeMissingSchemaVersion(doc.RootElement), false,
+                $"v{f.Version} fixture: a real file always has SchemaVersion, so the corrupt-file heuristic never flags it");
+            File.WriteAllText(fixturePaths[f.Id], f.Json);
+
+            // The corrupted sibling: this exact fixture, minus only its
+            // own SchemaVersion property - what a half-written/hand-
+            // edited file of the SAME version would look like. Proves
+            // the heuristic tells "genuinely corrupt" apart from "an
+            // older, valid schema version" for every version in this
+            // set, not just the single current-shape case the older
+            // fix/migration-quarantine test above already covered.
+            var corruptNode = System.Text.Json.Nodes.JsonNode.Parse(f.Json)!.AsObject();
+            corruptNode.Remove(nameof(EnvironmentConfig.SchemaVersion));
+            var corruptJson = corruptNode.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+            using var corruptDoc = System.Text.Json.JsonDocument.Parse(corruptJson);
+            Check(EnvironmentMigration.LooksLikeNewShapeMissingSchemaVersion(corruptDoc.RootElement), true,
+                $"v{f.Version} fixture with SchemaVersion stripped: now correctly flagged as corrupt (new shape, no SchemaVersion)");
+            File.WriteAllText(corruptPaths[f.Id], corruptJson);
+        }
+
+        var loaded = store.LoadAll();
+        foreach (var f in fixtures)
+        {
+            var env = loaded.FirstOrDefault(v => v.Id == f.Id);
+            Check(env != null, true, $"v{f.Version} fixture loaded");
+            Check(env?.SchemaVersion == EnvironmentMigration.CurrentSchemaVersion, true, $"v{f.Version} fixture migrated to current SchemaVersion", $" (actual: {env?.SchemaVersion})");
+            Check(store.LastQuarantinedFiles.Contains(fixturePaths[f.Id]), false, $"v{f.Version} fixture itself was NOT quarantined");
+            Check(store.LastQuarantinedFiles.Contains(corruptPaths[f.Id]), true, $"v{f.Version} fixture's corrupted sibling WAS quarantined");
+            Check(loaded.Any(v => v.Id == corruptIds[f.Id]), false, $"v{f.Version} fixture's corrupted sibling was not loaded as a usable Environment");
+        }
+
+        var v1Env = loaded.First(v => v.Id == v1Id);
+        Check(v1Env.Workload.KernelPath == "k.bin" && v1Env.Workload.InitrdPath == "i.img" && v1Env.Workload.KernelCmdline == "console=ttyS0" && v1Env.Workload.ExtraArgs == "",
+            true, "v1 fixture: -kernel/-initrd/-append correctly extracted out of ExtraArgs by the same pipeline a real upgrade goes through");
+        var v4Env = loaded.First(v => v.Id == v4Id);
+        Check(v4Env.EditorKind == EditorKind.Classic, true, "v4 fixture: EditorKind=Classic already on disk is preserved, not overwritten to the pre-v4 default (Developer)");
+        var v5Env = loaded.First(v => v.Id == v5Id);
+        Check(v5Env.Firmware.ManualOverride, true, "v5 fixture: ManualOverride=true already on disk is preserved");
+
+        // Round-trip: Save what LoadAll just produced, reload, and
+        // confirm every fixture comes back byte-for-byte identical
+        // (via each one's own canonical JSON) - not just "didn't
+        // throw." This is what actually proves "opens, saves, and
+        // reloads" for the full v1-v5 fixture set, not only that the
+        // migration step itself ran once.
+        foreach (var f in fixtures)
+            store.Save(loaded.First(v => v.Id == f.Id));
+        var reloaded = store.LoadAll();
+        var jsonOptions = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+        foreach (var f in fixtures)
+        {
+            var before = System.Text.Json.JsonSerializer.Serialize(loaded.First(v => v.Id == f.Id), jsonOptions);
+            var after = System.Text.Json.JsonSerializer.Serialize(reloaded.First(v => v.Id == f.Id), jsonOptions);
+            Check(after == before, true, $"v{f.Version} fixture: Save then LoadAll again round-trips identically, no drift");
+            Check(store.LastQuarantinedFiles.Contains(fixturePaths[f.Id]), false, $"v{f.Version} fixture: still not quarantined after the round-trip");
+        }
+    }
+    finally
+    {
+        foreach (var path in fixturePaths.Values) { try { File.Delete(path); } catch { } }
+        foreach (var path in corruptPaths.Values) { try { File.Delete(path); } catch { } }
+        foreach (var path in corruptPaths.Values) { try { File.Delete(path + ".bak"); } catch { } }
+        foreach (var id in fixtures.Select(f => f.Id))
+            try { File.Delete(Path.Combine(AppPaths.VmsMigrationBackupDir, id + ".json")); } catch { }
+    }
+}
+
 Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md roadmap item 2's own schema-driven editor needs each field's Validate/Required to actually work) ---");
 {
     IVmService schemaService = new VmService();
