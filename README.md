@@ -41,7 +41,10 @@ specific bug in the old pipe: a bare CR/LF byte never reached the
 guest at all - harmless for a Linux guest's own tty, fatal for a UEFI
 Shell), with a graceful Shut Down that waits for the guest to exit on
 its own, and a QEMU Environment's console reconnecting after this app
-restarts, not just its QMP channel; live
+restarts, not just its QMP channel (confirmed the reattached socket
+actually has to be accepted by QEMU's own event loop, not just have
+its TCP handshake finish, before the first input sent after a
+reattach is trusted to arrive); live
 CPU/memory stats; a portable, no-installer release build; a second
 launch for the same data folder brings the running instance's window
 forward instead of starting a second copy; a hung QMP channel (QEMU

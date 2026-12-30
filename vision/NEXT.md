@@ -575,6 +575,17 @@ clear, fast failure instead of an indefinite hang.
 plan** (`fix/selftest-flakes-and-stop-detection`) - the bounded
 timeout + loud repeated warning described above, nothing more.
 
+**Resolved, 2026-12-30, PR (d).** The old `while (true) { await
+Task.Delay(1000); }` is now a 60s bounded wait (generous for
+`verify-job-object-kill.ps1`'s own intended use, which force-kills
+this process within a second or two of reading the PID file written
+just above) with a loud, repeated `Console.WriteLine` every 5s
+(countdown + a pointer to this file) instead of one line scrolled past
+once. If the 60s elapses without being force-killed from outside, a
+new `Check(false, ...)` call fails that specific check loudly - naming
+exactly what happened - instead of hanging the whole run forever, then
+falls through to this scenario's own normal cleanup.
+
 ## Known issue: WebView2CompositionControl tried and reverted - no measurable benefit once Console moved out of the ScrollViewer
 
 UX-1 tried swapping `TerminalControl.xaml`'s `wv2:WebView2` for
@@ -1774,6 +1785,25 @@ the suspected `TryReattach`-to-first-`SendInput` race first; apply a
 bounded wait/retry after reconnect before the first `SendInput` if the
 repro confirms it, otherwise record "not reproduced" explicitly as
 this item's own closing note, same as the UART-matching flake above.
+
+**Resolved, 2026-12-30, PR (d)** (`fix/selftest-flakes-and-stop-
+detection`) - the suspected race is real: `TryReattach`'s own console
+`TcpClient.Connect` only proves the three-way TCP handshake finished,
+not that QEMU's event loop has actually called `accept()` on it and
+wired the fd into the `consolesock` chardev's read/write path yet -
+`VmProcessManager.StartAsync`'s own equivalent console-connect already
+polls `query-chardev`'s "connected" flag over QMP before ever resuming
+the guest; `TryReattach` never did the same check. Fixed by adding the
+identical bounded (up to 1s, 10x100ms) QMP poll to `TryReattach` right
+after its own console `Connect` succeeds. Not reproduced again in this
+session's own testing (the original flake was a true one-off, ~1 in
+~870 runs) - this run's own `UHP.SelfTest` (with `UHP/fetch-ovmf.ps1`
+run so the UEFI scenarios are no longer skipped) exercised this exact
+scenario cleanly 4 times in a row (3 standalone SelfTest runs plus
+`finish.ps1`'s own), consistent with "fixes a real, narrow race" rather
+than "coincidence." The fix is kept regardless, since it closes a real,
+demonstrated gap in `TryReattach`'s own reasoning, independent of
+whether the original flake would have recurred on its own.
 
 ## Open item: while running, guest state (QMP) shows twice on the Summary tab
 

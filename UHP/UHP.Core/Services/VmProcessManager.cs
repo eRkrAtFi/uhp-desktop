@@ -1342,6 +1342,45 @@ public class VmProcessManager : IEngine
             }
         }
 
+        // #72 triage (2026-12-30, PR (d)): a client-side TCP Connect
+        // succeeding (the check above) only proves the three-way
+        // handshake finished - it does NOT prove QEMU's own event loop
+        // has called accept() on it yet and wired the fd into this
+        // chardev's actual read/write path. StartAsync's own equivalent
+        // connect (a few lines up in this same file) already knows this
+        // and polls query-chardev's own "connected" flag before ever
+        // resuming the guest - TryReattach never did the same check, and
+        // a caller sending input immediately after a successful
+        // TryReattach (same tight sequence UHP.SelfTest's own UEFI Shell
+        // reattach scenario uses) could race QEMU's own accept() and see
+        // nothing come back (vision/NEXT.md's own "UEFI Shell console-
+        // reattach SelfTest check" flake, 2026-12-29). Short, bounded,
+        // blocking like the Connect above (not the Start-time 30s budget -
+        // this is an already-running process reattaching, not a listener
+        // that might still be opening) - not fatal if it never confirms,
+        // same reasoning as the Connect itself failing.
+        if (consoleClient != null && state.QmpPort is { } qmpPortForConsoleCheck)
+        {
+            var qmp = new QmpClient();
+            try
+            {
+                qmp.ConnectAsync(qmpPortForConsoleCheck).Wait(TimeSpan.FromSeconds(2));
+                for (var attempt = 0; attempt < 10; attempt++)
+                {
+                    if (qmp.IsChardevConnectedAsync("consolesock").GetAwaiter().GetResult()) break;
+                    Thread.Sleep(100);
+                }
+            }
+            catch (Exception)
+            {
+                // Same reasoning as the console Connect's own catch above.
+            }
+            finally
+            {
+                try { qmp.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2)); } catch (Exception) { }
+            }
+        }
+
         var running = new RunningVm
         {
             Process = process,
