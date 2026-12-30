@@ -199,6 +199,22 @@ locale) - quote it as it actually is, do not translate the fact away.
   element's own `BoundingRectangle` against the window's, can report
   success for a control a person running the real app could never
   actually see or click.
+- Prefer verifying without putting any window on the user's own
+  screen at all: a `UHP.SelfTest` check, a direct API/library call
+  (e.g. `PathMatchSpecEx` from `shlwapi.dll` to check a file-dialog
+  filter pattern the same way Windows itself matches it, instead of
+  opening the real dialog to look at it), or Windows UI Automation
+  driving an already-open window without stealing focus. Only fall
+  back to an actual window on the user's screen (Windows Explorer, an
+  `OpenFileDialog`, a test `UHP.Desktop` instance) when nothing
+  window-less can answer the question - always announced to the user
+  beforehand, kept small (never maximized/full-screen), and closed
+  again immediately once the check is done. Confirmed directly
+  (2026-12-30): repeatedly opening and maximizing real file-open
+  dialogs on the user's own screen while verifying a Browse-filter fix
+  got in the way of their own concurrent work on the same machine -
+  the same filter-matching question was answerable from `UHP.SelfTest`
+  via `PathMatchSpecEx` without ever showing a window at all.
 - Tell the user before launching a test instance - do not just do it
   silently mid-turn.
 - Always point the test run at a throwaway `UHP_DATA_DIR` (a temp

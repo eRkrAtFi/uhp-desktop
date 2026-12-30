@@ -2390,6 +2390,28 @@ Console.WriteLine("\n--- #71: a real on-disk fixture for every schema version ev
     }
 }
 
+Console.WriteLine("\n--- Browse-filter fix: Kernel/Initramfs filter patterns match extensionless real-world names (PathMatchSpecEx, no dialog window needed) ---");
+{
+    // Same two patterns as DeveloperEditor.xaml.cs's own Kernel/Initramfs
+    // Browse filters - kept as literal copies here (not a shared constant)
+    // since a drift between this check and the real filter string is
+    // exactly the kind of thing that should fail loudly rather than
+    // silently test itself out of relevance.
+    const string kernelPattern = "*.bin;*.elf;vmlinuz*;*.img;Image;bzImage;zImage;uImage;KernelImage";
+    const string initramfsPattern = "*.cpio.gz;*.cpio;*.img;*.gz;initramfs;initrd";
+
+    Check(FileFilterMatching.Matches("KernelImage", kernelPattern), true, "Kernel filter matches 'KernelImage' (this project's own riscv-emu/boot convention)");
+    Check(FileFilterMatching.Matches("Image", kernelPattern), true, "Kernel filter matches 'Image' (real-world extensionless kernel name)");
+    Check(FileFilterMatching.Matches("bzImage", kernelPattern), true, "Kernel filter matches 'bzImage'");
+    Check(FileFilterMatching.Matches("vmlinuz-6.1", kernelPattern), true, "Kernel filter matches 'vmlinuz-6.1' (vmlinuz* wildcard)");
+    Check(FileFilterMatching.Matches("hello.elf", kernelPattern), true, "Kernel filter matches 'hello.elf' (*.elf)");
+    Check(FileFilterMatching.Matches("initramfs.cpio.gz", kernelPattern), false, "Kernel filter does NOT match 'initramfs.cpio.gz' (belongs under Initramfs, not Kernel)");
+
+    Check(FileFilterMatching.Matches("initramfs.cpio.gz", initramfsPattern), true, "Initramfs filter matches 'initramfs.cpio.gz' (*.cpio.gz)");
+    Check(FileFilterMatching.Matches("KernelImage", initramfsPattern), false, "Initramfs filter does NOT match 'KernelImage' (belongs under Kernel, not Initramfs)");
+    Check(FileFilterMatching.Matches("hello.elf", initramfsPattern), false, "Initramfs filter does NOT match 'hello.elf'");
+}
+
 Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md roadmap item 2's own schema-driven editor needs each field's Validate/Required to actually work) ---");
 {
     IVmService schemaService = new VmService();

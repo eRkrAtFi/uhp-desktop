@@ -442,14 +442,31 @@ public partial class DeveloperEditor : UserControl
 
     private static void BrowseInto(TextBox box, string filter)
     {
-        var dialog = new OpenFileDialog { Filter = filter, FileName = box.Text };
+        // FilterIndex = 2 ("All files", every filter string here has it as
+        // its own second group) is a best-effort default, not a guarantee:
+        // Microsoft.Win32.OpenFileDialog's modern IFileOpenDialog backing
+        // persists the LAST filter a person actually picked for a given
+        // filter-string shape, in the registry, across runs of the app -
+        // which can silently override this constructor's own FilterIndex
+        // on a later open. Confirmed directly: FilterIndex = 2 alone looked
+        // correct in one isolated manual test, then still showed the
+        // Kernel filter - not "All files" - on a later run. The Kernel/
+        // Initramfs filters below additionally list real extensionless
+        // names directly, so the extension-restricted group matches them
+        // too regardless of which group the OS actually shows.
+        var dialog = new OpenFileDialog { Filter = filter, FilterIndex = 2, FileName = box.Text };
         if (dialog.ShowDialog() == true) box.Text = dialog.FileName;
     }
 
     private void ElfBrowseButton_Click(object sender, RoutedEventArgs e) => BrowseInto(ElfPathBox, "ELF files (*.elf)|*.elf|All files (*.*)|*.*");
     private void EfiBrowseButton_Click(object sender, RoutedEventArgs e) => BrowseInto(EfiPathBox, "EFI applications (*.efi)|*.efi|All files (*.*)|*.*");
-    private void KernelBrowseButton_Click(object sender, RoutedEventArgs e) => BrowseInto(KernelPathBox, "Kernel image (*.bin;*.elf;vmlinuz*;*.img;Image)|*.bin;*.elf;vmlinuz*;*.img;Image|All files (*.*)|*.*");
-    private void InitrdBrowseButton_Click(object sender, RoutedEventArgs e) => BrowseInto(InitrdPathBox, "Initramfs (*.cpio.gz;*.cpio;*.img;*.gz)|*.cpio.gz;*.cpio;*.img;*.gz|All files (*.*)|*.*");
+    // Image/bzImage/zImage/uImage/KernelImage listed explicitly (not just
+    // "vmlinuz*") - a bare name with no wildcard in an OpenFileDialog
+    // filter is an exact-filename match, so each real-world kernel name
+    // needs its own entry; a single "*." pattern does not reliably match
+    // an extensionless file either (not a standard filter wildcard).
+    private void KernelBrowseButton_Click(object sender, RoutedEventArgs e) => BrowseInto(KernelPathBox, "Kernel image (*.bin;*.elf;vmlinuz*;*.img;Image;bzImage;zImage;uImage;KernelImage)|*.bin;*.elf;vmlinuz*;*.img;Image;bzImage;zImage;uImage;KernelImage|All files (*.*)|*.*");
+    private void InitrdBrowseButton_Click(object sender, RoutedEventArgs e) => BrowseInto(InitrdPathBox, "Initramfs (*.cpio.gz;*.cpio;*.img;*.gz;initramfs;initrd)|*.cpio.gz;*.cpio;*.img;*.gz;initramfs;initrd|All files (*.*)|*.*");
     private void DiskBrowseButton_Click(object sender, RoutedEventArgs e) => BrowseInto(DiskPathBox, "Disk images (*.qcow2;*.img;*.raw;*.vmdk;*.vdi;*.vhdx)|*.qcow2;*.img;*.raw;*.vmdk;*.vdi;*.vhdx|All files (*.*)|*.*");
     private void CdromBrowseButton_Click(object sender, RoutedEventArgs e) => BrowseInto(CdromPathBox, "ISO images (*.iso)|*.iso|All files (*.*)|*.*");
     private void FirmwarePathBrowseButton_Click(object sender, RoutedEventArgs e) => BrowseInto(FirmwarePathBox, "Firmware/BIOS images (*.fd;*.bin;*.rom;*.elf)|*.fd;*.bin;*.rom;*.elf|All files (*.*)|*.*");

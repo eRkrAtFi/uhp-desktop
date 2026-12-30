@@ -264,6 +264,29 @@ placeholder:
   (`consolesock_drain_and_close`, a graceful half-close with a short
   bounded wait). `make console-exit-race-test` is the regression test
   for this specifically.
+- Every Browse dialog in both editors (Kernel/Initramfs/Elf/Efi/Disk/
+  Cdrom/Firmware/UEFI code+vars in Developer; Iso/Disk in Classic; Add
+  existing disk on the Storage page) now defaults to "All files" rather
+  than its own extension-restricted filter group - an extensionless
+  Linux kernel/initramfs (`Image`, `bzImage`, `vmlinuz`, or this
+  project's own `riscv-emu/boot/KernelImage`) used to be invisible
+  until the user switched the filter by hand. This default alone turned
+  out not to be reliable on its own - confirmed directly that Windows'
+  own file-dialog backing can silently restore whichever filter a
+  person last actually picked for the same filter-string shape, on a
+  later run, overriding this app's own default - so the Kernel and
+  Initramfs filters additionally list real extensionless names
+  directly (`Image`, `bzImage`, `zImage`, `uImage`, `KernelImage`;
+  `initramfs`, `initrd`), matched under either filter group.
+- A VM's "Last run" header no longer shows "unknown start" after a
+  reattach (closing and reopening this app while the VM keeps running)
+  followed by a later Shut Down - the real start time is backfilled
+  from the OS process's own start time, for both engines. riscv-emu's
+  persisted last-run output across a reattach already contains the
+  full transcript since boot (its ring buffer, see above); QEMU's does
+  not - only output produced after the reattach is kept, for the same
+  reason its console can't recover a reattach gap's output at all (see
+  the point above).
 
 **Does not work yet:**
 - **Networking** is a read-only overview (engine, mode, guest/gateway

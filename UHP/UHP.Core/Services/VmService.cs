@@ -133,12 +133,15 @@ public class VmService : IVmService, IDisposable
     private readonly Dictionary<string, StringBuilder> _consoleBuffers = new();
     private readonly object _consoleBuffersLock = new();
 
-    // This run's own start time, recorded only for a run this VmService
-    // instance itself started (StartAsync) - a VM reattached already-
-    // running (TryReattach) never gets an entry, since there is no real
-    // start time to report for it; see LastRunStore/GetLastRunInfo and
-    // ProcessExited below for why a missing entry still produces a
-    // record, just with a null StartedAt instead of a guessed one.
+    // This run's own start time - recorded directly for a run this
+    // VmService instance itself started (StartAsync), backfilled from the
+    // OS process's own StartTime for one it only reattached to
+    // (TryReattach below, via IEngine.GetUptime) - so only a VM whose
+    // process could not be reattached to at all (already gone by the time
+    // this instance looked) ever ends up with no entry. See
+    // LastRunStore/GetLastRunInfo and ProcessExited below for why a
+    // missing entry still produces a record, just with a null StartedAt
+    // instead of a guessed one.
     private readonly Dictionary<string, DateTime> _runStartedAt = new();
     private readonly object _runStartedAtLock = new();
 
@@ -753,7 +756,26 @@ public class VmService : IVmService, IDisposable
 
     public string? GetGdbStatusText(EnvironmentConfig vm) => _engines.GetFor(vm).GetGdbStatusText(vm.Id);
 
-    public bool TryReattach(EnvironmentConfig vm) => _engines.GetFor(vm).TryReattach(vm);
+    public bool TryReattach(EnvironmentConfig vm)
+    {
+        var engine = _engines.GetFor(vm);
+        if (!engine.TryReattach(vm)) return false;
+        // fix/browse-filters-and-last-run-start-time: a reattached VM's
+        // own eventual "Last run" row used to show "unknown start" even
+        // though the real start time is not actually unknowable here - the
+        // OS itself already knows it (Process.StartTime, exposed via
+        // GetUptime: DateTime.Now - uptime == StartTime at the moment of
+        // this call). Backfilled only when this instance has no entry of
+        // its own yet (the normal case for a reattach - see
+        // _runStartedAt's own remarks for why a VM this instance actually
+        // started through StartAsync is never missing one to begin with).
+        lock (_runStartedAtLock)
+        {
+            if (!_runStartedAt.ContainsKey(vm.Id) && engine.GetUptime(vm.Id) is { } uptime)
+                _runStartedAt[vm.Id] = DateTime.Now - uptime;
+        }
+        return true;
+    }
 
     private async Task PollStatsAsync()
     {

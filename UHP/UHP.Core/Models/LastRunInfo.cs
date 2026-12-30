@@ -5,10 +5,14 @@ namespace UHP.Core.Models;
 /// <summary>What the Console tab shows read-only for a Stopped VM -
 /// written once, as the run actually ends (see VmService's own
 /// ProcessExited subscriber), by Services.LastRunStore. StartedAt is null
-/// when this VmService instance never saw the run start (a VM reattached
-/// already-running, or the app restarted mid-run) - never guessed or
-/// backfilled; callers must handle that without erroring (e.g. "Last run:
-/// unknown start" instead of a bogus/default date).</summary>
+/// only when this VmService instance never saw the run start AND could
+/// not reattach to the still-running OS process to ask it directly either
+/// (the process itself is already gone too, so there is truly nothing
+/// left to derive it from) - see VmService.TryReattach's own backfill via
+/// IEngine.GetUptime for the much more common "reattached a still-running
+/// VM" case, which now fills this in rather than leaving it null. Callers
+/// must still handle a genuinely-null value without erroring (e.g. "Last
+/// run: unknown start" instead of a bogus/default date).</summary>
 public class LastRunInfo
 {
     public DateTime? StartedAt { get; set; }

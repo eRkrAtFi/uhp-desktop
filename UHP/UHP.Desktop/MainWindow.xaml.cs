@@ -467,7 +467,7 @@ public partial class MainWindow : Window
 
     private async void AddExistingDiskButton_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Disk image (*.img;*.raw;*.qcow2)|*.img;*.raw;*.qcow2|All files (*.*)|*.*" };
+        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Disk image (*.img;*.raw;*.qcow2)|*.img;*.raw;*.qcow2|All files (*.*)|*.*", FilterIndex = 2 };
         if (dialog.ShowDialog() != true) return;
         await _vmService.RegisterDiskAsync(dialog.FileName);
         await RefreshStoragePageAsync();
