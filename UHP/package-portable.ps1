@@ -123,18 +123,10 @@ else {
     $global:LASTEXITCODE = 0
 }
 
-$riscvEmuExe = Join-Path $RiscvEmuDir "riscv-emu.exe"
-$riscvFirmware = Join-Path $RiscvEmuDir "boot\firmware.bin"
-if (-not (Test-Path $riscvEmuExe) -or -not (Test-Path $riscvFirmware)) {
-    Write-Warning "riscv-emu.exe or boot\firmware.bin not found under '$RiscvEmuDir' - skipping riscv-emu bundling. Pass -RiscvEmuDir to point at a real build."
-}
-else {
-    $destRiscv = Join-Path $publishDir "riscv-emu"
-    Write-Host "Bundling riscv-emu from '$RiscvEmuDir' into '$destRiscv'..." -ForegroundColor Cyan
-    New-Item -ItemType Directory -Force -Path (Join-Path $destRiscv "boot") | Out-Null
-    Copy-Item $riscvEmuExe (Join-Path $destRiscv "riscv-emu.exe") -Force
-    Copy-Item $riscvFirmware (Join-Path $destRiscv "boot\firmware.bin") -Force
-}
+. (Join-Path $PSScriptRoot "scripts\riscv-emu-bundle.ps1")
+$destRiscv = Join-Path $publishDir "riscv-emu"
+Write-Host "Bundling riscv-emu from '$RiscvEmuDir' into '$destRiscv'..." -ForegroundColor Cyan
+Copy-RiscvEmuBundle -SourceDir $RiscvEmuDir -DestDir $destRiscv | Out-Null
 
 Write-Host "`nDone. Portable folder: $publishDir" -ForegroundColor Green
 Write-Host "Copy that whole folder anywhere and run UHP.Desktop.exe - no Settings configuration needed if QEMU/riscv-emu were bundled above."
