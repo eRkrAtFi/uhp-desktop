@@ -848,12 +848,22 @@ each `UHP.SelfTest` run only exercises this exact guest/console
 sequence a handful of times rather than 50 in a row.
 
 **No other regressions, flakes, or new failures of any kind across all
-6 runs** - in particular: the existing "QEMU own console-capture" item
-above did not reproduce (see its own updated note), and the "console
-client superseded by a new connection" path (#87's own eviction fix -
-`shutdown()` instead of a bare close on supersede) was exercised
-cleanly multiple times across the run's own reattach scenarios with no
-issues of any kind.
+6 runs** - in particular the existing "QEMU own console-capture" item
+above did not reproduce (see its own updated note).
+
+**Correction:** an earlier version of this section also claimed the
+"console client superseded by a new connection" path (#87's own
+eviction fix) was "exercised cleanly" by this stress run. That is
+wrong on two counts: this run was against `main @ 0148044`, *before*
+#87 was merged, so it could not have exercised that fix at all; and
+more precisely, the data-loss-on-eviction scenario #87's `shutdown()`
+change guards against was never actually reproduced as a failure,
+before or after the fix - it is a defensive change, not one proven to
+fix an observed bug. `console-supersede-test.py` is a smoke test (the
+evicted client gets a clean EOF) rather than a discriminating
+regression test (it does not fail without the fix either). See
+https://github.com/eRkrAtFi/uhp-desktop/issues/72#issuecomment-8233325195
+for the same correction posted on the issue itself.
 
 #88 (stale `publish\riscv-emu\riscv-emu.exe` never refreshed by
 `finish.ps1`) and #89 (`--console-wait-ms`, a fast-exiting guest
