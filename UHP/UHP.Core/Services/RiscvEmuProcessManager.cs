@@ -922,13 +922,19 @@ public class RiscvEmuProcessManager : IEngine
         line.StartsWith("riscv-emu: ", StringComparison.Ordinal) && line.Contains(" insns, ", StringComparison.Ordinal);
 
     /// <summary>The exact, fixed set of riscv-emu stderr lines confirmed
-    /// (by reading src/main.c, src/net.c, src/gdbstub.c directly) to be
-    /// unconditional - never behind a debug/trace flag - and purely
-    /// informational on a successful path, never an error: ELF/raw-binary
-    /// segment loads, generated DTB, disk/network attach, and the gdbstub's
-    /// own connect notices. Every other riscv-emu C source's own
-    /// fprintf(stderr line not covered here is either an actual error path
-    /// (bad file, unknown option, out of memory, ...) or gated behind
+    /// (by reading src/main.c, src/net.c, src/gdbstub.c, src/consolesock.c
+    /// directly) to be unconditional - never behind a debug/trace flag -
+    /// and purely informational on a successful path, never an error:
+    /// ELF/raw-binary segment loads, generated DTB, disk/network attach,
+    /// the gdbstub's own connect notices, and --console-port's own
+    /// listener-ready/client-connected/client-disconnected notices (PR (c),
+    /// #71/#72 - without this, the very first manual reattach test hit
+    /// exactly the same splicing bug this allowlist already exists for:
+    /// "riscv-emu: console available on ..." landed in the Console tab's
+    /// own buffer, ahead of the guest's real first byte). Every other
+    /// riscv-emu C source's own fprintf(stderr line not covered here is
+    /// either an actual error path (bad file, unknown option, out of
+    /// memory, a --console-port bind/listen failure, ...) or gated behind
     /// RISCV_EMU_SBIDBG (never set by this app) - both correctly fall
     /// through to ReadStderrAsync's own default (OutputReceived) instead of
     /// matching here. Deliberately prefix-based, not an exact string match -
@@ -940,7 +946,10 @@ public class RiscvEmuProcessManager : IEngine
         line.StartsWith("riscv-emu: loaded ", StringComparison.Ordinal) ||
         line.StartsWith("riscv-emu: generated dtb at ", StringComparison.Ordinal) ||
         line.StartsWith("riscv-emu: attached disk ", StringComparison.Ordinal) ||
-        line.StartsWith("riscv-emu: virtio-net attached", StringComparison.Ordinal);
+        line.StartsWith("riscv-emu: virtio-net attached", StringComparison.Ordinal) ||
+        line.StartsWith("riscv-emu: console available on ", StringComparison.Ordinal) ||
+        line == "riscv-emu: console client connected" ||
+        line == "riscv-emu: console client disconnected";
 
     /// <summary>NOT part of IsKnownInformationalLine above - a GDB wait is
     /// an ongoing state that needs explaining (see IsKnownInformationalLine's
