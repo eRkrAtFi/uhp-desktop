@@ -1252,6 +1252,26 @@ pumps both writing into it. PR (d) only needs to confirm this directly
 record it resolved - no new synchronization code needed on top of what
 (c) already does, unless that confirmation says otherwise.
 
+**Update (2026-12-30, PR (c) itself): closed directly, stronger than
+the fix plan above anticipated - not deferred to PR (d) after all.**
+PR (c)'s own first `finish.ps1` run reproduced exactly this bug one
+more time, immediately: `--console-port`'s own new stderr banners
+("console available on...", "client connected"/"disconnected") were
+not on `IsKnownInformationalLine`'s allowlist and landed in the
+Console tab (12 `UHP.SelfTest` assertions caught it directly). Rather
+than extend that allowlist a fourth time, the allowlist itself is
+gone - mirrors `VmProcessManager`'s own QEMU-side stderr handling
+(#50) exactly now: `ReadStderrAsync` never calls `OutputReceived` for
+any stderr line at all any more, full stop (GDB status lines still
+drive the Console tab's own banner via `_gdbStatusText`, same as
+before; everything else goes to `EngineLogService` plus a new bounded
+`RunningRiscvEmu.Stderr`, read by `Start`'s own premature-exit
+`StartResult.Message` so a real error - e.g. a bad `--kernel`/`--disk`
+path's `perror()` text - still reaches the user, through Recent Tasks
+now instead of the Console tab). This removes even the theoretical
+future recurrence the fix plan above still left open ("any future
+stderr line this file's own allowlist does not yet know about").
+
 ## Known issue: eth0/DHCP boot-time timing - not changing the 20s limit without data
 
 Also observed 2026-12-17, same `finish.ps1` run described above (and

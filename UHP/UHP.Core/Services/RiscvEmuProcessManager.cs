@@ -41,6 +41,16 @@ public class RunningRiscvEmu
     /// VmProcessManager.RunningVm.GdbPort's own identical remarks).</summary>
     public int? GdbPort { get; init; }
 
+    /// <summary>Bounded tail of this run's own riscv-emu stderr, drained
+    /// continuously by ReadStderrAsync - mirrors VmProcessManager.RunningVm.Stderr
+    /// (same BoundedTextBuffer type) exactly: stderr never reaches
+    /// OutputReceived/the Console tab at all any more (see ReadStderrAsync's
+    /// own remarks), so this is the one place a premature-exit StartResult
+    /// can still surface riscv-emu's own real error text (e.g. perror's
+    /// "No such file or directory" for a bad --kernel/--disk path) to
+    /// Recent Tasks' own Failed message.</summary>
+    public BoundedTextBuffer Stderr { get; } = new();
+
     /// <summary>Previous CPU-time sample - see RiscvEmuProcessManager.GetResourceUsage.</summary>
     public TimeSpan LastCpuTime { get; set; }
     public DateTime LastSampleTime { get; set; } = DateTime.UtcNow;
@@ -243,13 +253,14 @@ public class RiscvEmuProcessManager : IEngine
 
     /// <summary>Raised on this manager's own thread-pool read loop, not the
     /// UI thread - subscribers must marshal back via Dispatcher themselves.
-    /// Guest UART bytes (riscv-emu.exe's stdout) plus riscv-emu's own
-    /// genuine diagnostics from stderr (a failed --kernel/--disk path, an
-    /// unimplemented instruction, ...) - see ReadStderrAsync for exactly
-    /// what does and does not get forwarded from stderr. The routine
-    /// per-200k-instruction progress/stats noise never reaches here, so
-    /// this stays close to "what a person watching the VM needs to see,"
-    /// not a raw stderr tee.</summary>
+    /// Guest UART bytes only (from ConsolePumpTask's own --console-port
+    /// socket) - mirrors VmProcessManager's identical split: stderr never
+    /// reaches this event at all any more (see ReadStderrAsync's own
+    /// remarks and RunningRiscvEmu.Stderr), so a bad --kernel/--disk path's
+    /// own perror() line, or any other riscv-emu diagnostic, can never
+    /// land in the Console tab's own buffer - only ever in the engine log,
+    /// or, for a run that never actually started, in that Start's own
+    /// StartResult.Message.</summary>
     public event Action<string, byte[]>? OutputReceived;
     /// <summary>Periodic instruction-count/MIPS samples, parsed from
     /// riscv-emu.exe's own "riscv-emu: stats ..." stderr lines (see
@@ -343,7 +354,7 @@ public class RiscvEmuProcessManager : IEngine
         // stderr carries riscv-emu's own diagnostics and periodic stats,
         // never guest output - read as text, not raw bytes. See
         // ReadStderrAsync.
-        running.StderrPumpTask = ReadStderrAsync(vm.Id, process.StandardError);
+        running.StderrPumpTask = ReadStderrAsync(vm.Id, process.StandardError, running);
 
         // riscv-emu needs a brief moment to open its --console-port
         // listener after the process starts - same retry budget/reasoning
@@ -352,10 +363,32 @@ public class RiscvEmuProcessManager : IEngine
         running.ConsoleClient = await ConnectConsoleSocketWithRetryAsync(consolePort, process);
         EngineLogService.AppendLine(vm.Id, $"RiscvEmuProcessManager.Start: console {(running.ConsoleClient != null ? "connected" : "failed to connect")}.");
         if (running.ConsoleClient != null)
+        {
             // Guest UART bytes - not necessarily valid UTF-8 - read as a
             // byte stream rather than through a text StreamReader, same
             // reasoning as VmProcessManager's own console pump.
             running.ConsolePumpTask = PumpAsync(vm.Id, running.ConsoleClient.GetStream());
+        }
+        else
+        {
+            // Mirrors VmProcessManager.DescribeStartFailure exactly: a
+            // console that never connects means this run never actually
+            // started - and if the process has already exited (a bad
+            // --kernel/--disk path's perror() line is the common real
+            // case here), its own real exit code plus stderr tail is what
+            // makes this StartResult.Message useful instead of a bare
+            // "Could not start" - the one place that error text still
+            // surfaces now that ReadStderrAsync never forwards it to
+            // OutputReceived/the Console tab at all (see its own remarks).
+            if (process.HasExited)
+            {
+                var tail = running.Stderr.Tail();
+                var tailSuffix = string.IsNullOrWhiteSpace(tail) ? "" : $" riscv-emu stderr (tail): {tail}";
+                return new StartResult(StartOutcome.Failed, $"Could not start: riscv-emu exited prematurely (exit code {process.ExitCode}).{tailSuffix}");
+            }
+            try { process.Kill(entireProcessTree: true); } catch { }
+            return new StartResult(StartOutcome.Failed, "Could not start: riscv-emu's --console-port listener never accepted a connection - the process has been terminated.");
+        }
 
         return new StartResult(StartOutcome.Started, gdbPort.HasValue
             ? $"Started. GDB: 127.0.0.1:{gdbPort} - attach with lldb/gdb's own 'gdb-remote'/'target remote'."
@@ -818,54 +851,42 @@ public class RiscvEmuProcessManager : IEngine
     }
 
     /// <summary>stderr carries only riscv-emu's own text (never guest UART
-    /// bytes - see Start's own remarks), so this reads it as text, not raw
-    /// bytes. Several kinds of line come through here: the machine-
-    /// readable "riscv-emu: stats ..." sample (src/main.c), which is
-    /// parsed and raised as StatsReceived, not shown; the older, purely
-    /// human-readable "riscv-emu: NNN insns, ... pc=..." progress line
-    /// printed right next to it (same numbers, different format - see
-    /// src/main.c's own comment on why both exist), which is redundant
-    /// with the one above and is dropped; a short, fixed allowlist of
-    /// known-safe, always-informational lines (IsKnownInformationalLine -
-    /// "loaded ...", "generated dtb...", "attached disk...", "virtio-net
-    /// attached"); and every GDB stub lifecycle line (IsGdbWaitLine/
+    /// bytes - those come exclusively through ConsolePumpTask's own
+    /// --console-port socket, see Start's own remarks), so this reads it
+    /// as text, not raw bytes. Mirrors VmProcessManager's own stderr
+    /// handling exactly (#50): stderr NEVER reaches OutputReceived/the
+    /// Console tab, full stop - it was the source of a real, repeated bug
+    /// otherwise (confirmed directly, three times, most recently
+    /// 2026-12-28: a GDB lifecycle line spliced mid-word into the guest's
+    /// own output, "hello" becoming "h" + the diagnostic line + "ello",
+    /// because PumpAsync's console pump and this stderr pump are two
+    /// independent, unsynchronized writers into the same event with no
+    /// ordering between them at all - see vision/NEXT.md's "UART
+    /// interleaving" entry). Every line instead goes to one of: the
+    /// machine-readable "riscv-emu: stats ..." sample (src/main.c),
+    /// parsed and raised as StatsReceived, not logged at all; the older,
+    /// purely human-readable "riscv-emu: NNN insns, ... pc=..." progress
+    /// line printed right next to it (same numbers, redundant - dropped
+    /// entirely, logged nowhere); a GDB stub lifecycle line (IsGdbWaitLine/
     /// IsGdbConnectedLine/IsGdbRunningCanAttachLine/
     /// IsGdbAttachedWhileRunningLine/IsGdbDetachedLine/
-    /// IsGdbEmptyConnectionLine) - all of these go to EngineLogService
-    /// instead of OutputReceived, and the GDB ones also update
-    /// _gdbStatusText (GetGdbStatusText), the UI's own banner above the
-    /// Console tab (MainWindow.RefreshConsoleTab/ConsoleWindow.RefreshState),
-    /// which exists for exactly the reason none of these lines are allowed
-    /// to reach OutputReceived at all: this stream and the guest's own
-    /// real UART (PumpAsync, stdout) are two independent, unsynchronized
-    /// pumps feeding the same OutputReceived event with no ordering
-    /// between them at all (see vision/NEXT.md's "UART interleaving"
-    /// entry) - confirmed directly, three times now, splicing one of
-    /// these exact lines mid-word into the guest's own output in the
-    /// Console tab's own buffer (most recently 2026-12-28: the live-attach
-    /// "running, can attach" line split the guest's own first word,
-    /// "hello", into "h" + the diagnostic line + "ello", in the repo
-    /// owner's own manual test of #52). A GDB wait/running/attached/
-    /// detached state used to additionally stay visible in the Console
-    /// tab on top of going to the log (unlike IsKnownInformationalLine's
-    /// own lines) specifically so a silently-blocked guest was never a
-    /// mystery - the banner now carries that same explanation instead,
-    /// without the splicing risk of also writing it into the shared
-    /// buffer. Everything else NOT on either allowlist - "unknown
-    /// option", a bad --kernel/--disk path's bare perror() line, the
-    /// instruction-limit-reached notice, and any future/unrecognized
-    /// stderr text - keeps going to OutputReceived exactly as before.
-    /// That last category is deliberately allowlist-based the other way
-    /// around from the known-safe ones: anything NOT explicitly recognized
-    /// as safe-to-hide stays visible by default, so a genuine error (or
-    /// anything this file's own author never anticipated) can never
-    /// silently disappear into the log only - a guest that never produces
-    /// any of its own stdout (a kernel Image that fails to even start)
-    /// still has its own real diagnostic text in the Console tab, same as
-    /// before this change; only lines proven to always be either redundant
-    /// with "the guest is now visibly running" or now covered by the GDB
-    /// status banner move to the log alone.</summary>
-    private async Task ReadStderrAsync(string vmId, StreamReader reader)
+    /// IsGdbEmptyConnectionLine), which also updates _gdbStatusText
+    /// (GetGdbStatusText) - the UI's own banner above the Console tab
+    /// (MainWindow.RefreshConsoleTab/ConsoleWindow.RefreshState) - so a
+    /// GDB-blocked guest is still explained without ever writing into the
+    /// shared console buffer; or, for everything else (an "unknown
+    /// option", a bad --kernel/--disk path's own perror() line, the
+    /// instruction-limit-reached notice, --console-port's own listener-
+    /// ready/client-connected/disconnected notices, and any future/
+    /// unrecognized stderr text alike - there is no longer any allowlist
+    /// distinguishing these from one another, since none of them can ever
+    /// reach OutputReceived any more regardless), both EngineLogService
+    /// (always-available history) and running.Stderr (the bounded tail
+    /// Start's own premature-exit StartResult reads - see its remarks) -
+    /// this is the one remaining place a bad path's real OS error text
+    /// (e.g. "No such file or directory") still surfaces to the user, via
+    /// Recent Tasks' own Failed message, not the Console tab.</summary>
+    private async Task ReadStderrAsync(string vmId, StreamReader reader, RunningRiscvEmu running)
     {
         try
         {
@@ -874,7 +895,6 @@ public class RiscvEmuProcessManager : IEngine
                 var stats = TryParseStats(line);
                 if (stats is { } s) { StatsReceived?.Invoke(vmId, s); continue; }
                 if (IsNoisyProgressLine(line)) continue;
-                if (IsKnownInformationalLine(line)) { EngineLogService.AppendLine(vmId, line); continue; }
                 if (IsGdbWaitLine(line))
                 {
                     EngineLogService.AppendLine(vmId, line);
@@ -908,7 +928,8 @@ public class RiscvEmuProcessManager : IEngine
                     continue;
                 }
                 if (IsGdbEmptyConnectionLine(line)) { EngineLogService.AppendLine(vmId, line); continue; }
-                OutputReceived?.Invoke(vmId, Encoding.UTF8.GetBytes(line + "\n"));
+                running.Stderr.Append(line);
+                EngineLogService.AppendLine(vmId, line);
             }
         }
         catch
@@ -921,46 +942,15 @@ public class RiscvEmuProcessManager : IEngine
     private static bool IsNoisyProgressLine(string line) =>
         line.StartsWith("riscv-emu: ", StringComparison.Ordinal) && line.Contains(" insns, ", StringComparison.Ordinal);
 
-    /// <summary>The exact, fixed set of riscv-emu stderr lines confirmed
-    /// (by reading src/main.c, src/net.c, src/gdbstub.c, src/consolesock.c
-    /// directly) to be unconditional - never behind a debug/trace flag -
-    /// and purely informational on a successful path, never an error:
-    /// ELF/raw-binary segment loads, generated DTB, disk/network attach,
-    /// the gdbstub's own connect notices, and --console-port's own
-    /// listener-ready/client-connected/client-disconnected notices (PR (c),
-    /// #71/#72 - without this, the very first manual reattach test hit
-    /// exactly the same splicing bug this allowlist already exists for:
-    /// "riscv-emu: console available on ..." landed in the Console tab's
-    /// own buffer, ahead of the guest's real first byte). Every other
-    /// riscv-emu C source's own fprintf(stderr line not covered here is
-    /// either an actual error path (bad file, unknown option, out of
-    /// memory, a --console-port bind/listen failure, ...) or gated behind
-    /// RISCV_EMU_SBIDBG (never set by this app) - both correctly fall
-    /// through to ReadStderrAsync's own default (OutputReceived) instead of
-    /// matching here. Deliberately prefix-based, not an exact string match -
-    /// several of these carry a variable path/address/size - but each
-    /// prefix is specific enough that it cannot also match any of this
-    /// file's own genuine error lines (checked directly against every
-    /// fprintf(stderr call site in riscv-emu's own source).</summary>
-    private static bool IsKnownInformationalLine(string line) =>
-        line.StartsWith("riscv-emu: loaded ", StringComparison.Ordinal) ||
-        line.StartsWith("riscv-emu: generated dtb at ", StringComparison.Ordinal) ||
-        line.StartsWith("riscv-emu: attached disk ", StringComparison.Ordinal) ||
-        line.StartsWith("riscv-emu: virtio-net attached", StringComparison.Ordinal) ||
-        line.StartsWith("riscv-emu: console available on ", StringComparison.Ordinal) ||
-        line == "riscv-emu: console client connected" ||
-        line == "riscv-emu: console client disconnected";
-
-    /// <summary>NOT part of IsKnownInformationalLine above - a GDB wait is
-    /// an ongoing state that needs explaining (see IsKnownInformationalLine's
-    /// own remarks on that distinction), not a one-off fact already
-    /// redundant with "visibly Running". Originally (2026-12-19) this also
-    /// stayed visible directly in the Console tab, on top of the log, so a
-    /// silently-blocked guest was never a mystery; since 2026-12-28 that
+    /// <summary>A GDB wait is an ongoing state that needs explaining, not a
+    /// one-off fact. Originally (2026-12-19) this also stayed visible
+    /// directly in the Console tab, on top of the log, so a silently-
+    /// blocked guest was never a mystery; since 2026-12-28 that
     /// explanation lives in the GetGdbStatusText banner instead (see
     /// ReadStderrAsync's own remarks) - still goes to the log and still
     /// drives IEngine.IsWaitingForDebugger, just no longer written into the
-    /// Console tab's own shared buffer.</summary>
+    /// Console tab's own shared buffer (now true of every stderr line,
+    /// not just this one - see ReadStderrAsync's own remarks).</summary>
     private static bool IsGdbWaitLine(string line) =>
         line.StartsWith("riscv-emu: waiting for a GDB/lldb connection", StringComparison.Ordinal);
 

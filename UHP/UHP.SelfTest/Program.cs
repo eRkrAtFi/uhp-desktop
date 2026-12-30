@@ -643,35 +643,31 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
             await Task.Delay(300);
         }
 
-        Console.WriteLine("\n--- Scenario 4: a bad --kernel path must surface an error, not vanish as an unrecognized stderr line ---");
+        Console.WriteLine("\n--- Scenario 4: a bad --kernel path must surface an error in Recent Tasks (StartResult.Message), never in the Console tab ---");
         {
-            var vm4 = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-bad-kernel", Workload = new Workload { KernelPath = Path.Combine(riscvEmuDir, "boot", "ThisKernelDoesNotExist") } };
+            var badKernelPath = Path.Combine(riscvEmuDir, "boot", "ThisKernelDoesNotExist");
+            var vm4 = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-bad-kernel", Workload = new Workload { KernelPath = badKernelPath } };
             var mgr = new RiscvEmuProcessManager();
             var console = new StringBuilder();
             mgr.OutputReceived += (id, bytes) => { if (id == vm4.Id) lock (console) console.Append(Encoding.UTF8.GetString(bytes)); };
-            Console.WriteLine(await mgr.Start(vm4, riscvEmuDir));
+            var badKernelResult = await mgr.Start(vm4, riscvEmuDir);
+            Console.WriteLine(badKernelResult);
             await Task.Delay(1500);
             Console.WriteLine($"State after bad kernel path: {(mgr.IsRunning(vm4.Id) ? "Running (unexpected)" : "Stopped")}");
+            // #50: stderr (riscv-emu's own perror() line for the missing
+            // file, same as main.c's read_at/load_at call sites) never
+            // reaches OutputReceived/the Console tab at all any more -
+            // mirrors VmProcessManager's identical QEMU-side behavior.
+            // The real OS error text instead surfaces through this
+            // Start's own Failed StartResult.Message (RunningRiscvEmu.Stderr's
+            // tail, read by Start's own premature-exit branch) - that is
+            // the one and only place it is still visible to the user, via
+            // Recent Tasks.
+            Check(badKernelResult.Outcome == StartOutcome.Failed, true, "Start reports Failed for a kernel path that does not exist, not a bare 'Started.'", $" (actual: {badKernelResult.Outcome})");
+            Check(badKernelResult.Message.Contains(badKernelPath, StringComparison.Ordinal), true, "StartResult.Message contains the real bad path, so the actual OS error (e.g. 'No such file or directory') is visible in Recent Tasks", $" (actual message: {badKernelResult.Message})");
             lock (console)
             {
-                Console.WriteLine(console.Length > 0
-                    // \n-escaped, same reasoning as Scenario 5 below -
-                    // this is guest/process stderr text, not a line of
-                    // this harness's own output, and must never be
-                    // mistaken for one just because it happens to
-                    // contain a bare word on its own line.
-                    ? $"Error surfaced to the console view: {console.ToString().Trim().Replace("\r\n", "\\n").Replace("\n", "\\n").Replace("\r", "\\n")}"
-                    : "NOTHING reached the console view - this is the bug being checked for.");
-                // fix/selftest-stability: this was printed above but never
-                // actually asserted - added now, directly relevant to
-                // RiscvEmuProcessManager.IsKnownInformationalLine's own
-                // allowlist (added in the same change): this exact error
-                // line ("riscv-emu: short read on ..."/could-not-open, from
-                // main.c) must NOT be on that allowlist, or it would
-                // silently move to the engine log instead of staying here,
-                // reproducing the exact bug this scenario's own name
-                // describes.
-                Check(console.Length > 0, true, "A bad --kernel path's own error line still reaches the Console buffer - not accidentally swallowed by IsKnownInformationalLine's allowlist");
+                Check(console.Length == 0, true, "Nothing at all reaches the Console tab/OutputReceived for this failed start - stderr never feeds it any more", $" (actual length: {console.Length})");
             }
         }
 
@@ -1021,13 +1017,15 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
         // provider to write through, and apparently nothing else in this
         // no-root-filesystem boot path ever reaches the real UART driver
         // either (confirmed millions of instructions execute - pc values
-        // deep in kernel code - with stderr showing only the three
-        // IsKnownInformationalLine lines plus per-200k-instruction stats,
-        // nothing else). The old Length > 0 pass was entirely the
-        // "loaded .../generated dtb" diagnostic lines bleeding into
-        // OutputReceived pre-fix - exactly the silent-but-running-guest
-        // edge case IsKnownInformationalLine's own doc comment already
-        // calls out, now actually observed rather than hypothetical. Per
+        // deep in kernel code - with stderr showing only a few known
+        // diagnostic lines plus per-200k-instruction stats, nothing
+        // else). The old Length > 0 pass was entirely the "loaded .../
+        // generated dtb" diagnostic lines bleeding into OutputReceived
+        // pre-fix - exactly the silent-but-running-guest edge case
+        // ReadStderrAsync's own doc comment already calls out, now
+        // actually observed rather than hypothetical (#50: every stderr
+        // line, not just a known-safe allowlist, is now kept out of
+        // OutputReceived). Per
         // the user's own rule (2026-12-19 plan approval, point 3b): this
         // is not a failure (GetState stays Running throughout, confirmed
         // below) and not a start error - a running-but-console-silent
@@ -3115,11 +3113,12 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             // twice (vision/NEXT.md's own "UART interleaving" entry),
             // sometimes spliced mid-word INTO them, since the two pumps
             // feeding this exact buffer (stdout for the guest, stderr for
-            // these diagnostics) raced with no synchronization at all. Both
-            // families of line now go through EngineLogService instead
-            // (RiscvEmuProcessManager.IsKnownInformationalLine) - riscvOutput
-            // here should be pure guest UART, identical to QEMU's own, not
-            // merely "ends with" it.
+            // these diagnostics) raced with no synchronization at all. Every
+            // stderr line now goes through EngineLogService instead (#50,
+            // ReadStderrAsync - none of it reaches OutputReceived any more,
+            // not just a known-safe allowlist) - riscvOutput here should be
+            // pure guest UART, identical to QEMU's own, not merely "ends
+            // with" it.
             //
             // EndsWith("") is always true in C# - confirmed directly to
             // have silently passed this exact check once, when QEMU's own
@@ -3136,7 +3135,7 @@ Console.WriteLine("\n--- Bare-metal ELF Environment: the example program runs on
             Check(riscvLooksReal, true, $"riscv-emu UART output actually contains the program's own banner ('{expectedBanner}')");
             Check(qemuLooksReal, true, $"QEMU UART output actually contains the program's own banner ('{expectedBanner}')");
             Check(riscvLooksReal && qemuLooksReal && !riscvOutput.Contains("riscv-emu: "), true,
-                "riscv-emu's own Console buffer no longer carries ANY 'riscv-emu: ' diagnostic line - known-informational ones moved to the engine log (IsKnownInformationalLine), and this program's own clean halt never hits an actual error line either",
+                "riscv-emu's own Console buffer no longer carries ANY 'riscv-emu: ' diagnostic line - every stderr line moved to the engine log (#50, ReadStderrAsync), and this program's own clean halt never hits an actual error line either",
                 $" (actual: {riscvOutput.Replace("\n", "\\n")})");
             var uartMatches = riscvLooksReal && qemuLooksReal && riscvOutput == qemuOutput;
             Check(uartMatches, true, "UART output is now IDENTICAL between riscv-emu and QEMU, not just 'ends with' (no diagnostic preamble left to tolerate), both actually non-empty and real",
