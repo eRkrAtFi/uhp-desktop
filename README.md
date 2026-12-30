@@ -270,7 +270,14 @@ placeholder:
   than its own extension-restricted filter group - an extensionless
   Linux kernel/initramfs (`Image`, `bzImage`, `vmlinuz`, or this
   project's own `riscv-emu/boot/KernelImage`) used to be invisible
-  until the user switched the filter by hand.
+  until the user switched the filter by hand. This default alone turned
+  out not to be reliable on its own - confirmed directly that Windows'
+  own file-dialog backing can silently restore whichever filter a
+  person last actually picked for the same filter-string shape, on a
+  later run, overriding this app's own default - so the Kernel and
+  Initramfs filters additionally list real extensionless names
+  directly (`Image`, `bzImage`, `zImage`, `uImage`, `KernelImage`;
+  `initramfs`, `initrd`), matched under either filter group.
 - A VM's "Last run" header no longer shows "unknown start" after a
   reattach (closing and reopening this app while the VM keeps running)
   followed by a later Shut Down - the real start time is backfilled
