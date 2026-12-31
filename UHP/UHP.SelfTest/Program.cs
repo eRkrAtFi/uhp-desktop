@@ -2456,6 +2456,54 @@ Console.WriteLine("\n--- Browse-filter fix: Kernel/Initramfs filter patterns mat
     Check(FileFilterMatching.Matches("hello.elf", initramfsPattern), false, "Initramfs filter does NOT match 'hello.elf'");
 }
 
+Console.WriteLine("\n--- ColumnWidthPersistence: a settings.json saved before a grid's columns changed never gets reapplied against the new shape (real bug, 2026-12-31: a settings.json saved while the Networking grid's columns were still pixel-sized permanently clamped every column to its own MinWidth once those columns became star-sized, since RestoreColumnWidths could not tell a stale pixel width apart from a star weight under the same key) ---");
+{
+    var networkingOld = new List<ColumnWidthSpec>
+    {
+        new("Environment", false), new("Engine", false), new("Mode", false),
+        new("Guest address", false), new("Gateway", false),
+    };
+    var networkingNew = new List<ColumnWidthSpec>
+    {
+        new("Environment", true), new("Engine", true), new("Mode", true),
+        new("Guest address", true), new("Gateway", true), new("Port forwarding", true),
+    };
+
+    var widths = new Dictionary<string, double>
+    {
+        ["Networking.Environment"] = 110, ["Networking.Engine"] = 70, ["Networking.Mode"] = 60,
+        ["Networking.Guest address"] = 100, ["Networking.Gateway"] = 70,
+    };
+    var fingerprints = new Dictionary<string, string> { ["Networking"] = ColumnWidthPersistence.ComputeFingerprint(networkingOld) };
+
+    var resolvedAgainstOldShape = ColumnWidthPersistence.Resolve(networkingOld, widths, fingerprints, "Networking");
+    Check(resolvedAgainstOldShape.Count == networkingOld.Count, true, "Unchanged column set: every saved pixel width is restored");
+
+    var resolvedAgainstNewShape = ColumnWidthPersistence.Resolve(networkingNew, widths, fingerprints, "Networking");
+    Check(resolvedAgainstNewShape.Count == 0, true, "Column set changed (Port forwarding added, columns now star-sized): the whole stale saved set is discarded, none of it misapplied as star weights");
+
+    var starWidths = new Dictionary<string, double> { ["Networking.Environment*"] = 2.5 };
+    var starFingerprints = new Dictionary<string, string> { ["Networking"] = ColumnWidthPersistence.ComputeFingerprint(networkingNew) };
+    var resolvedStar = ColumnWidthPersistence.Resolve(networkingNew, starWidths, starFingerprints, "Networking");
+    Check(resolvedStar.TryGetValue("Environment", out var starWeight) && starWeight == 2.5, true, "Matching column set: a star column's own saved weight (keyed with a trailing '*') is restored");
+    Check(resolvedStar.ContainsKey("Engine"), false, "A star column with nothing saved under its '*' key is left at its XAML default, not defaulted to 0 or misreading the plain pixel key");
+
+    var noFingerprintAtAll = new Dictionary<string, string>();
+    var resolvedNoFingerprint = ColumnWidthPersistence.Resolve(networkingNew, starWidths, noFingerprintAtAll, "Networking");
+    Check(resolvedNoFingerprint.Count == 0, true, "A settings.json saved before fingerprints existed at all restores nothing for this grid, rather than guessing");
+
+    var saveWidths = new Dictionary<string, double>();
+    var saveFingerprints = new Dictionary<string, string>();
+    var currentState = new List<(ColumnWidthSpec Column, double CurrentWidthOrWeight)>
+    {
+        (new ColumnWidthSpec("Environment", true), 2.0), (new ColumnWidthSpec("Engine", false), 85.0),
+    };
+    ColumnWidthPersistence.Save(currentState, saveWidths, saveFingerprints, "Networking");
+    Check(saveWidths.ContainsKey("Networking.Environment*") && !saveWidths.ContainsKey("Networking.Environment"), true, "Saving a star column writes its weight under the '*' key, never the plain pixel key");
+    Check(saveWidths.ContainsKey("Networking.Engine") && !saveWidths.ContainsKey("Networking.Engine*"), true, "Saving a pixel column writes its actual width under the plain key, never the '*' key");
+    Check(saveFingerprints["Networking"] == ColumnWidthPersistence.ComputeFingerprint(currentState.Select(c => c.Column)), true, "Save also records this grid's current column-set fingerprint");
+}
+
 Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md roadmap item 2's own schema-driven editor needs each field's Validate/Required to actually work) ---");
 {
     IVmService schemaService = new VmService();
