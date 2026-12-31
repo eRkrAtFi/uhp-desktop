@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Linq;
 using UHP.Core.Models;
 using UHP.Core.Services;
 
@@ -13,6 +15,7 @@ public enum ClassicEditorField
     Name,
     Memory,
     Cpu,
+    PortForwards,
     General,
 }
 
@@ -51,23 +54,61 @@ public sealed class ClassicEditorModel
     /// <summary>True = UEFI radio; false = BIOS (legacy SeaBIOS) radio.</summary>
     public bool UseUefi;
 
-    public static ClassicEditorModel FromConfig(EnvironmentConfig env) => new()
+    /// <summary>v1.0 roadmap item 3 (#67) - the 3 fixed presets the
+    /// Classic editor offers (SSH/HTTP/RDP), per the agreed design: TCP
+    /// only, guest port and protocol fixed per preset, only the host
+    /// port is editable, host address is always 127.0.0.1 (no advanced
+    /// override here - that is Developer-editor-only). Guest ports are
+    /// each preset's own well-known port, not user-chosen.</summary>
+    public const int SshGuestPort = 22;
+    public const int HttpGuestPort = 80;
+    public const int RdpGuestPort = 3389;
+
+    public bool SshForwardEnabled;
+    public int SshHostPort = 2222;
+    public bool HttpForwardEnabled;
+    public int HttpHostPort = 8080;
+    public bool RdpForwardEnabled;
+    public int RdpHostPort = 13389;
+
+    public static ClassicEditorModel FromConfig(EnvironmentConfig env)
     {
-        Name = env.Name,
-        Description = env.Description,
-        IsoPath = env.Workload.CdromPath,
-        DiskPath = env.Workload.DiskPath,
-        UseExistingDisk = !string.IsNullOrWhiteSpace(env.Workload.DiskPath),
-        MemoryMB = env.Platform.MemoryMB,
-        CpuCores = env.Platform.CpuCores,
-        MachineType = env.Platform.MachineType,
-        BootOrder = env.Workload.BootOrder,
-        ExtraArgs = env.Workload.ExtraArgs,
-        Accelerator = env.Platform.Accelerator,
-        Display = env.Debug.Display,
-        NetworkEnabled = env.Platform.NetworkMode != "none",
-        UseUefi = !string.IsNullOrWhiteSpace(env.Firmware.UefiProfile),
-    };
+        PortForward? FindByGuestPort(int guestPort) =>
+            env.Platform.PortForwards.FirstOrDefault(r => r.Protocol == "tcp" && r.GuestPort == guestPort);
+
+        var ssh = FindByGuestPort(SshGuestPort);
+        var http = FindByGuestPort(HttpGuestPort);
+        var rdp = FindByGuestPort(RdpGuestPort);
+        var model = new ClassicEditorModel
+        {
+            SshForwardEnabled = ssh != null,
+            SshHostPort = ssh?.HostPort ?? 2222,
+            HttpForwardEnabled = http != null,
+            HttpHostPort = http?.HostPort ?? 8080,
+            RdpForwardEnabled = rdp != null,
+            RdpHostPort = rdp?.HostPort ?? 13389,
+        };
+        model.CopyFieldsFromConfig(env);
+        return model;
+    }
+
+    private void CopyFieldsFromConfig(EnvironmentConfig env)
+    {
+        Name = env.Name;
+        Description = env.Description;
+        IsoPath = env.Workload.CdromPath;
+        DiskPath = env.Workload.DiskPath;
+        UseExistingDisk = !string.IsNullOrWhiteSpace(env.Workload.DiskPath);
+        MemoryMB = env.Platform.MemoryMB;
+        CpuCores = env.Platform.CpuCores;
+        MachineType = env.Platform.MachineType;
+        BootOrder = env.Workload.BootOrder;
+        ExtraArgs = env.Workload.ExtraArgs;
+        Accelerator = env.Platform.Accelerator;
+        Display = env.Debug.Display;
+        NetworkEnabled = env.Platform.NetworkMode != "none";
+        UseUefi = !string.IsNullOrWhiteSpace(env.Firmware.UefiProfile);
+    }
 
     /// <summary>Validates, then writes every field this editor shows
     /// back into <paramref name="env"/> - mirrors ClassicEditor.TryApply's
@@ -144,6 +185,17 @@ public sealed class ClassicEditorModel
             }
         }
 
+        var portForwards = new List<PortForward>();
+        if (SshForwardEnabled) portForwards.Add(new PortForward { Protocol = "tcp", HostAddress = "127.0.0.1", HostPort = SshHostPort, GuestPort = SshGuestPort });
+        if (HttpForwardEnabled) portForwards.Add(new PortForward { Protocol = "tcp", HostAddress = "127.0.0.1", HostPort = HttpHostPort, GuestPort = HttpGuestPort });
+        if (RdpForwardEnabled) portForwards.Add(new PortForward { Protocol = "tcp", HostAddress = "127.0.0.1", HostPort = RdpHostPort, GuestPort = RdpGuestPort });
+        if (VmProcessManager.ValidatePortForwards(portForwards) is { } portForwardError)
+        {
+            errorField = ClassicEditorField.PortForwards;
+            errorMessage = portForwardError;
+            return false;
+        }
+
         env.Name = name;
         env.Description = Description.Trim();
         env.Workload.CdromPath = IsoPath.Trim();
@@ -158,6 +210,7 @@ public sealed class ClassicEditorModel
         env.Workload.BootOrder = BootOrder.Trim();
         env.Workload.ExtraArgs = ExtraArgs.Trim();
         env.Firmware.UefiProfile = uefiProfile;
+        env.Platform.PortForwards = portForwards;
 
         if (UseUefi && OvmfLocator.FindDefault(qemuDir, "OVMF") is { } found)
         {

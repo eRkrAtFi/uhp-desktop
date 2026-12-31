@@ -2770,6 +2770,34 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
             "-cdrom", @"C:\fake\install.iso",
             "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
         }),
+        // v1.0 roadmap item 3 (#67): hostfwd is a -netdev sub-option, not
+        // a separate flag - two rules proves multiple ",hostfwd=..."
+        // clauses concatenate onto the same -netdev argument in order,
+        // and that a non-default HostAddress (udp rule below) is not
+        // silently replaced with 127.0.0.1.
+        ("QEMU OS + port forwarding", new EnvironmentConfig
+        {
+            Name = "golden-qemu-portforward",
+            Platform = new Platform
+            {
+                MemoryMB = 2048, CpuCores = 2,
+                PortForwards = new List<PortForward>
+                {
+                    new() { Protocol = "tcp", HostAddress = "127.0.0.1", HostPort = 2222, GuestPort = 22 },
+                    new() { Protocol = "udp", HostAddress = "0.0.0.0", HostPort = 5353, GuestPort = 53 },
+                },
+            },
+            Workload = new Workload { DiskPath = @"C:\fake\disk3.qcow2" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, null, null, new List<string>
+        {
+            "-name", "golden-qemu-portforward", "-m", "2048", "-smp", "2", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-drive", @"file=C:\fake\disk3.qcow2,format=qcow2,if=virtio",
+            "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=udp:0.0.0.0:5353-:53", "-device", "e1000,netdev=net0",
+        }),
         ("QEMU OS + UEFI", new EnvironmentConfig
         {
             Name = "golden-qemu-os-uefi",
@@ -5629,21 +5657,57 @@ Console.WriteLine("\n--- Phase 6: Networking page data gathering (IVmService.Get
     IVmService networkService = new VmService();
     networkService.LoadAll();
 
-    var natEnv = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-network-nat", Platform = new Platform { NetworkMode = "user" } };
+    var natEnv = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-network-nat", Platform = new Platform { NetworkMode = "user", PortForwards = new List<PortForward> { new() { Protocol = "tcp", HostPort = 19201, GuestPort = 22 } } } };
     var noneEnv = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-network-none", Platform = new Platform { NetworkMode = "none" } };
+    var qemuNatEnv = new EnvironmentConfig
+    {
+        EngineId = "Qemu",
+        Name = "selftest-network-qemu-portforward",
+        Platform = new Platform
+        {
+            NetworkMode = "user",
+            PortForwards = new List<PortForward>
+            {
+                new() { Protocol = "tcp", HostAddress = "127.0.0.1", HostPort = 19202, GuestPort = 22 },
+                new() { Protocol = "udp", HostAddress = "0.0.0.0", HostPort = 19203, GuestPort = 53 },
+            },
+        },
+    };
     networkService.Save(natEnv);
     networkService.Save(noneEnv);
+    networkService.Save(qemuNatEnv);
 
     var networks = networkService.GetNetworkInventory();
     var nat = networks.FirstOrDefault(n => n.EnvironmentName == natEnv.Name);
     var none = networks.FirstOrDefault(n => n.EnvironmentName == noneEnv.Name);
+    var qemuNat = networks.FirstOrDefault(n => n.EnvironmentName == qemuNatEnv.Name);
     Console.WriteLine($"NAT Environment: Mode={nat?.Mode}, GuestAddress={nat?.GuestAddress}, GatewayAddress={nat?.GatewayAddress}");
     Console.WriteLine($"none Environment: Mode={none?.Mode}, GuestAddress={none?.GuestAddress}, GatewayAddress={none?.GatewayAddress}");
+    Console.WriteLine($"QEMU NAT + port forwarding Environment: PortForwardSummaries={string.Join(" | ", qemuNat?.PortForwardSummaries ?? Array.Empty<string>())}");
     Check(nat?.Mode == "NAT" && nat.GuestAddress == "10.0.2.15" && nat.GatewayAddress == "10.0.2.2", true, "NAT Environment reports the real 10.0.2.x NAT addresses (riscv-emu's own net.c)");
     Check(none?.Mode == "none" && none.GuestAddress == null && none.GatewayAddress == null, true, "none Environment reports no addresses at all");
+    // v1.0 roadmap item 3 (#67): riscv-emu has no hostfwd equivalent at
+    // all, even though natEnv above has a PortForwards rule set (the
+    // kind of leftover a NetworkMode/EngineId switch could in principle
+    // produce) - GetNetworkInventory must never surface it as if it
+    // were a real, active rule.
+    Check(nat != null && nat.PortForwardSummaries.Count == 0, true,
+        "A riscv-emu Environment never reports PortForwardSummaries, even with a (meaningless, unused) PortForwards rule set on it");
+    Check(qemuNat != null && qemuNat.PortForwardSummaries.Count == 2 &&
+          qemuNat.PortForwardSummaries.Any(s => s.Contains("TCP 127.0.0.1:19202") && s.Contains("22")) &&
+          qemuNat.PortForwardSummaries.Any(s => s.Contains("UDP 0.0.0.0:19203") && s.Contains("53")), true,
+        "A QEMU Environment under NAT reports both its own PortForward rules, formatted for the Networking page",
+        $" (actual: {string.Join(" | ", qemuNat?.PortForwardSummaries ?? Array.Empty<string>())})");
+
+    // NetworkListItem.PortForwardsText (UHP.Desktop.Models, the actual
+    // DataGrid column/RowDetailWindow text) is a thin join over this
+    // same PortForwardSummaries list - UHP.SelfTest deliberately only
+    // references UHP.Core (see ClassicEditorModel's own remarks), so
+    // that one WPF-layer property is not exercised here.
 
     networkService.Delete(natEnv);
     networkService.Delete(noneEnv);
+    networkService.Delete(qemuNatEnv);
 }
 
 Console.WriteLine("\n--- Version embedded in the built UHP.Desktop.exe (SetSourceRevisionId target) ---");
@@ -5699,6 +5763,160 @@ Console.WriteLine("\n--- Version embedded in the built UHP.Desktop.exe (SetSourc
         Console.WriteLine($"ProductVersion: {productVersion}");
         var looksRight = System.Text.RegularExpressions.Regex.IsMatch(productVersion, @"^\d+\.\d+\.\d+\+[0-9a-f]{7,8}(-dirty)?\.built-\d{8}-\d{6}Z$");
         Check(looksRight, true, "Matches <version>+<7-8 hex commit hash>[-dirty].built-<UTC timestamp>");
+    }
+}
+
+Console.WriteLine("\n--- v1.0 roadmap item 3 (#67): PortForward validation, backward compatibility, Save-time warning, Power-On-time block ---");
+{
+    // Same bind-then-immediately-release idiom VmProcessManager's own
+    // GetFreeTcpPort uses (that one is private to UHP.Core, not callable
+    // from here) - "free at this instant" is all either one promises.
+    int GetFreeTcpPort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    // Backward compatibility: an old-format saved file with no
+    // "portForwards" property at all (every real file saved before
+    // this PR) must still deserialize cleanly, with Platform.PortForwards
+    // defaulting to an empty list - same additive-field precedent as
+    // EnvironmentConfig.Description (see Platform.cs's own remarks).
+    const string oldFormatJson = """
+        {
+            "Id": "selftest-pf-old-format",
+            "Name": "selftest-pf-old-format",
+            "EngineId": "Qemu",
+            "Platform": { "Architecture": "x86_64", "MemoryMB": 2048, "CpuCores": 2, "Accelerator": "tcg", "NetworkMode": "user" },
+            "SchemaVersion": 4
+        }
+        """;
+    var oldFormatEnv = System.Text.Json.JsonSerializer.Deserialize<EnvironmentConfig>(oldFormatJson)!;
+    Check(oldFormatEnv.Platform.PortForwards != null && oldFormatEnv.Platform.PortForwards.Count == 0, true,
+        "A pre-#67 saved file with no \"portForwards\" property deserializes with an empty PortForwards list, not null/an error",
+        $" (actual: {(oldFormatEnv.Platform.PortForwards == null ? "null" : oldFormatEnv.Platform.PortForwards.Count.ToString())})");
+
+    // Structural validation (VmProcessManager.ValidatePortForwards) -
+    // pure, no process involved. Shared by Save (ClassicEditorModel/
+    // DeveloperEditorModel.TryApplyTo) and Power On (VmProcessManager.
+    // StartAsync) - see its own remarks for why one function, not two.
+    Check(VmProcessManager.ValidatePortForwards(new List<PortForward> { new() { Protocol = "tcp", HostPort = 0, GuestPort = 22 } }) != null, true,
+        "ValidatePortForwards rejects HostPort 0 (out of range)");
+    Check(VmProcessManager.ValidatePortForwards(new List<PortForward> { new() { Protocol = "tcp", HostPort = 70000, GuestPort = 22 } }) != null, true,
+        "ValidatePortForwards rejects HostPort 70000 (out of range)");
+    Check(VmProcessManager.ValidatePortForwards(new List<PortForward> { new() { Protocol = "tcp", HostPort = 2222, GuestPort = 0 } }) != null, true,
+        "ValidatePortForwards rejects GuestPort 0 (out of range)");
+    Check(VmProcessManager.ValidatePortForwards(new List<PortForward>
+    {
+        new() { Protocol = "tcp", HostAddress = "127.0.0.1", HostPort = 2222, GuestPort = 22 },
+        new() { Protocol = "tcp", HostAddress = "127.0.0.1", HostPort = 2222, GuestPort = 80 },
+    }) != null, true, "ValidatePortForwards rejects a duplicate (Protocol, HostAddress, HostPort) across two rules");
+    Check(VmProcessManager.ValidatePortForwards(new List<PortForward>
+    {
+        new() { Protocol = "tcp", HostAddress = "127.0.0.1", HostPort = 2222, GuestPort = 22 },
+        new() { Protocol = "udp", HostAddress = "127.0.0.1", HostPort = 2222, GuestPort = 53 },
+    }) == null, true, "ValidatePortForwards allows the same host port for tcp AND udp (different rules, different keys)");
+
+    // Save-time collision check (VmService.FindPortForwardWarnings) -
+    // a WARNING only, checked against every OTHER saved Environment
+    // regardless of whether it is actually running (per #67's own
+    // agreed design: two Environments might simply never run at the
+    // same time) - no real QEMU process needed for this one.
+    IVmService pfWarnService = new VmService();
+    pfWarnService.LoadAll();
+    var pfWarnPort = GetFreeTcpPort();
+    var pfWarnEnvA = new EnvironmentConfig { EngineId = "Qemu", Name = $"selftest-pf-warn-a-{Guid.NewGuid():N}", Platform = new Platform { PortForwards = new List<PortForward> { new() { Protocol = "tcp", HostPort = pfWarnPort, GuestPort = 22 } } } };
+    var pfWarnEnvB = new EnvironmentConfig { EngineId = "Qemu", Name = $"selftest-pf-warn-b-{Guid.NewGuid():N}", Platform = new Platform { PortForwards = new List<PortForward> { new() { Protocol = "tcp", HostPort = pfWarnPort, GuestPort = 80 } } } };
+    pfWarnService.Save(pfWarnEnvA);
+    pfWarnService.Save(pfWarnEnvB);
+    var pfWarnings = pfWarnService.FindPortForwardWarnings(pfWarnEnvB);
+    Check(pfWarnings.Count > 0 && pfWarnings[0].Contains(pfWarnEnvA.Name), true,
+        "FindPortForwardWarnings reports a same-host-port collision against another saved (not necessarily running) Environment - Save-time WARNING only",
+        $" (actual: {string.Join(" | ", pfWarnings)})");
+    pfWarnService.Delete(pfWarnEnvA);
+    pfWarnService.Delete(pfWarnEnvB);
+
+    // Power-On-time BLOCK, trial-bind path (VmService.StartAsync, via
+    // its own private CheckPortForwardsBeforeStart): something entirely
+    // unrelated to UHP - a plain TcpListener, standing in for another
+    // program on this machine - already holds the chosen host port, so
+    // Power On must refuse outright rather than handing that port to
+    // QEMU anyway and surfacing QEMU's own raw, unhelpful stderr.
+    var pfOccupiedListener = new TcpListener(IPAddress.Loopback, 0);
+    pfOccupiedListener.Start();
+    var pfOccupiedPort = ((IPEndPoint)pfOccupiedListener.LocalEndpoint).Port;
+    try
+    {
+        IVmService pfBlockService = new VmService();
+        pfBlockService.LoadAll();
+        var pfBlockedVm = new EnvironmentConfig
+        {
+            EngineId = "Qemu",
+            Name = $"selftest-pf-blocked-{Guid.NewGuid():N}",
+            Platform = new Platform { Architecture = "x86_64", MemoryMB = 256, CpuCores = 1, PortForwards = new List<PortForward> { new() { Protocol = "tcp", HostPort = pfOccupiedPort, GuestPort = 22 } } },
+            Debug = new DebugConfiguration { Display = "none" },
+        };
+        var pfBlockedResult = await pfBlockService.StartAsync(pfBlockedVm, new AppSettings { QemuDir = qemuDir });
+        Check(pfBlockedResult.Outcome == StartOutcome.Failed && pfBlockedResult.Message.Contains("already in use"), true,
+            "StartAsync refuses Power On when the configured host port is already held by another program (real trial bind) - never launches qemu-system-x86_64.exe",
+            $" (actual: {pfBlockedResult})");
+        pfBlockService.Delete(pfBlockedVm);
+    }
+    finally
+    {
+        pfOccupiedListener.Stop();
+    }
+
+    // Power-On-time BLOCK, running-Environment path: a second, real,
+    // minimal QEMU Environment (no disk - "No bootable device," stays
+    // Running until stopped, same lightweight fixture this file's very
+    // first scenario above already uses) is actually started with a
+    // PortForward rule, then a second Environment with a COLLIDING rule
+    // (same Protocol/HostAddress/HostPort) is refused before ever
+    // reaching QEMU, citing the first Environment by name.
+    if (QemuLocator.SystemBinaryFor(qemuDir, "x86_64") != null)
+    {
+        var pfRunningService = new VmService();
+        pfRunningService.LoadAll();
+        var pfRunningPort = GetFreeTcpPort();
+        var pfFirstVm = new EnvironmentConfig
+        {
+            EngineId = "Qemu",
+            Name = $"selftest-pf-running-{Guid.NewGuid():N}",
+            Platform = new Platform { Architecture = "x86_64", MemoryMB = 256, CpuCores = 1, PortForwards = new List<PortForward> { new() { Protocol = "tcp", HostPort = pfRunningPort, GuestPort = 22 } } },
+            Debug = new DebugConfiguration { Display = "none" },
+        };
+        var pfFirstResult = await pfRunningService.StartAsync(pfFirstVm, new AppSettings { QemuDir = qemuDir });
+        try
+        {
+            Check(pfFirstResult.Outcome != StartOutcome.Failed, true, "First PortForward Environment (no colliding rule yet) starts normally", $" (actual: {pfFirstResult})");
+
+            var pfSecondVm = new EnvironmentConfig
+            {
+                EngineId = "Qemu",
+                Name = $"selftest-pf-colliding-{Guid.NewGuid():N}",
+                Platform = new Platform { Architecture = "x86_64", MemoryMB = 256, CpuCores = 1, PortForwards = new List<PortForward> { new() { Protocol = "tcp", HostPort = pfRunningPort, GuestPort = 80 } } },
+                Debug = new DebugConfiguration { Display = "none" },
+            };
+            var pfSecondResult = await pfRunningService.StartAsync(pfSecondVm, new AppSettings { QemuDir = qemuDir });
+            Check(pfSecondResult.Outcome == StartOutcome.Failed && pfSecondResult.Message.Contains(pfFirstVm.Name), true,
+                "StartAsync refuses Power On when the host port is already forwarded by another RUNNING Environment, naming it in the message - never launches a second qemu-system-x86_64.exe",
+                $" (actual: {pfSecondResult})");
+            pfRunningService.Delete(pfSecondVm);
+        }
+        finally
+        {
+            pfRunningService.ForceStop(pfFirstVm);
+            pfRunningService.Delete(pfFirstVm);
+            await Task.Delay(300);
+        }
+    }
+    else
+    {
+        Skip("PortForward Power-On block (running Environment)", "qemu-system-x86_64.exe not found - cannot start a real QEMU Environment to test against.");
     }
 }
 

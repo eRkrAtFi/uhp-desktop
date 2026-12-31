@@ -1,4 +1,32 @@
+using System.Collections.Generic;
+
 namespace UHP.Core.Models;
+
+/// <summary>One QEMU user-mode NAT hostfwd rule (v1.0 roadmap item 3,
+/// #67) - a host (address, port) that forwards into this Environment's
+/// own guest on a fixed port. QEMU-only: riscv-emu's own NAT backend
+/// (src/net.c) has no forwarding concept at all, so this is never read
+/// for an Environment whose EngineId is "RiscvEmu" - see
+/// VmProcessManager.BuildArguments's own hostfwd remarks.</summary>
+public class PortForward
+{
+    /// <summary>"tcp" or "udp" - QEMU's own hostfwd syntax accepts
+    /// nothing else. The Classic editor's own 3 presets are always tcp;
+    /// the Developer editor's table offers a real choice.</summary>
+    public string Protocol { get; set; } = "tcp";
+
+    /// <summary>Defaults to loopback-only, deliberately - the same
+    /// "no reason to listen on anything else unless asked" reasoning as
+    /// Debug's own -gdb binding (see VmProcessManager.BuildArguments).
+    /// A non-loopback value is an advanced, Developer-editor-only
+    /// choice, shown with its own warning (reachable from the local
+    /// network, not just this machine).</summary>
+    public string HostAddress { get; set; } = "127.0.0.1";
+
+    public int HostPort { get; set; }
+
+    public int GuestPort { get; set; }
+}
 
 /// <summary>The emulated hardware - architecture, machine type, CPU,
 /// memory, network backend - independent of what runs on it (see
@@ -35,4 +63,13 @@ public class Platform
     /// riscv-emu there is no backend choice (--net is the only one), so
     /// "user" means --net and anything else means no NIC.</summary>
     public string NetworkMode { get; set; } = "user";
+
+    /// <summary>v1.0 roadmap item 3 (#67) - host-port -&gt; guest-port
+    /// NAT forwarding rules, QEMU only (see PortForward's own remarks).
+    /// Added field, not a schema-version bump - a pre-existing JSON file
+    /// with no "portForwards" property just deserializes this as an
+    /// empty list, same precedent as EnvironmentConfig.Description.
+    /// Only meaningful when NetworkMode is "user" - ignored otherwise
+    /// (there is no NAT backend for a rule to attach to with no NIC).</summary>
+    public List<PortForward> PortForwards { get; set; } = new();
 }

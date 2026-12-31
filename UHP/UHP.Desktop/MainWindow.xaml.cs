@@ -536,6 +536,7 @@ public partial class MainWindow : Window
             ("Mode", net.Mode),
             ("Guest address", net.GuestAddressText),
             ("Gateway", net.GatewayAddressText),
+            ("Port forwarding", net.PortForwardsText),
         }) { Owner = this };
         dialog.ShowDialog();
     }
@@ -935,6 +936,17 @@ public partial class MainWindow : Window
         var item = SelectedItem;
         if (item?.GdbAttachCommand is not { } command) return;
         System.Windows.Clipboard.SetText(command);
+    }
+
+    /// <summary>v1.0 roadmap item 3 (#67) - the Summary tab's own Port
+    /// forwarding card, one "Copy" button per row. DataContext on a
+    /// Button inside an ItemsControl's own DataTemplate is the bound
+    /// item itself (one of Hardware.PortForwardSummaries' own strings),
+    /// not SelectedItem - same reasoning as every other per-row button
+    /// in a templated list.</summary>
+    private void CopyPortForwardSummaryButton_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is string summary) System.Windows.Clipboard.SetText(summary);
     }
 
     /// <summary>Opens this VM's own engine diagnostic log (EngineLogService)
@@ -1672,6 +1684,16 @@ public partial class MainWindow : Window
         if (!applied) return false;
         _vmService.Save(item.Config);
         item.RefreshFromConfig();
+
+        // v1.0 roadmap item 3 (#67): Save-time port-forward collision
+        // check is a warning only, never a block (see VmService.
+        // FindPortForwardWarnings's own remarks) - shown after the Save
+        // already went through, not in place of it.
+        var portForwardWarnings = _vmService.FindPortForwardWarnings(item.Config);
+        if (portForwardWarnings.Count > 0)
+        {
+            ConfirmDialog.ShowNotice(this, string.Join("\n", portForwardWarnings), "Port forwarding");
+        }
         if (item.IsNewUnsaved)
         {
             item.IsNewUnsaved = false;

@@ -177,6 +177,46 @@
             <TextBlock x:Name="AutoSummaryText" FontSize="11" Foreground="{StaticResource TextDim}" TextWrapping="Wrap"/>
         </Border>
 
+        <!-- v1.0 roadmap item 3 (#67): 3 fixed TCP presets, not a free-
+             form table - that is the Developer editor's own job. Only
+             shown when "Connect to network" above is checked - a
+             forwarding rule with no NIC at all makes no sense. -->
+        <StackPanel x:Name="PortForwardingSection" Margin="0,0,0,14">
+            <TextBlock Text="Port forwarding" Style="{StaticResource FieldLabel2}"/>
+            <TextBlock Text="Reach a service running in the guest from this PC, at localhost:&lt;host port&gt;." Style="{StaticResource HintText2}" Margin="0,0,0,8"/>
+            <Grid Margin="0,0,0,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="90"/>
+                </Grid.ColumnDefinitions>
+                <CheckBox x:Name="SshForwardCheckBox" Grid.Column="0" Content="SSH" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <TextBlock Grid.Column="1" Text="localhost:&lt;host port&gt; -&gt; guest port 22" Foreground="{StaticResource TextDim}" FontSize="11" VerticalAlignment="Center"/>
+                <TextBox x:Name="SshHostPortBox" Grid.Column="2" VerticalAlignment="Center"/>
+            </Grid>
+            <Grid Margin="0,0,0,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="90"/>
+                </Grid.ColumnDefinitions>
+                <CheckBox x:Name="HttpForwardCheckBox" Grid.Column="0" Content="HTTP" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <TextBlock Grid.Column="1" Text="localhost:&lt;host port&gt; -&gt; guest port 80" Foreground="{StaticResource TextDim}" FontSize="11" VerticalAlignment="Center"/>
+                <TextBox x:Name="HttpHostPortBox" Grid.Column="2" VerticalAlignment="Center"/>
+            </Grid>
+            <Grid Margin="0,0,0,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="90"/>
+                </Grid.ColumnDefinitions>
+                <CheckBox x:Name="RdpForwardCheckBox" Grid.Column="0" Content="RDP" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <TextBlock Grid.Column="1" Text="localhost:&lt;host port&gt; -&gt; guest port 3389" Foreground="{StaticResource TextDim}" FontSize="11" VerticalAlignment="Center"/>
+                <TextBox x:Name="RdpHostPortBox" Grid.Column="2" VerticalAlignment="Center"/>
+            </Grid>
+            <TextBlock x:Name="PortForwardsErrorText" Style="{StaticResource FieldError}"/>
+        </StackPanel>
+
         <ToggleButton x:Name="AdvancedToggle" Margin="0,0,0,10" Padding="12,10" HorizontalContentAlignment="Left" Click="AdvancedToggle_Click">
             <StackPanel>
                 <TextBlock x:Name="AdvancedToggleLabel" Text="Show advanced" FontWeight="SemiBold"/>

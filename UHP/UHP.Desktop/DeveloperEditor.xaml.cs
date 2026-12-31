@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Windows;
@@ -72,6 +73,26 @@ public partial class DeveloperEditor : UserControl
     // of overwriting it on every engine switch.
     private bool _displayUserChanged;
     private bool _settingDisplayProgrammatically;
+
+    /// <summary>v1.0 roadmap item 3 (#67) - one entry per row currently
+    /// in PortForwardRowsPanel, in display order. Read back by
+    /// BuildModelFromControls; TextChanged/SelectionChanged on the
+    /// controls inside each row already bubble up to this UserControl's
+    /// own handlers (see the constructor's AddHandler calls below - they
+    /// attach to the routed event itself, not to any specific control,
+    /// so a row added after the constructor runs is covered too) -
+    /// nothing row-specific needs wiring for the live Command preview to
+    /// keep working.</summary>
+    private sealed class PortForwardRowControls
+    {
+        public required FrameworkElement Row;
+        public required ComboBox Protocol;
+        public required TextBox HostAddress;
+        public required TextBox HostPort;
+        public required TextBox GuestPort;
+    }
+
+    private readonly List<PortForwardRowControls> _portForwardRows = new();
 
     public DeveloperEditor(EnvironmentConfig env, AppSettings settings, IVmService vmService)
     {
@@ -153,6 +174,8 @@ public partial class DeveloperEditor : UserControl
         GdbEnabledCheckBox.IsChecked = model.GdbEnabled;
         GdbWaitCheckBox.IsChecked = model.GdbWaitForDebugger;
 
+        foreach (var rule in model.PortForwards) AddPortForwardRow(rule);
+
         var kindRadio = model.WorkloadKind switch
         {
             WorkloadKind.BareMetalElf => BareMetalWorkloadRadio,
@@ -209,6 +232,48 @@ public partial class DeveloperEditor : UserControl
         else if (ArchitectureCombo.Items.Count > 0) ArchitectureCombo.SelectedIndex = 0;
     }
 
+    /// <summary>Builds one row (Protocol, Host address, Host port, Guest
+    /// port, Remove) and appends it to PortForwardRowsPanel - called
+    /// once per existing rule in the constructor, and once per click on
+    /// "+ Add rule". <paramref name="rule"/> is null for a brand-new,
+    /// empty row.</summary>
+    private void AddPortForwardRow(PortForward? rule)
+    {
+        var protocolCombo = new ComboBox { Width = 64, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+        protocolCombo.Items.Add("tcp");
+        protocolCombo.Items.Add("udp");
+        protocolCombo.SelectedItem = string.Equals(rule?.Protocol, "udp", System.StringComparison.OrdinalIgnoreCase) ? "udp" : "tcp";
+
+        var hostAddressBox = new TextBox { Width = 110, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, Text = string.IsNullOrWhiteSpace(rule?.HostAddress) ? "127.0.0.1" : rule!.HostAddress };
+        var hostPortBox = new TextBox { Width = 64, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, Text = rule != null ? rule.HostPort.ToString() : "" };
+        var arrowText = new TextBlock { Text = "\u2192", Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, Foreground = (System.Windows.Media.Brush)FindResource("TextDim") };
+        var guestPortBox = new TextBox { Width = 64, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, Text = rule != null ? rule.GuestPort.ToString() : "" };
+        var removeButton = new System.Windows.Controls.Button { Content = "Remove", VerticalAlignment = VerticalAlignment.Center };
+
+        var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+        foreach (var width in new[] { GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto })
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+        var cells = new FrameworkElement[] { protocolCombo, hostAddressBox, hostPortBox, arrowText, guestPortBox, removeButton };
+        for (var i = 0; i < cells.Length; i++) { Grid.SetColumn(cells[i], i); row.Children.Add(cells[i]); }
+
+        var controls = new PortForwardRowControls { Row = row, Protocol = protocolCombo, HostAddress = hostAddressBox, HostPort = hostPortBox, GuestPort = guestPortBox };
+        removeButton.Click += (_, _) =>
+        {
+            PortForwardRowsPanel.Children.Remove(row);
+            _portForwardRows.Remove(controls);
+            UpdateCommandPreview();
+        };
+
+        _portForwardRows.Add(controls);
+        PortForwardRowsPanel.Children.Add(row);
+    }
+
+    private void AddPortForwardRowButton_Click(object sender, RoutedEventArgs e)
+    {
+        AddPortForwardRow(null);
+        UpdateCommandPreview();
+    }
+
     private string SelectedEngineId() => (EngineCombo.SelectedItem as ComboBoxItem)?.Content as string == "riscv-emu" ? "RiscvEmu" : "Qemu";
 
     private WorkloadKind SelectedWorkloadKind() =>
@@ -251,6 +316,13 @@ public partial class DeveloperEditor : UserControl
         GdbEnabled = GdbEnabledCheckBox.IsChecked == true,
         GdbWaitForDebugger = GdbWaitCheckBox.IsChecked == true,
         GdbPort = int.TryParse(GdbPortBox.Text.Trim(), out var gdbPort) ? gdbPort : _env.Debug.GdbPort,
+        PortForwards = _portForwardRows.Select(r => new PortForward
+        {
+            Protocol = r.Protocol.SelectedItem as string ?? "tcp",
+            HostAddress = r.HostAddress.Text.Trim(),
+            HostPort = int.TryParse(r.HostPort.Text.Trim(), out var hostPort) ? hostPort : -1,
+            GuestPort = int.TryParse(r.GuestPort.Text.Trim(), out var guestPort) ? guestPort : -1,
+        }).ToList(),
     };
 
     private void EngineCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -373,6 +445,7 @@ public partial class DeveloperEditor : UserControl
 
         FirmwareSection.Visibility = isQemu ? Visibility.Visible : Visibility.Collapsed;
         ExtraArgsPanel.Visibility = isQemu ? Visibility.Visible : Visibility.Collapsed;
+        PortForwardSection.Visibility = isQemu ? Visibility.Visible : Visibility.Collapsed;
 
         DisplayCombo.Visibility = isQemu ? Visibility.Visible : Visibility.Collapsed;
         DisplayFixedBox.Visibility = isQemu ? Visibility.Collapsed : Visibility.Visible;
@@ -645,6 +718,7 @@ public partial class DeveloperEditor : UserControl
                 DeveloperEditorField.UefiCode => UefiCodeErrorText,
                 DeveloperEditorField.UefiVars => UefiVarsErrorText,
                 DeveloperEditorField.Architecture => ArchitectureErrorText,
+                DeveloperEditorField.PortForwards => PortForwardsErrorText,
                 _ => NameErrorText,
             };
             ShowFieldError(block, errorMessage);
@@ -661,6 +735,7 @@ public partial class DeveloperEditor : UserControl
         HideFieldError(UefiCodeErrorText);
         HideFieldError(UefiVarsErrorText);
         HideFieldError(ArchitectureErrorText);
+        HideFieldError(PortForwardsErrorText);
 
         // A field just typed into already refreshed this live (see the
         // constructor's own TextChanged bubbling remarks), but a value

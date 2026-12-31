@@ -248,7 +248,15 @@ public class RiscvEmuProcessManager : IEngine
             ConsoleDescription: "Serial (UART)",
             AcceleratorDescription: "Interpreter (this project's own CPU emulation)",
             SupportsGuestDetail: false,
-            SupportsSpeedMetric: true);
+            SupportsSpeedMetric: true,
+            // v1.0 roadmap item 3 (#67): always empty - riscv-emu's own
+            // NAT backend (src/net.c) has no hostfwd equivalent at all,
+            // so Platform.PortForwards is never read here, deliberately
+            // (see PortForward's own remarks). This is what hides the
+            // Summary tab's own Port forwarding section entirely for a
+            // riscv-emu Environment, never just "empty because none are
+            // configured."
+            PortForwardSummaries: Array.Empty<string>());
     }
 
     /// <summary>Raised on this manager's own thread-pool read loop, not the

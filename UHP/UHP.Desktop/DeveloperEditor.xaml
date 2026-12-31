@@ -337,6 +337,17 @@
                 </Border>
             </StackPanel>
 
+            <StackPanel x:Name="PortForwardSection" Margin="0,0,0,18">
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Port forwarding" Style="{StaticResource SectionHeading}" Margin="0" Grid.Column="0"/>
+                    <Button Grid.Column="1" Content="+ Add rule" Click="AddPortForwardRowButton_Click"/>
+                </Grid>
+                <StackPanel x:Name="PortForwardRowsPanel" Margin="0,0,0,6"/>
+                <TextBlock Text="A host address other than 127.0.0.1 is reachable from your local network, not just this PC." Style="{StaticResource HintText3}" Margin="0,0,0,6"/>
+                <TextBlock x:Name="PortForwardsErrorText" Style="{StaticResource FieldError2}"/>
+            </StackPanel>
+
             <StackPanel Margin="0,0,0,18">
                 <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

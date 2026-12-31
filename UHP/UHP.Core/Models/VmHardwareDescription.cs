@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace UHP.Core.Models;
 
 /// <summary>The "Hardware" facts about one VM, in display-ready text, with
@@ -29,4 +31,19 @@ public record VmHardwareDescription(
     /// QEMU has no equivalent self-reported figure, so this is false
     /// there and the detail page's "Speed" tile - which used to show a
     /// bare "-" for every QEMU VM - binds its Visibility to this instead).</summary>
-    bool SupportsSpeedMetric);
+    bool SupportsSpeedMetric,
+    /// <summary>v1.0 roadmap item 3 (#67) - each active PortForward rule,
+    /// pre-formatted for display (e.g. "SSH: localhost:2222" -
+    /// VmProcessManager.DescribePortForward). Always empty for riscv-emu
+    /// (no hostfwd equivalent at all - see PortForward's own remarks),
+    /// never just "empty because none are set" there - the Summary tab's
+    /// own section binds its Visibility to Count > 0, so this one list
+    /// is what hides the whole section for riscv-emu.</summary>
+    IReadOnlyList<string> PortForwardSummaries)
+{
+    /// <summary>What the Summary tab's own Port forwarding card binds
+    /// its Visibility to - true for a QEMU Environment with at least one
+    /// rule, always false for riscv-emu (PortForwardSummaries is always
+    /// empty there).</summary>
+    public bool HasPortForwards => PortForwardSummaries.Count > 0;
+}

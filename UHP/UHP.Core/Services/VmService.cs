@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -545,6 +547,102 @@ public class VmService : IVmService, IDisposable
         }
     }
 
+    /// <summary>Other Environments' own PortForward rules that collide
+    /// with <paramref name="vm"/>'s, by (Protocol, HostAddress,
+    /// HostPort) - Save-time WARNING only (another Environment might
+    /// never actually run at the same time as this one - see #67's own
+    /// agreed design), not a block. See CheckPortForwardsBeforeStart for
+    /// the Power-On-time, BLOCKING equivalent (RUNNING Environments only,
+    /// plus an actual trial bind).</summary>
+    public IReadOnlyList<string> FindPortForwardWarnings(EnvironmentConfig vm)
+    {
+        var warnings = new List<string>();
+        lock (_configsLock)
+        {
+            foreach (var rule in vm.Platform.PortForwards)
+            foreach (var other in _configs)
+            {
+                if (other.Id == vm.Id) continue;
+                if (other.Platform.PortForwards.Any(o => SamePortForwardEndpoint(rule, o)))
+                    warnings.Add($"{rule.Protocol.ToUpperInvariant()} {EffectiveHostAddress(rule)}:{rule.HostPort} is also forwarded by \"{other.Name}\" - only a problem if both run at the same time.");
+            }
+        }
+        return warnings;
+    }
+
+    /// <summary>Power-On-time, BLOCKING equivalent of FindPortForwardWarnings
+    /// above - checked from StartAsync, before the engine's own StartAsync
+    /// is ever called. Two checks: this rule's host endpoint already
+    /// forwarded by another Environment that is actually RUNNING right now
+    /// (not just configured - see FindPortForwardWarnings for that), and an
+    /// actual trial bind on the chosen host address/port (something
+    /// entirely unrelated to this app - a different program - could hold
+    /// it too). Null means clear to proceed; VmProcessManager.StartAsync's
+    /// own ValidatePortForwards still runs after this for the purely
+    /// structural (range/duplicate) check this one does not repeat.</summary>
+    private string? CheckPortForwardsBeforeStart(EnvironmentConfig vm)
+    {
+        if (vm.Platform.PortForwards.Count == 0) return null;
+        lock (_configsLock)
+        {
+            foreach (var rule in vm.Platform.PortForwards)
+            foreach (var other in _configs)
+            {
+                if (other.Id == vm.Id) continue;
+                if (!IsRunning(other)) continue;
+                if (other.Platform.PortForwards.Any(o => SamePortForwardEndpoint(rule, o)))
+                    return $"{rule.Protocol.ToUpperInvariant()} {EffectiveHostAddress(rule)}:{rule.HostPort} is already forwarded by the running Environment \"{other.Name}\". Stop it first, or change the host port.";
+            }
+        }
+        foreach (var rule in vm.Platform.PortForwards)
+        {
+            if (TryBindPortForwardHostEndpoint(rule) is { } bindError) return bindError;
+        }
+        return null;
+    }
+
+    private static string EffectiveHostAddress(PortForward rule) => string.IsNullOrWhiteSpace(rule.HostAddress) ? "127.0.0.1" : rule.HostAddress;
+
+    private static bool SamePortForwardEndpoint(PortForward a, PortForward b) =>
+        string.Equals(a.Protocol, b.Protocol, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(EffectiveHostAddress(a), EffectiveHostAddress(b), StringComparison.OrdinalIgnoreCase) &&
+        a.HostPort == b.HostPort;
+
+    /// <summary>An actual trial bind on the rule's own host address/port -
+    /// catches a port held by something that is not a UHP Environment at
+    /// all (an unrelated program on this machine), which the running-
+    /// Environments check above cannot see. Immediately released either
+    /// way; this only ever proves "was free at this instant," same
+    /// narrow guarantee GetFreeTcpPort's own port-picking already relies
+    /// on elsewhere in this app - VmProcessManager.DescribeHostfwdFailure
+    /// is the fallback for the remaining race between this check and
+    /// QEMU's own bind.</summary>
+    private static string? TryBindPortForwardHostEndpoint(PortForward rule)
+    {
+        IPAddress address;
+        try { address = IPAddress.Parse(EffectiveHostAddress(rule)); }
+        catch (FormatException) { return $"\"{rule.HostAddress}\" is not a valid host address."; }
+
+        try
+        {
+            if (string.Equals(rule.Protocol, "udp", StringComparison.OrdinalIgnoreCase))
+            {
+                using var udp = new UdpClient(new IPEndPoint(address, rule.HostPort));
+            }
+            else
+            {
+                var listener = new TcpListener(address, rule.HostPort);
+                listener.Start();
+                listener.Stop();
+            }
+        }
+        catch (SocketException)
+        {
+            return $"Port {rule.HostPort}/{rule.Protocol.ToUpperInvariant()} on {address} is already in use by another program on this machine.";
+        }
+        return null;
+    }
+
     public void Delete(EnvironmentConfig vm)
     {
         _store.Delete(vm);
@@ -596,6 +694,11 @@ public class VmService : IVmService, IDisposable
         // could trigger - see IVmService's own remarks and
         // UHP.SelfTest's dedicated test for this.
         if (!TryBeginAction(vm.Id, "Power On")) return new StartResult(StartOutcome.Failed, "Another action is already in progress for this VM.");
+        if (CheckPortForwardsBeforeStart(vm) is { } portForwardBlockError)
+        {
+            EndAction(vm.Id);
+            return new StartResult(StartOutcome.Failed, portForwardBlockError);
+        }
         var taskId = _history.BeginTask("Power On", vm.Name);
         lock (_activeStartTaskIdsLock) _activeStartTaskIds[vm.Id] = taskId;
         try
@@ -997,12 +1100,25 @@ public class VmService : IVmService, IDisposable
             var isNat = string.Equals(vm.Platform.NetworkMode, "user", StringComparison.OrdinalIgnoreCase);
             var isQemu = vm.EngineId == "Qemu";
             var suffix = isNat && isQemu ? " (default)" : "";
+            // v1.0 roadmap item 3 (#67): only ever populated for a QEMU
+            // Environment actually under NAT - riscv-emu has no hostfwd
+            // equivalent at all (see PortForward's own remarks), and
+            // Mode == "none" has no NAT backend for a rule to attach to
+            // even if Platform.PortForwards somehow still held one
+            // (leftover from switching NetworkMode off without clearing
+            // it - see VmProcessManager.BuildArguments, which already
+            // ignores PortForwards the same way whenever NetworkMode
+            // isn't "user").
+            var portForwards = isNat && isQemu
+                ? vm.Platform.PortForwards.Select(VmProcessManager.DescribePortForwardVerbose).ToList()
+                : new List<string>();
             return new NetworkInfo(
                 vm.Name,
                 _engines.GetFor(vm).DisplayName,
                 isNat ? "NAT" : "none",
                 isNat ? NatGuestAddress + suffix : null,
-                isNat ? NatGatewayAddress + suffix : null);
+                isNat ? NatGatewayAddress + suffix : null,
+                portForwards);
         }).ToList();
     }
 
