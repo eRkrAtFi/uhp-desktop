@@ -293,12 +293,25 @@ INITRD=boot/initramfs.cpio.gz
 # sequence. The initial wait still has no prompt to poll for until the
 # guest has booted at all - that image's own boot-time network init
 # blocks the console for roughly 45s attempting DHCP on eth0 before
-# giving up (harmless - a manual check after boot shows eth0 correctly
-# configured either way, udhcpc succeeds in the background regardless of
-# what the foreground wait_iface script reports - but the console is
-# genuinely busy printing its own "...timeout!" output during that
-# window) - so this polls for the first prompt rather than assuming a
+# giving up, so this polls for the first prompt rather than assuming a
 # fixed boot time, same as the riscv-emu leg above.
+#
+# Correction (2026-12-31): an earlier version of this comment claimed
+# eth0 ends up correctly configured anyway, via udhcpc succeeding in
+# the background regardless of what the foreground wait_iface script
+# reports. Confirmed directly that this was wrong for the real
+# qemu-system-riscv64 leg specifically: this invocation passes no
+# -nic/-netdev/-device at all, and real QEMU's own "-M virt" machine
+# attaches no default NIC whatsoever in that case (checked via QMP's
+# own "info qtree") - there is no eth0 for udhcpc to ever configure
+# here, the 45s is spent entirely on a DHCP attempt that cannot
+# succeed. Harmless for this script either way (it never uses the
+# network), but the "succeeds in the background" claim should not be
+# trusted elsewhere. See UHP's own VmProcessManager.NicModelFor for the
+# underlying fix in UHP (a riscv64/aarch64 "virt" Environment now wires
+# up virtio-net-device, the MMIO-transport NIC a kernel without PCI can
+# actually see) - that fix has no effect on this script, which never
+# requests a NIC from qemu-system-riscv64 at all.
 #
 # Runs as the LEFT member of the pipe below, so its own stdout (every
 # plain `printf` inside it, including send_and_wait's) feeds

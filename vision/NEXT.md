@@ -1993,3 +1993,20 @@ environment staying disciplined about re-running a packaging script.
 Deferred - no concrete design yet (what counts as "suspicious" without a
 good notion of "expected version" at runtime is the open question), and
 not blocking anything today.
+
+## Idea, not implemented: manual NIC model override in the Developer editor
+
+`VmProcessManager.NicModelFor` picks the `-device` model for the
+`-netdev user,id=net0` backend from `Platform.MachineType` alone
+("virt" -> `virtio-net-device`, everything else -> `e1000`) - confirmed
+directly (2026-12-31) against real `qemu-system-riscv64`'s own QMP
+`info qtree` that this is the correct default for every machine type
+this project's own kernels actually target today. A manual override
+(a Developer-editor field letting a user pick a different NIC model
+explicitly, the same "automatic, with an Override..." pattern the
+Firmware section already uses for UEFI) would help anyone pointing a
+Developer Environment at a different guest kernel/image than this
+project's own - one that, unlike `linux-riscv-emu.config`, *does*
+enable `CONFIG_PCI` and expects `virtio-net-pci`/`e1000` even on a
+"virt" machine type. Not implemented now - no concrete UI design yet,
+and nothing in this project's own test matrix currently needs it.
