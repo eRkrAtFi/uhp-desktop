@@ -2527,52 +2527,34 @@ Console.WriteLine("\n--- Browse-filter fix: Kernel/Initramfs filter patterns mat
     Check(FileFilterMatching.Matches("hello.elf", initramfsPattern), false, "Initramfs filter does NOT match 'hello.elf'");
 }
 
-Console.WriteLine("\n--- ColumnWidthPersistence: a settings.json saved before a grid's columns changed never gets reapplied against the new shape (real bug, 2026-12-31: a settings.json saved while the Networking grid's columns were still pixel-sized permanently clamped every column to its own MinWidth once those columns became star-sized, since RestoreColumnWidths could not tell a stale pixel width apart from a star weight under the same key) ---");
+Console.WriteLine("\n--- AppSettings: column-width persistence removed entirely (real bug, 2026-12-31) - a settings.json already carrying old ColumnWidths/ColumnSetFingerprints entries never carries them forward ---");
 {
-    var networkingOld = new List<ColumnWidthSpec>
-    {
-        new("Environment", false), new("Engine", false), new("Mode", false),
-        new("Guest address", false), new("Gateway", false),
-    };
-    var networkingNew = new List<ColumnWidthSpec>
-    {
-        new("Environment", true), new("Engine", true), new("Mode", true),
-        new("Guest address", true), new("Gateway", true), new("Port forwarding", true),
-    };
+    // Root cause (see MainWindow.xaml.cs's own remarks at the old
+    // ResizableGrids()/RestoreColumnWidths()/SaveColumnWidths() call
+    // sites): App.xaml's shared DataGridColumnHeader ControlTemplate has
+    // no PART_LeftHeaderGripper/PART_RightHeaderGripper Thumb, so no
+    // column, in any of this app's four DataGrids, was ever actually
+    // resizable by a real mouse drag - confirmed for both Networking
+    // (#93) and now Storage, whose Format/Virtual size/Size on disk
+    // columns rendered truncated to a couple of characters because a
+    // stale, tiny saved pixel width kept getting reapplied with no way
+    // for the user to ever drag it back. Persisting widths nobody could
+    // actually set by hand was pure downside - removed outright, for
+    // every grid, rather than special-cased per grid.
+    AppPaths.EnsureDirectories();
+    File.WriteAllText(AppPaths.SettingsFile,
+        "{\"QemuDir\":\"C:\\\\qemu\",\"RiscvEmuDir\":\"\"," +
+        "\"ColumnWidths\":{\"Storage.Format\":22}," +
+        "\"ColumnSetFingerprints\":{\"Storage\":\"Name|Format|Virtual size|Size on disk|Used by|Exists\"}}");
 
-    var widths = new Dictionary<string, double>
-    {
-        ["Networking.Environment"] = 110, ["Networking.Engine"] = 70, ["Networking.Mode"] = 60,
-        ["Networking.Guest address"] = 100, ["Networking.Gateway"] = 70,
-    };
-    var fingerprints = new Dictionary<string, string> { ["Networking"] = ColumnWidthPersistence.ComputeFingerprint(networkingOld) };
+    var loadedWithLegacyColumnData = AppSettings.Load();
+    loadedWithLegacyColumnData.Save();
+    var savedJson = File.ReadAllText(AppPaths.SettingsFile);
+    Check(savedJson.Contains("ColumnWidths"), false,
+        "A settings.json saved before column-width persistence was removed no longer carries ColumnWidths forward once anything calls Save() - the stale Storage.Format value is gone for good, not reapplied");
+    Check(savedJson.Contains("ColumnSetFingerprints"), false, "...nor ColumnSetFingerprints");
 
-    var resolvedAgainstOldShape = ColumnWidthPersistence.Resolve(networkingOld, widths, fingerprints, "Networking");
-    Check(resolvedAgainstOldShape.Count == networkingOld.Count, true, "Unchanged column set: every saved pixel width is restored");
-
-    var resolvedAgainstNewShape = ColumnWidthPersistence.Resolve(networkingNew, widths, fingerprints, "Networking");
-    Check(resolvedAgainstNewShape.Count == 0, true, "Column set changed (Port forwarding added, columns now star-sized): the whole stale saved set is discarded, none of it misapplied as star weights");
-
-    var starWidths = new Dictionary<string, double> { ["Networking.Environment*"] = 2.5 };
-    var starFingerprints = new Dictionary<string, string> { ["Networking"] = ColumnWidthPersistence.ComputeFingerprint(networkingNew) };
-    var resolvedStar = ColumnWidthPersistence.Resolve(networkingNew, starWidths, starFingerprints, "Networking");
-    Check(resolvedStar.TryGetValue("Environment", out var starWeight) && starWeight == 2.5, true, "Matching column set: a star column's own saved weight (keyed with a trailing '*') is restored");
-    Check(resolvedStar.ContainsKey("Engine"), false, "A star column with nothing saved under its '*' key is left at its XAML default, not defaulted to 0 or misreading the plain pixel key");
-
-    var noFingerprintAtAll = new Dictionary<string, string>();
-    var resolvedNoFingerprint = ColumnWidthPersistence.Resolve(networkingNew, starWidths, noFingerprintAtAll, "Networking");
-    Check(resolvedNoFingerprint.Count == 0, true, "A settings.json saved before fingerprints existed at all restores nothing for this grid, rather than guessing");
-
-    var saveWidths = new Dictionary<string, double>();
-    var saveFingerprints = new Dictionary<string, string>();
-    var currentState = new List<(ColumnWidthSpec Column, double CurrentWidthOrWeight)>
-    {
-        (new ColumnWidthSpec("Environment", true), 2.0), (new ColumnWidthSpec("Engine", false), 85.0),
-    };
-    ColumnWidthPersistence.Save(currentState, saveWidths, saveFingerprints, "Networking");
-    Check(saveWidths.ContainsKey("Networking.Environment*") && !saveWidths.ContainsKey("Networking.Environment"), true, "Saving a star column writes its weight under the '*' key, never the plain pixel key");
-    Check(saveWidths.ContainsKey("Networking.Engine") && !saveWidths.ContainsKey("Networking.Engine*"), true, "Saving a pixel column writes its actual width under the plain key, never the '*' key");
-    Check(saveFingerprints["Networking"] == ColumnWidthPersistence.ComputeFingerprint(currentState.Select(c => c.Column)), true, "Save also records this grid's current column-set fingerprint");
+    File.Delete(AppPaths.SettingsFile);
 }
 
 Console.WriteLine("\n--- IEngine.GetConfigSchema: validation (vision/VISION.md roadmap item 2's own schema-driven editor needs each field's Validate/Required to actually work) ---");
