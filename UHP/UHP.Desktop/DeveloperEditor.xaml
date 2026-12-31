@@ -337,6 +337,50 @@
                 </Border>
             </StackPanel>
 
+            <StackPanel x:Name="PortForwardSection" Margin="0,0,0,18">
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Port forwarding" Style="{StaticResource SectionHeading}" Margin="0" Grid.Column="0"/>
+                    <Button Grid.Column="1" Content="+ Add rule" Click="AddPortForwardRowButton_Click"/>
+                </Grid>
+                <TextBlock Text="A rule connects a port on this PC to a port the service listens on inside the VM - they are usually different numbers." Style="{StaticResource HintText3}" Margin="0,0,0,8" TextWrapping="Wrap"/>
+                <!-- Manual test feedback, 2026-12-31: the table had no column
+                     headers at all, and it was not clear why a port had to be
+                     entered twice. Follow-up feedback the same day: the first
+                     attempt at this header used the SAME pixel widths as each
+                     row's own controls (64/110/64/16/64), but every row cell
+                     is actually Auto-sized to content+its own 6px right
+                     margin (see AddPortForwardRow's own ColumnDefinitions
+                     below, which now use these same explicit widths instead
+                     of Auto) - the header drifted out of alignment with the
+                     real fields by that same 6px per column, worse further
+                     right. Widths here bake that margin in (70/116/70/20/70),
+                     and labels are short enough to fit their own column
+                     without HintText3's own TextWrapping="Wrap" kicking in -
+                     the fuller description moved to each header's ToolTip. -->
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="70"/>
+                        <ColumnDefinition Width="116"/>
+                        <ColumnDefinition Width="70"/>
+                        <ColumnDefinition Width="20"/>
+                        <ColumnDefinition Width="70"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="Protocol" Style="{StaticResource HintText3}" Margin="0,0,6,0" TextWrapping="NoWrap"
+                               ToolTip="tcp or udp"/>
+                    <TextBlock Grid.Column="1" Text="Host address" Style="{StaticResource HintText3}" Margin="0,0,6,0" TextWrapping="NoWrap"
+                               ToolTip="127.0.0.1 reaches only this PC - another address is reachable from your local network too."/>
+                    <TextBlock Grid.Column="2" Text="PC port" Style="{StaticResource HintText3}" Margin="0,0,6,0" TextWrapping="NoWrap"
+                               ToolTip="The port on this PC - connect to localhost:&lt;this port&gt; to reach the service."/>
+                    <TextBlock Grid.Column="4" Text="VM port" Style="{StaticResource HintText3}" Margin="0,0,6,0" TextWrapping="NoWrap"
+                               ToolTip="The port the service listens on inside the VM."/>
+                </Grid>
+                <StackPanel x:Name="PortForwardRowsPanel" Margin="0,0,0,6"/>
+                <TextBlock Text="A host address other than 127.0.0.1 is reachable from your local network, not just this PC." Style="{StaticResource HintText3}" Margin="0,0,0,6"/>
+                <TextBlock x:Name="PortForwardsErrorText" Style="{StaticResource FieldError2}"/>
+            </StackPanel>
+
             <StackPanel Margin="0,0,0,18">
                 <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

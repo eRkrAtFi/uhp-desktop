@@ -297,12 +297,29 @@ placeholder:
   not - only output produced after the reattach is kept, for the same
   reason its console can't recover a reattach gap's output at all (see
   the point above).
+- **QEMU port forwarding** (host port -> guest port, QEMU's own
+  user-mode NAT `hostfwd`) - Classic editor offers 3 fixed presets
+  (SSH 2222->22, HTTP 8080->80, RDP 13389->3389, host port editable);
+  Developer editor offers a free add/remove table (protocol, host
+  address, host port, guest port). A host port already in use by
+  another running Environment, or by an unrelated program on this
+  machine (an actual trial bind, not just a list check), blocks Power
+  On with a clear message; a collision with another Environment's own
+  configured rule that is not currently running is only a Save-time
+  warning. riscv-emu has no hostfwd equivalent at all - its own NAT
+  backend (`src/net.c`) does not implement port forwarding, so this is
+  QEMU-only - the Summary tab's own Port forwarding card is hidden
+  entirely for a riscv-emu Environment, and the Networking page's own
+  new "Port forwarding" column always reads "-" there too. Active rules
+  are shown (with copy-to-clipboard) on the Summary tab, and read-only
+  on the Networking page.
 
 **Does not work yet:**
-- **Networking** is a read-only overview (engine, mode, guest/gateway
-  address per Environment) - no port forwarding, no bridged or custom
-  network topologies yet; per-Environment disk/network settings
-  themselves (in the Environment's own Edit window) already work.
+- **Networking** page is still a read-only overview (engine, mode,
+  guest/gateway address, and - since #67 - each Environment's own port
+  forwarding rules, per Environment) - no bridged or custom network
+  topologies; editing happens in the Classic/Developer editors
+  themselves, not from this page.
 - `make gdb-test` (riscv-emu's own GDB stub, differentially verified
   against real QEMU through lldb) is skipped in CI - the choco-
   installed lldb crashes on GitHub's own Windows runner; it runs and

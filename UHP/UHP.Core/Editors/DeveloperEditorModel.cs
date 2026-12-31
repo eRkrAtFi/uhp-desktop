@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using UHP.Core.Models;
 using UHP.Core.Services;
@@ -20,6 +21,7 @@ public enum DeveloperEditorField
     UefiCode,
     UefiVars,
     Architecture,
+    PortForwards,
     General,
 }
 
@@ -79,6 +81,14 @@ public sealed class DeveloperEditorModel
     public int GdbPort;
     public bool GdbEnabled;
     public bool GdbWaitForDebugger;
+
+    /// <summary>v1.0 roadmap item 3 (#67), QEMU only (riscv-emu has no
+    /// hostfwd equivalent - see PortForward's own remarks). Written to
+    /// env.Platform.PortForwards only when IsQemu (see WriteTo) -
+    /// switching Engine to riscv-emu never clears this, same "preserve
+    /// in case the user switches back" rule every other QEMU-only field
+    /// here already follows (see UnusedFieldsFor).</summary>
+    public List<PortForward> PortForwards = new();
 
     public bool IsQemu => EngineId != "RiscvEmu";
 
@@ -154,6 +164,7 @@ public sealed class DeveloperEditorModel
             GdbPort = env.Debug.GdbPort,
             GdbEnabled = env.Debug.GdbEnabled,
             GdbWaitForDebugger = env.Debug.GdbWaitForDebugger,
+            PortForwards = env.Platform.PortForwards.Select(r => new PortForward { Protocol = r.Protocol, HostAddress = r.HostAddress, HostPort = r.HostPort, GuestPort = r.GuestPort }).ToList(),
         };
     }
 
@@ -171,6 +182,7 @@ public sealed class DeveloperEditorModel
         if (!string.IsNullOrWhiteSpace(FirmwarePath) || !string.IsNullOrWhiteSpace(UefiProfile)) lost.Add("Firmware");
         if (!string.IsNullOrWhiteSpace(CdromPath)) lost.Add("CD-ROM / ISO");
         if (!string.IsNullOrWhiteSpace(ExtraArgs)) lost.Add("Extra arguments");
+        if (PortForwards.Count > 0) lost.Add("Port forwarding");
         return lost;
     }
 
@@ -256,6 +268,13 @@ public sealed class DeveloperEditorModel
                 errorMessage = FirmwareOverrideEnabled
                     ? $"{uefiCompatError} Pick x86_64 and Machine type q35, or turn off the UEFI firmware override."
                     : $"{uefiCompatError} Pick x86_64 and Machine type q35 - a UEFI application always needs this combination.";
+                return false;
+            }
+
+            if (VmProcessManager.ValidatePortForwards(PortForwards) is { } portForwardError)
+            {
+                errorField = DeveloperEditorField.PortForwards;
+                errorMessage = portForwardError;
                 return false;
             }
         }
@@ -350,6 +369,7 @@ public sealed class DeveloperEditorModel
             env.Workload.CdromPath = CdromPath.Trim();
             env.Workload.BootOrder = BootOrder.Trim();
             env.Workload.ExtraArgs = ExtraArgs.Trim();
+            env.Platform.PortForwards = PortForwards.Select(r => new PortForward { Protocol = r.Protocol, HostAddress = r.HostAddress, HostPort = r.HostPort, GuestPort = r.GuestPort }).ToList();
         }
 
         env.Workload.ElfPath = kind == WorkloadKind.BareMetalElf ? ElfPath.Trim() : env.Workload.ElfPath;

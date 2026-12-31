@@ -647,6 +647,29 @@
                                                 <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding Hardware.ConsoleDescription}"/>
                                             </Grid>
                                         </Border>
+
+                                        <!-- v1.0 roadmap item 3 (#67): hidden entirely for riscv-emu
+                                             (Hardware.HasPortForwards is always false there - see
+                                             VmHardwareDescription's own remarks), not shown empty. -->
+                                        <StackPanel Visibility="{Binding Hardware.HasPortForwards, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="Port forwarding" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
+                                            <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16" Margin="0,0,0,20">
+                                                <ItemsControl ItemsSource="{Binding Hardware.PortForwardSummaries}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Grid Margin="0,0,0,6">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="0" Text="{Binding}" VerticalAlignment="Center" FontFamily="Consolas"/>
+                                                                <Button Grid.Column="1" Content="Copy" Padding="8,2" FontSize="11" Click="CopyPortForwardSummaryButton_Click"/>
+                                                            </Grid>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </Border>
+                                        </StackPanel>
                                     </StackPanel>
                                 </ScrollViewer>
                             </TabItem>
@@ -1089,8 +1112,9 @@
                     </DockPanel>
 
                     <!-- Phase 6: per-Environment network configuration,
-                         read-only - no port forwarding yet (see
-                         vision/NEXT.md). -->
+                         read-only - the actual editing happens in the
+                         Classic/Developer editors (v1.0 roadmap item 3,
+                         #67, added the Port forwarding column below). -->
                     <DockPanel x:Name="NetworkingPage" Visibility="Collapsed">
                         <Border DockPanel.Dock="Top" Background="{StaticResource PanelBg}" Padding="16,12"
                                 BorderBrush="{StaticResource CardBorder}" BorderThickness="0,0,0,1">
@@ -1099,17 +1123,82 @@
                         <DataGrid x:Name="NetworkList" Margin="0" IsReadOnly="True"
                                   MouseDoubleClick="NetworkList_MouseDoubleClick" AutomationProperties.Name="Network list">
                             <DataGrid.Columns>
-                                <DataGridTextColumn Header="Environment" Binding="{Binding EnvironmentName}" Width="2*">
+                                <!-- Manual test feedback, 2026-12-31: with no MinWidth at
+                                     all, adding the 6th (Port forwarding) column pushed the
+                                     total requested width past what a realistic (non-
+                                     maximized) window actually has available - WPF's default
+                                     star-column behavior is to shrink EVERY column (even the
+                                     Width="100"-style ones) down toward its own default
+                                     MinWidth=20 floor rather than ever showing a horizontal
+                                     scrollbar, so every header rendered as 2-3 illegible
+                                     characters. An explicit MinWidth per column (comfortably
+                                     fitting its own header text) makes DataGrid fall back to
+                                     a horizontal scrollbar once that floor is hit, instead of
+                                     shrinking further.
+
+                                     Follow-up manual test feedback, 2026-12-31: fixed-pixel
+                                     widths on Engine/Mode/Guest address/Gateway then left real
+                                     window width unused while their own content (e.g. "10.0.2.15
+                                     (default NAT gateway/DNS)") still got cut off with no
+                                     ellipsis at all (no ToolTip/TextTrimming ElementStyle was
+                                     ever set on these two). Every column is now star-sized, so
+                                     the available width is actually used, and every column gets
+                                     the same ToolTip+TextTrimming treatment Environment/Port
+                                     forwarding already had. -->
+                                <DataGridTextColumn Header="Environment" Binding="{Binding EnvironmentName}" Width="2*" MinWidth="110">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="ToolTip" Value="{Binding EnvironmentName}"/>
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
                                         </Style>
                                     </DataGridTextColumn.ElementStyle>
                                 </DataGridTextColumn>
-                                <DataGridTextColumn Header="Engine" Binding="{Binding EngineDisplayName}" Width="100"/>
-                                <DataGridTextColumn Header="Mode" Binding="{Binding Mode}" Width="80"/>
-                                <DataGridTextColumn Header="Guest address" Binding="{Binding GuestAddressText}" Width="120"/>
-                                <DataGridTextColumn Header="Gateway" Binding="{Binding GatewayAddressText}" Width="120"/>
+                                <DataGridTextColumn Header="Engine" Binding="{Binding EngineDisplayName}" Width="1*" MinWidth="70">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="ToolTip" Value="{Binding EngineDisplayName}"/>
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Header="Mode" Binding="{Binding Mode}" Width="0.8*" MinWidth="60">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="ToolTip" Value="{Binding Mode}"/>
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Header="Guest address" Binding="{Binding GuestAddressText}" Width="2*" MinWidth="100">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="ToolTip" Value="{Binding GuestAddressText}"/>
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Header="Gateway" Binding="{Binding GatewayAddressText}" Width="1.5*" MinWidth="70">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="ToolTip" Value="{Binding GatewayAddressText}"/>
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
+                                <!-- v1.0 roadmap item 3 (#67) - "-" for riscv-emu/Mode=none/
+                                     no rules configured, same convention as the two columns
+                                     above. The cell itself shows a single rule directly but
+                                     collapses 2+ rules to a count ("3 rules") - the ToolTip
+                                     lists every rule on its own line, and double-click still
+                                     opens the full, selectable/copyable RowDetailWindow. -->
+                                <DataGridTextColumn Header="Port forwarding" Binding="{Binding PortForwardsCellText}" Width="2*" MinWidth="130">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="ToolTip" Value="{Binding PortForwardsTooltipText}"/>
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
                             </DataGrid.Columns>
                         </DataGrid>
                     </DockPanel>

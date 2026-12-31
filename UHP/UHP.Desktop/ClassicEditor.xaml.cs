@@ -74,10 +74,23 @@ public partial class ClassicEditor : UserControl
         if (model.UseUefi) UefiRadio.IsChecked = true;
         else BiosRadio.IsChecked = true;
 
+        SshForwardCheckBox.IsChecked = model.SshForwardEnabled;
+        SshHostPortBox.Text = model.SshHostPort.ToString();
+        HttpForwardCheckBox.IsChecked = model.HttpForwardEnabled;
+        HttpHostPortBox.Text = model.HttpHostPort.ToString();
+        RdpForwardCheckBox.IsChecked = model.RdpForwardEnabled;
+        RdpHostPortBox.Text = model.RdpHostPort.ToString();
+        NetworkCheckBox.Checked += (_, _) => UpdatePortForwardingVisibility();
+        NetworkCheckBox.Unchecked += (_, _) => UpdatePortForwardingVisibility();
+        UpdatePortForwardingVisibility();
+
         AcceleratorCombo.SelectionChanged += (_, _) => UpdateAutoSummary();
         DisplayCombo.SelectionChanged += (_, _) => UpdateAutoSummary();
         UpdateAutoSummary();
     }
+
+    private void UpdatePortForwardingVisibility() =>
+        PortForwardingSection.Visibility = NetworkCheckBox.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
 
     private static void SelectComboItem(ComboBox combo, string value)
     {
@@ -184,6 +197,9 @@ public partial class ClassicEditor : UserControl
             ExtraArgs = ExtraArgsBox.Text,
             NetworkEnabled = NetworkCheckBox.IsChecked == true,
             UseUefi = UefiRadio.IsChecked == true,
+            SshForwardEnabled = SshForwardCheckBox.IsChecked == true,
+            HttpForwardEnabled = HttpForwardCheckBox.IsChecked == true,
+            RdpForwardEnabled = RdpForwardCheckBox.IsChecked == true,
         };
 
         if (!int.TryParse(MemoryBox.Text.Trim(), out var memory) || memory < 16)
@@ -200,6 +216,27 @@ public partial class ClassicEditor : UserControl
         }
         model.CpuCores = cpu;
 
+        if (model.SshForwardEnabled && (!int.TryParse(SshHostPortBox.Text.Trim(), out var sshPort) || sshPort < 1 || sshPort > 65535))
+        {
+            ShowFieldError(PortForwardsErrorText, "SSH host port must be a number from 1 to 65535.");
+            return false;
+        }
+        model.SshHostPort = int.TryParse(SshHostPortBox.Text.Trim(), out var sshHostPort) ? sshHostPort : model.SshHostPort;
+
+        if (model.HttpForwardEnabled && (!int.TryParse(HttpHostPortBox.Text.Trim(), out var httpPort) || httpPort < 1 || httpPort > 65535))
+        {
+            ShowFieldError(PortForwardsErrorText, "HTTP host port must be a number from 1 to 65535.");
+            return false;
+        }
+        model.HttpHostPort = int.TryParse(HttpHostPortBox.Text.Trim(), out var httpHostPort) ? httpHostPort : model.HttpHostPort;
+
+        if (model.RdpForwardEnabled && (!int.TryParse(RdpHostPortBox.Text.Trim(), out var rdpPort) || rdpPort < 1 || rdpPort > 65535))
+        {
+            ShowFieldError(PortForwardsErrorText, "RDP host port must be a number from 1 to 65535.");
+            return false;
+        }
+        model.RdpHostPort = int.TryParse(RdpHostPortBox.Text.Trim(), out var rdpHostPort) ? rdpHostPort : model.RdpHostPort;
+
         if (!model.TryApplyTo(_env, _vmService, _settings.QemuDir, out var errorField, out var errorMessage))
         {
             var block = errorField switch
@@ -207,6 +244,7 @@ public partial class ClassicEditor : UserControl
                 ClassicEditorField.Name => NameErrorText,
                 ClassicEditorField.Memory => MemoryErrorText,
                 ClassicEditorField.Cpu => CpuErrorText,
+                ClassicEditorField.PortForwards => PortForwardsErrorText,
                 _ => GeneralErrorText,
             };
             ShowFieldError(block, errorMessage);
@@ -216,6 +254,7 @@ public partial class ClassicEditor : UserControl
         HideFieldError(NameErrorText);
         HideFieldError(MemoryErrorText);
         HideFieldError(CpuErrorText);
+        HideFieldError(PortForwardsErrorText);
         HideFieldError(GeneralErrorText);
         return true;
     }

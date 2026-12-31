@@ -536,6 +536,7 @@ public partial class MainWindow : Window
             ("Mode", net.Mode),
             ("Guest address", net.GuestAddressText),
             ("Gateway", net.GatewayAddressText),
+            ("Port forwarding", net.PortForwardsText),
         }) { Owner = this };
         dialog.ShowDialog();
     }
@@ -842,7 +843,19 @@ public partial class MainWindow : Window
         // more) and completes it with the real result below.
         var startTask = _vmService.StartAsync(item.Config, _settings);
         RefreshToolbarState();
-        await startTask;
+        var startResult = await startTask;
+
+        // Manual test feedback, 2026-12-31: a Power On refused by
+        // VmService (e.g. #67's own port-forward collision/trial-bind
+        // block) used to show nothing at all here - Recent Tasks was the
+        // only place it ever surfaced, and this handler never looked
+        // there itself. A clear dialog for any refusal, not just the
+        // engine-not-found pre-check above, matches what #67's own
+        // agreed design actually asked for ("zrozumiteľná správa").
+        if (startResult.Outcome == StartOutcome.Failed)
+        {
+            ConfirmDialog.ShowNotice(this, startResult.Message, "Power On failed");
+        }
 
         // Never auto-opens a console window - the Console button/context-
         // menu item is the one way to reach it from the list (opens the
@@ -935,6 +948,17 @@ public partial class MainWindow : Window
         var item = SelectedItem;
         if (item?.GdbAttachCommand is not { } command) return;
         System.Windows.Clipboard.SetText(command);
+    }
+
+    /// <summary>v1.0 roadmap item 3 (#67) - the Summary tab's own Port
+    /// forwarding card, one "Copy" button per row. DataContext on a
+    /// Button inside an ItemsControl's own DataTemplate is the bound
+    /// item itself (one of Hardware.PortForwardSummaries' own strings),
+    /// not SelectedItem - same reasoning as every other per-row button
+    /// in a templated list.</summary>
+    private void CopyPortForwardSummaryButton_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is string summary) System.Windows.Clipboard.SetText(summary);
     }
 
     /// <summary>Opens this VM's own engine diagnostic log (EngineLogService)
@@ -1358,16 +1382,29 @@ public partial class MainWindow : Window
     private void RestoreColumnWidths()
     {
         foreach (var (grid, key) in ResizableGrids())
+        {
+            var specs = grid.Columns.Select(c => new ColumnWidthSpec(c.Header?.ToString() ?? "", c.Width.IsStar)).ToList();
+            var resolved = ColumnWidthPersistence.Resolve(specs, _settings.ColumnWidths, _settings.ColumnSetFingerprints, key);
             foreach (var column in grid.Columns)
-                if (_settings.ColumnWidths.TryGetValue($"{key}.{column.Header}", out var width) && width > 0)
-                    column.Width = new DataGridLength(width);
+            {
+                if (!resolved.TryGetValue(column.Header?.ToString() ?? "", out var width)) continue;
+                column.Width = column.Width.IsStar
+                    ? new DataGridLength(width, DataGridLengthUnitType.Star)
+                    : new DataGridLength(width, DataGridLengthUnitType.Pixel);
+            }
+        }
     }
 
     private void SaveColumnWidths()
     {
         foreach (var (grid, key) in ResizableGrids())
-            foreach (var column in grid.Columns)
-                _settings.ColumnWidths[$"{key}.{column.Header}"] = column.ActualWidth;
+        {
+            var columns = grid.Columns
+                .Select(c => (new ColumnWidthSpec(c.Header?.ToString() ?? "", c.Width.IsStar),
+                              c.Width.IsStar ? c.Width.Value : c.ActualWidth))
+                .ToList();
+            ColumnWidthPersistence.Save(columns, _settings.ColumnWidths, _settings.ColumnSetFingerprints, key);
+        }
         _settings.Save();
     }
 
@@ -1670,8 +1707,33 @@ public partial class MainWindow : Window
             _ => false,
         };
         if (!applied) return false;
+
+        // v1.0 roadmap item 3 (#67): Save-time port-forward collision
+        // check is a warning, not a block (see VmService.
+        // FindPortForwardWarnings's own remarks - another Environment
+        // might never actually run at the same time as this one), but
+        // still asked BEFORE committing, with a real choice, not as an
+        // OK-only notice after the Save already happened. Manual test
+        // feedback, 2026-12-31: the original after-the-fact OK-only
+        // dialog read like an error report with no way to tell the
+        // change had already been saved - "Save anyway"/"Go back" makes
+        // both the choice and its consequence explicit. Follow-up
+        // feedback the same day: this used to append its own "only
+        // matters if both run at the same time" sentence on top of
+        // FindPortForwardWarnings' own, nearly identical one, reading
+        // as a duplicated warning - the message already says this once.
+        var portForwardWarnings = _vmService.FindPortForwardWarnings(item.Config);
+        if (portForwardWarnings.Count > 0)
+        {
+            var saveAnyway = ConfirmDialog.ShowChoice(this,
+                string.Join("\n", portForwardWarnings),
+                "Port forwarding conflict", "Save anyway", "Go back");
+            if (!saveAnyway) return false;
+        }
+
         _vmService.Save(item.Config);
         item.RefreshFromConfig();
+
         if (item.IsNewUnsaved)
         {
             item.IsNewUnsaved = false;

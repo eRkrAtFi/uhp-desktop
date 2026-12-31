@@ -44,8 +44,23 @@ public class AppSettings
     /// grid's own columns (Environments, Storage, Networking, Recent
     /// Tasks) persist their width here on close and restore it on the
     /// next launch (PR #7 feedback), instead of resetting to this app's
-    /// own hardcoded default ratios every time.</summary>
+    /// own hardcoded default ratios every time. A star-sized (proportional)
+    /// column's own entry is keyed with a trailing "*" and holds its star
+    /// weight, not a pixel width - see ColumnWidthPersistence's own remarks
+    /// for why a plain pixel entry must never be reinterpreted as one.</summary>
     public Dictionary<string, double> ColumnWidths { get; set; } = new();
+
+    /// <summary>Per-grid key (e.g. "Networking") to the exact ordered list
+    /// of column headers that were present when ColumnWidths was last saved
+    /// for that grid (ColumnWidthPersistence.ComputeFingerprint) - restoring
+    /// skips a grid entirely whenever its current columns don't match this
+    /// byte-for-byte, so an added/removed/renamed/reordered column always
+    /// discards that grid's whole saved set rather than partially
+    /// reapplying widths measured against a different shape. Absent
+    /// entirely in a settings.json saved before this existed, which is
+    /// exactly equivalent to a mismatch for every grid - nothing from an
+    /// older file is ever restored, deliberately.</summary>
+    public Dictionary<string, string> ColumnSetFingerprints { get; set; } = new();
 
     /// <summary>A "qemu" folder bundled next to the .exe (see
     /// package-portable.ps1) wins, then anywhere qemu-system-*.exe is

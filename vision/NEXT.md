@@ -866,11 +866,16 @@ https://github.com/eRkrAtFi/uhp-desktop/issues/72#issuecomment-8233325195
 for the same correction posted on the issue itself.
 
 #88 (stale `publish\riscv-emu\riscv-emu.exe` never refreshed by
-`finish.ps1`) and #89 (`--console-wait-ms`, a fast-exiting guest
-losing output if its one real client took longer than a fixed 2000ms
-to connect at all) were found separately, via a CI flake investigation
-during #88's own review, not by this local stress run - but are part
-of the same #72 triage effort and are now merged too. One correction
+`finish.ps1`) was found during #87's own manual UI test (an isolated
+test instance's `RiscvEmuDir` pointed at a stale build missing
+`--console-port` entirely). #89 (`--console-wait-ms`, a fast-exiting
+guest losing output if its one real client took longer than a fixed
+2000ms to connect at all) was found separately, via a CI flake
+investigation during #88's own review. Neither was found by this
+local stress run - but both are part of the same #72 triage effort and
+are now merged too. (A first version of this paragraph conflated the
+two discoveries, attributing #88 to the same CI-flake investigation
+that actually found #89 - corrected here, 2026-12-31.) One correction
 along the way, for the record: an earlier comment on #72
 (https://github.com/eRkrAtFi/uhp-desktop/issues/72#issuecomment-8229942231)
 incorrectly claimed there was no first-client wait at all; corrected in
@@ -2010,3 +2015,19 @@ project's own - one that, unlike `linux-riscv-emu.config`, *does*
 enable `CONFIG_PCI` and expects `virtio-net-pci`/`e1000` even on a
 "virt" machine type. Not implemented now - no concrete UI design yet,
 and nothing in this project's own test matrix currently needs it.
+
+## Open item (noted during #67, not implemented): export/import (#68) needs to decide what happens to `Platform.PortForwards`
+
+v1.0 roadmap item 3 (#67, port forwarding/hostfwd) added
+`Platform.PortForwards` - a list of host-port -> guest-port rules, with
+a chosen host address (defaulting to loopback-only). Whenever #68
+(export/import an Environment) is actually designed, it needs to decide
+explicitly what happens to this list on import, rather than silently
+carrying it over: a host port that was free on the machine the export
+came from can easily already be taken (by another Environment, or an
+unrelated program) on the machine it is imported into - the same
+collision #67's own Save-time warning / Power-On-time block already
+guard against for a single machine, but import is the one path that
+hands a whole rule set to a different machine at once, possibly many
+rules in one step. Not designed here - just flagged so #68's own design
+pass does not overlook it.

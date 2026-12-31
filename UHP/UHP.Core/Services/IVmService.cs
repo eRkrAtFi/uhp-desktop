@@ -76,6 +76,13 @@ public interface IVmService : IConsoleSource, IDisposable
     /// "baseName 3", ... .</summary>
     string SuggestEnvironmentName(string baseName);
 
+    /// <summary>v1.0 roadmap item 3 (#67) - other Environments' own
+    /// port-forward rules that collide with vm's, by (Protocol,
+    /// HostAddress, HostPort). Save-time warning only, never a block -
+    /// see VmService's own FindPortForwardWarnings remarks for why.
+    /// Empty means no collision found.</summary>
+    IReadOnlyList<string> FindPortForwardWarnings(EnvironmentConfig vm);
+
     /// <summary>A new EnvironmentConfig of the given Kind, with that engine's own
     /// sensible defaults already applied (e.g. riscv-emu's 512 MB default,
     /// which is sized for it, not inherited from EnvironmentConfig's own class

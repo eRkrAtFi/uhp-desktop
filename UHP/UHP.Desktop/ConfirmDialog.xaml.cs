@@ -47,6 +47,18 @@ public partial class ConfirmDialog : Window
         return dialog.ShowDialog() == true;
     }
 
+    /// <summary>Like ShowYesNo, but with the caller's own button text
+    /// instead of the fixed "Yes"/"No" - for a choice that is not
+    /// actually a yes/no question (e.g. "Save anyway" / "Go back"),
+    /// where "Yes"/"No" buttons would leave which one does what
+    /// ambiguous without reading the message text first.</summary>
+    public static bool ShowChoice(Window? owner, string message, string title, string primaryText, string secondaryText, bool isDestructive = false)
+    {
+        var dialog = new ConfirmDialog(message, title, primaryText, secondaryText, isDestructive);
+        if (owner != null) dialog.Owner = owner;
+        return dialog.ShowDialog() == true;
+    }
+
     /// <summary>Replaces MessageBox.Show(..., MessageBoxButton.OK, ...).
     /// owner may be null - App.ShowCrashMessage has no window to parent
     /// to when the crash happens before any window exists (or the window

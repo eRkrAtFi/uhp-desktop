@@ -413,7 +413,46 @@ public class VmProcessManager : IEngine
             ConsoleDescription: console,
             AcceleratorDescription: env.Platform.Accelerator,
             SupportsGuestDetail: true,
-            SupportsSpeedMetric: false);
+            SupportsSpeedMetric: false,
+            // Gated on NetworkMode == "user", same as BuildArguments's
+            // own hostfwd wiring and VmService.GetNetworkInventory's
+            // identical gate - a stale rule left over from NetworkMode
+            // being switched off is dead data QEMU never reads, and
+            // must not still look "active" on the Summary tab either.
+            PortForwardSummaries: env.Platform.NetworkMode == "user" ? env.Platform.PortForwards.Select(DescribePortForward).ToList() : new List<string>());
+    }
+
+    /// <summary>v1.0 roadmap item 3 (#67) - one PortForward rule,
+    /// formatted for the Summary tab's own copy-to-clipboard row (e.g.
+    /// "SSH: localhost:2222") - the 3 well-known guest ports Classic's
+    /// own presets use get their familiar name; anything else (a
+    /// Developer-editor rule with a different guest port, or udp) falls
+    /// back to the protocol name alone.</summary>
+    internal static string DescribePortForward(PortForward rule)
+    {
+        var isTcp = string.Equals(rule.Protocol, "tcp", StringComparison.OrdinalIgnoreCase);
+        var label = (isTcp, rule.GuestPort) switch
+        {
+            (true, 22) => "SSH",
+            (true, 80) => "HTTP",
+            (true, 3389) => "RDP",
+            _ => rule.Protocol.ToUpperInvariant(),
+        };
+        var hostAddress = string.IsNullOrWhiteSpace(rule.HostAddress) ? "127.0.0.1" : rule.HostAddress;
+        var hostDisplay = hostAddress == "127.0.0.1" ? "localhost" : hostAddress;
+        return $"{label}: {hostDisplay}:{rule.HostPort}";
+    }
+
+    /// <summary>Same rule as DescribePortForward above, formatted for
+    /// the Networking page's own list instead (VmService.
+    /// GetNetworkInventory) - e.g. "TCP 127.0.0.1:2222 \u2192 22". No
+    /// SSH/HTTP/RDP label (the Networking page has no per-row "guest
+    /// port 22" context line the way the Summary tab's card does, so
+    /// the guest port is spelled out directly instead).</summary>
+    internal static string DescribePortForwardVerbose(PortForward rule)
+    {
+        var hostAddress = string.IsNullOrWhiteSpace(rule.HostAddress) ? "127.0.0.1" : rule.HostAddress;
+        return $"{rule.Protocol.ToUpperInvariant()} {hostAddress}:{rule.HostPort} \u2192 {rule.GuestPort}";
     }
 
     /// <summary>Raised on a background thread, not the UI thread - only
@@ -472,6 +511,14 @@ public class VmProcessManager : IEngine
         var binary = QemuLocator.SystemBinaryFor(qemuDir, vm.Platform.Architecture);
         if (binary == null)
             return new StartResult(StartOutcome.Failed, $"No qemu-system-{vm.Platform.Architecture}.exe found in {qemuDir}.");
+
+        // Structural check only (range, duplicates) - the cross-
+        // Environment/actually-occupied-port check (VmService.
+        // CheckPortForwardsBeforeStart) runs one layer up, in
+        // VmService.StartAsync, before this method is ever reached - see
+        // its own remarks for why that needs to be VmService, not here.
+        if (ValidatePortForwards(vm.Platform.PortForwards) is { } portForwardError)
+            return new StartResult(StartOutcome.Failed, portForwardError);
 
         var (uefiError, uefiNvramPath, uefiFatBootDir) = PrepareUefiState(vm);
         if (uefiError != null) return new StartResult(StartOutcome.Failed, uefiError);
@@ -1453,6 +1500,7 @@ public class VmProcessManager : IEngine
         if (process.HasExited)
         {
             var tail = stderr.Tail();
+            if (DescribeHostfwdFailure(tail) is { } hostfwdMessage) return new StartResult(StartOutcome.Failed, hostfwdMessage + vncSuffix);
             var tailSuffix = string.IsNullOrWhiteSpace(tail) ? "" : $" QEMU stderr (tail): {tail}";
             return new StartResult(StartOutcome.Failed, $"Could not start: QEMU exited prematurely (exit code {process.ExitCode}).{tailSuffix}" + vncSuffix);
         }
@@ -1544,6 +1592,69 @@ public class VmProcessManager : IEngine
             return $"UEFI profile \"{uefiProfile}\" needs Architecture = x86_64 and Machine type = q35 (currently \"{architecture}\" / \"{machineType}\").";
         }
         return null;
+    }
+
+    /// <summary>Structural validation only - port ranges and duplicate
+    /// rules within this one list. Says nothing about whether a port is
+    /// actually free or already claimed by a different Environment -
+    /// see VmService.FindPortForwardWarnings (Save-time warning) and
+    /// VmService.CheckPortForwardsBeforeStart (Power-On-time block) for
+    /// that, which need the full set of Environments VmProcessManager
+    /// itself has no access to. Called from here (Power On time, inside
+    /// StartAsync) AND from ClassicEditorModel/DeveloperEditorModel.
+    /// TryApplyTo (Save time) - same shared-validator precedent as
+    /// ValidateUefiCompatibility above, for the same reason: two
+    /// independently-written copies of "is this list well-formed" could
+    /// disagree. Null means valid.</summary>
+    internal static string? ValidatePortForwards(IReadOnlyList<PortForward> rules)
+    {
+        var seen = new HashSet<(string Protocol, string HostAddress, int HostPort)>();
+        for (var i = 0; i < rules.Count; i++)
+        {
+            var rule = rules[i];
+            // Manual test feedback, 2026-12-31: a brand-new "+ Add rule"
+            // row left with no ports typed in at all writes HostPort/
+            // GuestPort as -1 (DeveloperEditor.BuildModelFromControls'
+            // int.TryParse fallback) - this already correctly blocked
+            // the save before this change (confirmed live: no silent
+            // save, no Recent Tasks row), but "Host port -1 is out of
+            // range" read like an internal detail rather than "you left
+            // this blank." A row number is included once there is more
+            // than one rule, so a multi-rule form points at the actual
+            // offending row instead of just "a port forwarding rule" in
+            // general.
+            var rowLabel = rules.Count > 1 ? $"Rule {i + 1}: " : "";
+            if (rule.HostPort < 1 || rule.HostPort > 65535)
+                return rule.HostPort < 1
+                    ? $"{rowLabel}enter a port on this PC (1-65535), or remove this rule."
+                    : $"{rowLabel}port on this PC ({rule.HostPort}) is out of range (must be 1-65535).";
+            if (rule.GuestPort < 1 || rule.GuestPort > 65535)
+                return rule.GuestPort < 1
+                    ? $"{rowLabel}enter a port in the VM (1-65535), or remove this rule."
+                    : $"{rowLabel}port in the VM ({rule.GuestPort}) is out of range (must be 1-65535).";
+            var hostAddress = string.IsNullOrWhiteSpace(rule.HostAddress) ? "127.0.0.1" : rule.HostAddress;
+            var key = (rule.Protocol.ToLowerInvariant(), hostAddress, rule.HostPort);
+            if (!seen.Add(key))
+                return $"{rowLabel}duplicate rule: {rule.Protocol.ToUpperInvariant()} {hostAddress}:{rule.HostPort} is forwarded by more than one rule.";
+        }
+        return null;
+    }
+
+    /// <summary>QEMU's own hostfwd failure message is raw and unhelpful
+    /// ("Could not set up host forwarding rule 'tcp:127.0.0.1:2222-:22'")
+    /// - this is the one, narrow race VmService.CheckPortForwardsBeforeStart's
+    /// own Power-On-time trial bind cannot close: the port could still be
+    /// grabbed by something else in the gap between that check and QEMU's
+    /// own bind. Null if the tail does not look like a hostfwd failure at
+    /// all - DescribeStartFailure's own generic raw-stderr message still
+    /// applies to every other kind of startup failure.</summary>
+    internal static string? DescribeHostfwdFailure(string stderrTail)
+    {
+        if (string.IsNullOrWhiteSpace(stderrTail)) return null;
+        if (stderrTail.IndexOf("host forwarding rule", StringComparison.OrdinalIgnoreCase) < 0 &&
+            stderrTail.IndexOf("hostfwd", StringComparison.OrdinalIgnoreCase) < 0)
+            return null;
+        return "Could not start: QEMU failed to set up one of this Environment's port forwarding rules - the host port is likely already in use by another program that grabbed it after this app's own check. Close that program, or change the host port, then try again.";
     }
 
     /// <summary>The effective (Machine type, UEFI profile) pair for a
@@ -2077,8 +2188,22 @@ public class VmProcessManager : IEngine
 
         if (vm.Platform.NetworkMode == "user")
         {
+            // v1.0 roadmap item 3 (#67): one ",hostfwd=<protocol>:
+            // <hostaddress>:<hostport>-:<guestport>" clause per rule,
+            // appended onto the same -netdev user argument QEMU already
+            // gets - hostfwd is a netdev sub-option, not a separate flag.
+            // ValidatePortForwards below is assumed already clean by the
+            // time this runs (StartAsync/ClassicEditorModel/
+            // DeveloperEditorModel.TryApplyTo all call it first) - this
+            // is pure string-building, no validation of its own.
+            var netdev = "user,id=net0";
+            foreach (var rule in vm.Platform.PortForwards)
+            {
+                var hostAddress = string.IsNullOrWhiteSpace(rule.HostAddress) ? "127.0.0.1" : rule.HostAddress;
+                netdev += $",hostfwd={rule.Protocol}:{hostAddress}:{rule.HostPort}-:{rule.GuestPort}";
+            }
             args.Add("-netdev");
-            args.Add("user,id=net0");
+            args.Add(netdev);
             args.Add("-device");
             args.Add($"{NicModelFor(vm.Platform.MachineType)},netdev=net0");
         }
