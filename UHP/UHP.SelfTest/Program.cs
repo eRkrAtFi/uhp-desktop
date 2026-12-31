@@ -5863,6 +5863,20 @@ Console.WriteLine("\n--- v1.0 roadmap item 3 (#67): PortForward validation, back
         Check(pfBlockedResult.Outcome == StartOutcome.Failed && pfBlockedResult.Message.Contains("already in use"), true,
             "StartAsync refuses Power On when the configured host port is already held by another program (real trial bind) - never launches qemu-system-x86_64.exe",
             $" (actual: {pfBlockedResult})");
+
+        // Manual test feedback, 2026-12-31: this block used to run (and
+        // return) before BeginTask was ever called, so it never recorded
+        // anything in Recent Tasks at all - Power On appeared to do
+        // nothing whatsoever. A real Recent Tasks row, Failed with the
+        // same message, is what actually proves the fix (moving the
+        // check inside the same BeginTask/CompleteTask machinery every
+        // other StartAsync failure already uses), not just that
+        // StartResult itself still reports the right thing.
+        var pfBlockedTask = pfBlockService.GetRecentTasks().FirstOrDefault(t => t.Target == pfBlockedVm.Name && t.Name == "Power On");
+        Check(pfBlockedTask != null && pfBlockedTask.Status == "Failed" && pfBlockedTask.Result == pfBlockedResult.Message, true,
+            "...and this refusal is recorded in Recent Tasks too, not silent - same message as the returned StartResult",
+            $" (actual: {(pfBlockedTask == null ? "no matching task found" : $"Status={pfBlockedTask.Status}, Result={pfBlockedTask.Result}")})");
+
         pfBlockService.Delete(pfBlockedVm);
     }
     finally

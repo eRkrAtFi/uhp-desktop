@@ -343,6 +343,26 @@
                     <TextBlock Text="Port forwarding" Style="{StaticResource SectionHeading}" Margin="0" Grid.Column="0"/>
                     <Button Grid.Column="1" Content="+ Add rule" Click="AddPortForwardRowButton_Click"/>
                 </Grid>
+                <TextBlock Text="A rule connects a port on this PC to a port the service listens on inside the VM - they are usually different numbers." Style="{StaticResource HintText3}" Margin="0,0,0,8" TextWrapping="Wrap"/>
+                <!-- Manual test feedback, 2026-12-31: the table had no column
+                     headers at all, and it was not clear why a port had to be
+                     entered twice. Widths match AddPortForwardRow's own cells
+                     exactly (protocol/host address/host port/arrow/guest
+                     port/remove), so the header row lines up with real rows. -->
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="64"/>
+                        <ColumnDefinition Width="110"/>
+                        <ColumnDefinition Width="64"/>
+                        <ColumnDefinition Width="16"/>
+                        <ColumnDefinition Width="64"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="Protocol" Style="{StaticResource HintText3}" Margin="0,0,6,0"/>
+                    <TextBlock Grid.Column="1" Text="Host address" Style="{StaticResource HintText3}" Margin="0,0,6,0"/>
+                    <TextBlock Grid.Column="2" Text="Port on this PC" Style="{StaticResource HintText3}" Margin="0,0,6,0"/>
+                    <TextBlock Grid.Column="4" Text="Port in VM" Style="{StaticResource HintText3}" Margin="0,0,6,0"/>
+                </Grid>
                 <StackPanel x:Name="PortForwardRowsPanel" Margin="0,0,0,6"/>
                 <TextBlock Text="A host address other than 127.0.0.1 is reachable from your local network, not just this PC." Style="{StaticResource HintText3}" Margin="0,0,0,6"/>
                 <TextBlock x:Name="PortForwardsErrorText" Style="{StaticResource FieldError2}"/>

@@ -250,6 +250,27 @@ public partial class DeveloperEditor : UserControl
         var guestPortBox = new TextBox { Width = 64, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, Text = rule != null ? rule.GuestPort.ToString() : "" };
         var removeButton = new System.Windows.Controls.Button { Content = "Remove", VerticalAlignment = VerticalAlignment.Center };
 
+        // Manual test feedback, 2026-12-31: it was not clear why a port
+        // had to be entered twice - for a brand-new row only (loading an
+        // existing saved rule leaves both fields exactly as saved), Port
+        // in VM mirrors whatever is typed into Port on this PC until the
+        // user actually edits Port in VM themselves, at which point it
+        // stops following (the two numbers are genuinely often
+        // different - this is just a starting point, not a constraint).
+        var guestPortEditedByUser = rule != null;
+        var settingGuestPortProgrammatically = false;
+        hostPortBox.TextChanged += (_, _) =>
+        {
+            if (guestPortEditedByUser) return;
+            settingGuestPortProgrammatically = true;
+            guestPortBox.Text = hostPortBox.Text;
+            settingGuestPortProgrammatically = false;
+        };
+        guestPortBox.TextChanged += (_, _) =>
+        {
+            if (!settingGuestPortProgrammatically) guestPortEditedByUser = true;
+        };
+
         var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
         foreach (var width in new[] { GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto })
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = width });

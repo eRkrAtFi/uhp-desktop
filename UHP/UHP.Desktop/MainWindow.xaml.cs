@@ -843,7 +843,19 @@ public partial class MainWindow : Window
         // more) and completes it with the real result below.
         var startTask = _vmService.StartAsync(item.Config, _settings);
         RefreshToolbarState();
-        await startTask;
+        var startResult = await startTask;
+
+        // Manual test feedback, 2026-12-31: a Power On refused by
+        // VmService (e.g. #67's own port-forward collision/trial-bind
+        // block) used to show nothing at all here - Recent Tasks was the
+        // only place it ever surfaced, and this handler never looked
+        // there itself. A clear dialog for any refusal, not just the
+        // engine-not-found pre-check above, matches what #67's own
+        // agreed design actually asked for ("zrozumiteľná správa").
+        if (startResult.Outcome == StartOutcome.Failed)
+        {
+            ConfirmDialog.ShowNotice(this, startResult.Message, "Power On failed");
+        }
 
         // Never auto-opens a console window - the Console button/context-
         // menu item is the one way to reach it from the list (opens the
@@ -1682,18 +1694,29 @@ public partial class MainWindow : Window
             _ => false,
         };
         if (!applied) return false;
-        _vmService.Save(item.Config);
-        item.RefreshFromConfig();
 
         // v1.0 roadmap item 3 (#67): Save-time port-forward collision
-        // check is a warning only, never a block (see VmService.
-        // FindPortForwardWarnings's own remarks) - shown after the Save
-        // already went through, not in place of it.
+        // check is a warning, not a block (see VmService.
+        // FindPortForwardWarnings's own remarks - another Environment
+        // might never actually run at the same time as this one), but
+        // still asked BEFORE committing, with a real choice, not as an
+        // OK-only notice after the Save already happened. Manual test
+        // feedback, 2026-12-31: the original after-the-fact OK-only
+        // dialog read like an error report with no way to tell the
+        // change had already been saved - "Save anyway"/"Go back" makes
+        // both the choice and its consequence explicit.
         var portForwardWarnings = _vmService.FindPortForwardWarnings(item.Config);
         if (portForwardWarnings.Count > 0)
         {
-            ConfirmDialog.ShowNotice(this, string.Join("\n", portForwardWarnings), "Port forwarding");
+            var saveAnyway = ConfirmDialog.ShowChoice(this,
+                string.Join("\n", portForwardWarnings) + "\n\nThis only matters if both Environments are ever running at the same time.",
+                "Port forwarding conflict", "Save anyway", "Go back");
+            if (!saveAnyway) return false;
         }
+
+        _vmService.Save(item.Config);
+        item.RefreshFromConfig();
+
         if (item.IsNewUnsaved)
         {
             item.IsNewUnsaved = false;

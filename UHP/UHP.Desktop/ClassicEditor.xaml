@@ -183,7 +183,20 @@
              forwarding rule with no NIC at all makes no sense. -->
         <StackPanel x:Name="PortForwardingSection" Margin="0,0,0,14">
             <TextBlock Text="Port forwarding" Style="{StaticResource FieldLabel2}"/>
-            <TextBlock Text="Reach a service running in the guest from this PC, at localhost:&lt;host port&gt;." Style="{StaticResource HintText2}" Margin="0,0,0,8"/>
+            <TextBlock Text="Connects a port on this PC to a port the service listens on inside the VM, e.g. localhost:&lt;port on this PC&gt; reaches SSH on port 22 in the VM." Style="{StaticResource HintText2}" Margin="0,0,0,8" TextWrapping="Wrap"/>
+            <!-- Manual test feedback, 2026-12-31: matches the Developer
+                 editor's own "Port on this PC"/"Port in VM" wording -
+                 the guest port here is fixed per preset (not user-
+                 entered), so only the one editable column needs a
+                 header. -->
+            <Grid Margin="0,0,0,4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="90"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="2" Text="Port on this PC" Style="{StaticResource HintText2}"/>
+            </Grid>
             <Grid Margin="0,0,0,6">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -191,7 +204,7 @@
                     <ColumnDefinition Width="90"/>
                 </Grid.ColumnDefinitions>
                 <CheckBox x:Name="SshForwardCheckBox" Grid.Column="0" Content="SSH" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                <TextBlock Grid.Column="1" Text="localhost:&lt;host port&gt; -&gt; guest port 22" Foreground="{StaticResource TextDim}" FontSize="11" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Text="-&gt; port 22 in the VM" Foreground="{StaticResource TextDim}" FontSize="11" VerticalAlignment="Center"/>
                 <TextBox x:Name="SshHostPortBox" Grid.Column="2" VerticalAlignment="Center"/>
             </Grid>
             <Grid Margin="0,0,0,6">
@@ -201,7 +214,7 @@
                     <ColumnDefinition Width="90"/>
                 </Grid.ColumnDefinitions>
                 <CheckBox x:Name="HttpForwardCheckBox" Grid.Column="0" Content="HTTP" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                <TextBlock Grid.Column="1" Text="localhost:&lt;host port&gt; -&gt; guest port 80" Foreground="{StaticResource TextDim}" FontSize="11" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Text="-&gt; port 80 in the VM" Foreground="{StaticResource TextDim}" FontSize="11" VerticalAlignment="Center"/>
                 <TextBox x:Name="HttpHostPortBox" Grid.Column="2" VerticalAlignment="Center"/>
             </Grid>
             <Grid Margin="0,0,0,6">
@@ -211,7 +224,7 @@
                     <ColumnDefinition Width="90"/>
                 </Grid.ColumnDefinitions>
                 <CheckBox x:Name="RdpForwardCheckBox" Grid.Column="0" Content="RDP" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                <TextBlock Grid.Column="1" Text="localhost:&lt;host port&gt; -&gt; guest port 3389" Foreground="{StaticResource TextDim}" FontSize="11" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Text="-&gt; port 3389 in the VM" Foreground="{StaticResource TextDim}" FontSize="11" VerticalAlignment="Center"/>
                 <TextBox x:Name="RdpHostPortBox" Grid.Column="2" VerticalAlignment="Center"/>
             </Grid>
             <TextBlock x:Name="PortForwardsErrorText" Style="{StaticResource FieldError}"/>

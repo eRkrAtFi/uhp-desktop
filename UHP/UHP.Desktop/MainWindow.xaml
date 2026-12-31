@@ -1123,23 +1123,35 @@
                         <DataGrid x:Name="NetworkList" Margin="0" IsReadOnly="True"
                                   MouseDoubleClick="NetworkList_MouseDoubleClick" AutomationProperties.Name="Network list">
                             <DataGrid.Columns>
-                                <DataGridTextColumn Header="Environment" Binding="{Binding EnvironmentName}" Width="2*">
+                                <!-- Manual test feedback, 2026-12-31: with no MinWidth at
+                                     all, adding the 6th (Port forwarding) column pushed the
+                                     total requested width past what a realistic (non-
+                                     maximized) window actually has available - WPF's default
+                                     star-column behavior is to shrink EVERY column (even the
+                                     Width="100"-style ones) down toward its own default
+                                     MinWidth=20 floor rather than ever showing a horizontal
+                                     scrollbar, so every header rendered as 2-3 illegible
+                                     characters. An explicit MinWidth per column (comfortably
+                                     fitting its own header text) makes DataGrid fall back to
+                                     a horizontal scrollbar once that floor is hit, instead of
+                                     shrinking further. -->
+                                <DataGridTextColumn Header="Environment" Binding="{Binding EnvironmentName}" Width="2*" MinWidth="110">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="ToolTip" Value="{Binding EnvironmentName}"/>
                                         </Style>
                                     </DataGridTextColumn.ElementStyle>
                                 </DataGridTextColumn>
-                                <DataGridTextColumn Header="Engine" Binding="{Binding EngineDisplayName}" Width="100"/>
-                                <DataGridTextColumn Header="Mode" Binding="{Binding Mode}" Width="80"/>
-                                <DataGridTextColumn Header="Guest address" Binding="{Binding GuestAddressText}" Width="120"/>
-                                <DataGridTextColumn Header="Gateway" Binding="{Binding GatewayAddressText}" Width="120"/>
+                                <DataGridTextColumn Header="Engine" Binding="{Binding EngineDisplayName}" Width="100" MinWidth="70"/>
+                                <DataGridTextColumn Header="Mode" Binding="{Binding Mode}" Width="80" MinWidth="60"/>
+                                <DataGridTextColumn Header="Guest address" Binding="{Binding GuestAddressText}" Width="120" MinWidth="100"/>
+                                <DataGridTextColumn Header="Gateway" Binding="{Binding GatewayAddressText}" Width="120" MinWidth="70"/>
                                 <!-- v1.0 roadmap item 3 (#67) - "-" for riscv-emu/Mode=none/
                                      no rules configured, same convention as the two columns
                                      above. Double-click still opens the full RowDetailWindow
                                      for a long rule list this column's own fixed width may
                                      truncate. -->
-                                <DataGridTextColumn Header="Port forwarding" Binding="{Binding PortForwardsText}" Width="2*">
+                                <DataGridTextColumn Header="Port forwarding" Binding="{Binding PortForwardsText}" Width="2*" MinWidth="130">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="ToolTip" Value="{Binding PortForwardsText}"/>

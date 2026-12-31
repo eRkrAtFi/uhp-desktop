@@ -694,15 +694,24 @@ public class VmService : IVmService, IDisposable
         // could trigger - see IVmService's own remarks and
         // UHP.SelfTest's dedicated test for this.
         if (!TryBeginAction(vm.Id, "Power On")) return new StartResult(StartOutcome.Failed, "Another action is already in progress for this VM.");
-        if (CheckPortForwardsBeforeStart(vm) is { } portForwardBlockError)
-        {
-            EndAction(vm.Id);
-            return new StartResult(StartOutcome.Failed, portForwardBlockError);
-        }
         var taskId = _history.BeginTask("Power On", vm.Name);
         lock (_activeStartTaskIdsLock) _activeStartTaskIds[vm.Id] = taskId;
         try
         {
+            // Manual test feedback, 2026-12-31: this check used to run
+            // (and return) BEFORE BeginTask, so a port-forward collision
+            // block never recorded anything at all - Power On appeared to
+            // do nothing whatsoever, no dialog (StartButton_Click shows
+            // none for a generic StartAsync failure, relying entirely on
+            // Recent Tasks) and no Recent Tasks row either. Moved inside
+            // the same try/CompleteTask machinery every other failure
+            // path here already uses, so this one is never silent again.
+            if (CheckPortForwardsBeforeStart(vm) is { } portForwardBlockError)
+            {
+                _history.CompleteTask(taskId, false, portForwardBlockError);
+                return new StartResult(StartOutcome.Failed, portForwardBlockError);
+            }
+
             // A fresh run's own boot log, not whatever was left over from
             // a previous one hours ago - see GetConsoleBuffer's own
             // remarks on why this buffer is not cleared on exit (the
