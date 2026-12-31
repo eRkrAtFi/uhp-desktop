@@ -281,14 +281,18 @@ if (manager.GetState(vm.Id) == VmRunState.Running)
     Console.WriteLine($"query-status: {status}");
 
     Console.WriteLine("\n--- Graceful stop (ACPI powerdown over QMP) ---");
-    var stopMsg = await manager.StopGracefullyAsync(vm);
-    Console.WriteLine(stopMsg);
-
     // A VM with no OS and no power button driver never actually powers off
-    // from ACPI alone, so this is expected to still be running - which is
-    // exactly why the app also offers Force Stop.
-    await Task.Delay(1500);
-    Console.WriteLine($"State 1.5s after ACPI request: {manager.GetState(vm.Id)}");
+    // from ACPI alone - which is exactly why the app also offers Force
+    // Stop, and exactly the case #95 fixed: StopGracefullyAsync now
+    // genuinely waits out its own timeout parameter before returning, so
+    // this is expected to report TimedOut=true here, not the old
+    // hardcoded false. A short, explicit 2s timeout (this is the raw
+    // engine-level API, not the AppSettings.ShutdownTimeoutSeconds-backed
+    // facade - see VmService.ShutdownAsync for that) keeps this fast.
+    var stopResult = await manager.StopGracefullyAsync(vm, TimeSpan.FromSeconds(2));
+    Console.WriteLine(stopResult.Message);
+    Check(stopResult.TimedOut, true, "StopGracefullyAsync (no OS/no power button driver) correctly reports TimedOut, not a silent near-instant \"success\" (#95)");
+    Console.WriteLine($"State right after StopGracefullyAsync returned: {manager.GetState(vm.Id)}");
 
     Console.WriteLine("\n--- Force stop ---");
     var forceMsg = manager.ForceStop(vm);
@@ -1169,7 +1173,7 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
         // afterward (never auto-force-stopped - see ShutdownAsync's own
         // remarks for why), then clean up with an explicit ForceStop,
         // the same as the UI's own Force-Stop-on-timeout offer would.
-        var shortTimeoutSettings = new AppSettings { QemuDir = qemuDir, RiscvEmuDir = riscvEmuDir, RiscvShutdownTimeoutSeconds = 5 };
+        var shortTimeoutSettings = new AppSettings { QemuDir = qemuDir, RiscvEmuDir = riscvEmuDir, ShutdownTimeoutSeconds = 5 };
         var shutdownResult = await service.ShutdownAsync(facadeVmRiscv, shortTimeoutSettings);
         Console.WriteLine($"ShutdownAsync (no initrd, never reaches a shell): \"{shutdownResult.Message}\"");
         Check(shutdownResult.TimedOut, true, "ShutdownAsync (no initrd, never reaches a shell) TimedOut");
@@ -1237,6 +1241,68 @@ Console.WriteLine("\n--- VmService facade (Core architecture refactor) ---");
     {
         Skip("Engine facade: riscv-emu half", RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir)
             ? $"No kernel Image found at '{facadeKernelPath}'."
+            : "riscv-emu not found.");
+    }
+
+    // #95 follow-up: declining the Force-Stop-offer dialog after a timed-
+    // out Shut Down must not stop UHP from watching the real OS process -
+    // a guest that later shuts itself down on its own (the user typing a
+    // shutdown command into the console themselves, well after already
+    // seeing and dismissing that dialog) still has to reach Stopped, with
+    // nobody ever calling ForceStop here. Reuses the same kernel+initrd
+    // image as the "real, responsive guest" test above, in its own fresh
+    // VM/block so the two don't interact.
+    var watchAfterTimeoutKernelPath = Path.Combine(riscvEmuDir, "boot", "KernelImage");
+    var watchAfterTimeoutInitrdPath = Path.Combine(riscvEmuDir, "boot", "initramfs.cpio.gz");
+    if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir) && File.Exists(watchAfterTimeoutKernelPath) && File.Exists(watchAfterTimeoutInitrdPath))
+    {
+        Console.WriteLine("\n--- #95 follow-up: after a timed-out Shut Down (Force Stop declined), UHP keeps watching the process - a guest that later shuts itself down still reaches Stopped ---");
+        var watchVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-watch-after-timeout", Workload = new Workload { KernelPath = watchAfterTimeoutKernelPath, InitrdPath = watchAfterTimeoutInitrdPath } };
+        var watchSettings = new AppSettings { QemuDir = qemuDir, RiscvEmuDir = riscvEmuDir };
+        Console.WriteLine(await service.StartAsync(watchVm, watchSettings));
+
+        // Shut Down immediately, well before the guest's own DHCP-wait
+        // boot (close to a minute - see the "real responsive guest" test
+        // above) could possibly have reached a shell to act on it - a
+        // guaranteed timeout, not a flaky race against boot speed. A 2s
+        // ShutdownTimeoutSeconds (the generalized, all-engines setting)
+        // keeps this fast.
+        var tinyTimeoutSettings = new AppSettings { QemuDir = qemuDir, RiscvEmuDir = riscvEmuDir, ShutdownTimeoutSeconds = 2 };
+        var prematureShutdown = await service.ShutdownAsync(watchVm, tinyTimeoutSettings);
+        Console.WriteLine($"Premature Shut Down (guest still booting, cannot possibly respond yet): \"{prematureShutdown.Message}\"");
+        Check(prematureShutdown.TimedOut, true, "Premature Shut Down (guest still booting) correctly reports TimedOut");
+        Check(service.GetState(watchVm) == VmState.Running, true,
+            "Still Running right after the timeout - exactly the state StopButton_Click leaves it in once the user clicks \"No\" on the Force-Stop-offer dialog",
+            $" (actual: {service.GetState(watchVm)})");
+
+        var shellDeadline = DateTime.UtcNow.AddSeconds(90);
+        while (DateTime.UtcNow < shellDeadline && !service.GetConsoleBuffer(watchVm.Id).Contains(GuestPrompt))
+            await Task.Delay(500);
+        var watchReachedShell = service.GetConsoleBuffer(watchVm.Id).Contains(GuestPrompt);
+        Console.WriteLine($"Reached '{GuestPrompt}' prompt after the earlier, already-timed-out Shut Down attempt: {watchReachedShell}");
+        if (watchReachedShell)
+        {
+            // The guest shutting itself down now, well after that earlier
+            // wait already gave up and returned - nobody calls ForceStop
+            // anywhere in this test.
+            service.SendInput(watchVm.Id, Encoding.UTF8.GetBytes(watchVm.Workload.ShutdownCommand + "\n"));
+            var watchStoppedDeadline = DateTime.UtcNow.AddSeconds(15);
+            while (DateTime.UtcNow < watchStoppedDeadline && service.GetState(watchVm) != VmState.Stopped)
+                await Task.Delay(200);
+            Check(service.GetState(watchVm) == VmState.Stopped, true,
+                "GetState reaches Stopped once the guest shuts itself down on its own, well after an earlier Shut Down attempt had already timed out - Process.Exited stayed wired the whole time, and nothing here ever called ForceStop",
+                $" (actual: {service.GetState(watchVm)})");
+        }
+        else
+        {
+            Console.WriteLine("Never reached a shell within 90s - cannot test the later self-shutdown. Forcing stop.");
+            Console.WriteLine(service.ForceStop(watchVm));
+        }
+    }
+    else
+    {
+        Skip("#95 follow-up: watch process after a timed-out Shut Down", RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir)
+            ? "No kernel Image/initramfs found."
             : "riscv-emu not found.");
     }
 
@@ -1496,19 +1562,24 @@ Console.WriteLine("\n--- Idempotency guards (bug report: double-clicking Console
 
         var shutdownVmNoDup = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-no-dup-shutdown", Platform = new Platform { Architecture = "x86_64", MemoryMB = 128, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "none" } };
         Console.WriteLine(await guardService.StartAsync(shutdownVmNoDup, settings));
-        // No OS/no power button driver - QEMU's own ShutdownAsync only
-        // ever reports "the ACPI request was sent" (TimedOut is always
-        // false for it - see VmService.ShutdownAsync's own remarks) and
-        // returns near-instantly without waiting for the guest to
-        // actually stop, so the VM is still Running right after this -
-        // which is fine, this only needs ShutdownAsync's own CompleteTask
-        // to have recorded its one row. Unlike Force Stop, nothing here
-        // is expected to ALSO appear from DetectUnexpectedStop - this
-        // guest never actually stops on its own (no power button driver),
-        // so there is no real transition for it to react to at all.
-        var shutdownResultNoDup = await guardService.ShutdownAsync(shutdownVmNoDup, settings);
+        // No OS/no power button driver - QEMU's own ShutdownAsync now
+        // genuinely waits out settings.ShutdownTimeoutSeconds before
+        // returning (#95), so TimedOut correctly comes back true here
+        // instead of the old hardcoded false, and the VM is still Running
+        // right after this. This only needs ShutdownAsync's own
+        // CompleteTask to have recorded its one row. Unlike Force Stop,
+        // nothing here is expected to ALSO appear from
+        // DetectUnexpectedStop - this guest never actually stops on its
+        // own (no power button driver), so there is no real transition
+        // for it to react to at all. A short, explicit timeout (not the
+        // 60s default the real app ships with - see settings's own
+        // remarks) keeps this fast without changing what the test
+        // actually proves, same reasoning as shortTimeoutSettings above.
+        var shortQemuShutdownSettings = new AppSettings { QemuDir = settings.QemuDir, RiscvEmuDir = settings.RiscvEmuDir, ShutdownTimeoutSeconds = 3 };
+        var shutdownResultNoDup = await guardService.ShutdownAsync(shutdownVmNoDup, shortQemuShutdownSettings);
         Console.WriteLine($"ShutdownAsync (no disk/no OS - ACPI request only): \"{shutdownResultNoDup.Message}\"");
-        await Task.Delay(1000);
+        Check(shutdownResultNoDup.TimedOut, true, "ShutdownAsync (no disk/no OS, QEMU) correctly reports TimedOut - drives StopButton_Click's Force-Stop-offer dialog for a QEMU VM too (#95)");
+        Check(guardService.GetState(shutdownVmNoDup) == VmState.Running, true, "Still Running right after the timed-out Shut Down - never auto-escalated to Force Stop by itself", $" (actual: {guardService.GetState(shutdownVmNoDup)})");
         var shutdownRows = guardService.GetRecentTasks().Count(t => t.Target == shutdownVmNoDup.Name && t.Name != "Power On");
         Check(shutdownRows == 1, true, "Shut Down still produces exactly one Recent Tasks row for this VM's stop, not a second row from DetectUnexpectedStop", $" (actual: {shutdownRows})");
         Console.WriteLine(guardService.ForceStop(shutdownVmNoDup));
@@ -5388,8 +5459,41 @@ Console.WriteLine("\n--- AppSettings.UiMode: persists through Save/Load like eve
     saved.Save();
     var reloaded = AppSettings.Load();
     Check(reloaded.UiMode == UiMode.Development, true,
-        "UiMode round-trips through the real settings.json (isolated UHP_DATA_DIR) exactly like RiscvShutdownTimeoutSeconds already does",
+        "UiMode round-trips through the real settings.json (isolated UHP_DATA_DIR) exactly like ShutdownTimeoutSeconds already does",
         $" (actual: {reloaded.UiMode})");
+}
+
+Console.WriteLine("\n--- AppSettings: ShutdownTimeoutSeconds migrates additively from the old riscv-emu-only RiscvShutdownTimeoutSeconds, losing nothing (#95 follow-up) ---");
+{
+    AppPaths.EnsureDirectories();
+    // Simulates a settings.json saved by an older build, where this was
+    // still the only such field and riscv-emu-only - Save() back then
+    // always wrote a real value here (never null), the same as every
+    // other property.
+    File.WriteAllText(AppPaths.SettingsFile, "{\"QemuDir\":\"C:\\\\qemu\",\"RiscvEmuDir\":\"\",\"RiscvShutdownTimeoutSeconds\":90}");
+    var migrated = AppSettings.Load();
+    Check(migrated.ShutdownTimeoutSeconds == 90, true,
+        "A pre-existing, customized RiscvShutdownTimeoutSeconds value survives migration into the new, all-engines ShutdownTimeoutSeconds - nothing lost",
+        $" (actual: {migrated.ShutdownTimeoutSeconds})");
+    Check(migrated.RiscvShutdownTimeoutSeconds == null, true,
+        "The legacy field is cleared once migrated, so a later Save() never writes a stale value back out under the old name");
+
+    migrated.Save();
+    var reloadedAfterSave = AppSettings.Load();
+    Check(reloadedAfterSave.ShutdownTimeoutSeconds == 90, true,
+        "The migrated value survives its own Save/Load round trip too",
+        $" (actual: {reloadedAfterSave.ShutdownTimeoutSeconds})");
+    Check(reloadedAfterSave.RiscvShutdownTimeoutSeconds == null, true,
+        "...and the legacy field stays null/absent after that Save, not reintroduced");
+
+    // A brand-new settings.json (never had the legacy field at all) just
+    // uses the new field's own default - nothing to migrate, nothing
+    // lost either.
+    File.Delete(AppPaths.SettingsFile);
+    var fresh = AppSettings.Load();
+    Check(fresh.ShutdownTimeoutSeconds == 60, true,
+        "A brand-new settings.json (no legacy field present) defaults ShutdownTimeoutSeconds to 60s",
+        $" (actual: {fresh.ShutdownTimeoutSeconds})");
 }
 
     // New Save-time validation (same bug report): QEMU machine types

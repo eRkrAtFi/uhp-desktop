@@ -21,16 +21,39 @@ public class AppSettings
     /// i.e. the riscv-emu project's own root folder.</summary>
     public string RiscvEmuDir { get; set; } = DefaultRiscvEmuDir();
 
-    /// <summary>How long VmService.ShutdownAsync waits, after sending a
-    /// riscv-emu VM's own Workload.ShutdownCommand to its console, for the
-    /// guest to actually power itself off before giving up and reporting a
+    /// <summary>How long VmService.ShutdownAsync waits, after asking a VM
+    /// to shut down (QEMU's own ACPI power-down over QMP, or riscv-emu's
+    /// own Workload.ShutdownCommand typed at its console), for the guest
+    /// to actually power itself off before giving up and reporting a
     /// timeout - see VmService.ShutdownAsync's own remarks for why this
-    /// never auto-escalates to Force Stop on its own. 60s is generous for
-    /// a guest that is genuinely going to shut down (the Buildroot-built
-    /// image this project ships with does, in well under that), while
-    /// still being a bounded wait rather than an indefinite one for a
-    /// guest that is not going to respond at all.</summary>
-    public int RiscvShutdownTimeoutSeconds { get; set; } = 60;
+    /// never auto-escalates to Force Stop on its own, for either engine.
+    /// Generalized from the old riscv-emu-only RiscvShutdownTimeoutSeconds
+    /// (see its own remarks below) once #95's fix gave QEMU the same
+    /// timeout-and-report contract: a real guest OS's own ACPI shutdown
+    /// can genuinely take tens of seconds, and Windows guests in
+    /// particular can take minutes - the original #95 fix's own hardcoded
+    /// 8s was far too short for that, and risked offering Force Stop (data
+    /// loss) to a guest that was still shutting down normally. 60s is
+    /// still generous for a guest that is genuinely going to shut down
+    /// (the Buildroot-built image this project ships with does, in well
+    /// under that), while staying a bounded wait rather than an indefinite
+    /// one for a guest that is not going to respond at all; a real OS
+    /// guest needing longer is exactly why this is user-configurable
+    /// (SettingsWindow) rather than a fixed constant.</summary>
+    public int ShutdownTimeoutSeconds { get; set; } = 60;
+
+    /// <summary>Legacy name for ShutdownTimeoutSeconds above, from before
+    /// it covered QEMU too - kept ONLY so a settings.json saved by an
+    /// older build (where this was the only such field, riscv-emu-only)
+    /// preserves whatever value the user had already set there instead of
+    /// silently reverting to the new field's own default. Nullable, with
+    /// no default of its own: a file this old always wrote some value
+    /// here (Save() always serializes every property), so a non-null
+    /// value here means "this came from an old file, migrate it" - see
+    /// Load()'s own migration step, which clears this back to null right
+    /// after copying it into ShutdownTimeoutSeconds, so Save() never
+    /// writes a real value back out under this name again.</summary>
+    public int? RiscvShutdownTimeoutSeconds { get; set; }
 
     /// <summary>Null until the first-run "How will you use UHP?" dialog
     /// has actually been answered once (see UiModeRules/FirstRunModeWindow)
@@ -100,7 +123,19 @@ public class AppSettings
             {
                 var json = File.ReadAllText(AppPaths.SettingsFile);
                 var loaded = JsonSerializer.Deserialize<AppSettings>(json);
-                if (loaded != null) return loaded;
+                if (loaded != null)
+                {
+                    // Additive migration (no loss of the existing value) -
+                    // see RiscvShutdownTimeoutSeconds's own remarks. Only a
+                    // file saved before ShutdownTimeoutSeconds existed at
+                    // all still has a non-null value here.
+                    if (loaded.RiscvShutdownTimeoutSeconds is { } legacyTimeout)
+                    {
+                        loaded.ShutdownTimeoutSeconds = legacyTimeout;
+                        loaded.RiscvShutdownTimeoutSeconds = null;
+                    }
+                    return loaded;
+                }
             }
         }
         catch (Exception)

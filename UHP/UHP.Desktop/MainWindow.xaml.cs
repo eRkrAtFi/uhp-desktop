@@ -880,11 +880,13 @@ public partial class MainWindow : Window
         RefreshRunStates();
 
         // Point 3: a timed-out graceful shutdown offers Force Stop - it
-        // never happens on its own. Only riscv-emu's own leg can set
-        // TimedOut (see ShutdownAsync's own remarks), and only while the
-        // VM the user is looking at is still the same one this result is
-        // actually about - SelectedItem could have changed during the
-        // (up to RiscvShutdownTimeoutSeconds-long) wait.
+        // never happens on its own. Either engine's leg can set TimedOut
+        // (see ShutdownAsync's own remarks - QEMU's own leg started doing
+        // this too in #95), and only while the VM the user is looking at
+        // is still the same one this result is actually about -
+        // SelectedItem could have changed during the wait (up to
+        // _settings.ShutdownTimeoutSeconds, the same setting for both
+        // engines).
         if (result.TimedOut && SelectedItem == item)
         {
             var offerForceStop = ConfirmDialog.ShowYesNo(this,
@@ -1067,10 +1069,10 @@ public partial class MainWindow : Window
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new SettingsWindow(_settings.RiscvShutdownTimeoutSeconds, _settings.UiMode ?? UiMode.Classic) { Owner = this };
+        var dialog = new SettingsWindow(_settings.ShutdownTimeoutSeconds, _settings.UiMode ?? UiMode.Classic) { Owner = this };
         if (dialog.ShowDialog() == true)
         {
-            _settings.RiscvShutdownTimeoutSeconds = dialog.RiscvShutdownTimeoutSeconds;
+            _settings.ShutdownTimeoutSeconds = dialog.ShutdownTimeoutSeconds;
             _settings.UiMode = dialog.SelectedUiMode;
             _settings.Save();
             ApplyUiMode();

@@ -5,18 +5,18 @@ namespace UHP.Desktop;
 
 public partial class SettingsWindow : Window
 {
-    public int RiscvShutdownTimeoutSeconds { get; private set; }
+    public int ShutdownTimeoutSeconds { get; private set; }
 
     /// <summary>App-wide "How will you use UHP?" choice (phase 1 PR 4) -
-    /// read back only on OK, same as RiscvShutdownTimeoutSeconds above;
+    /// read back only on OK, same as ShutdownTimeoutSeconds above;
     /// Cancel leaves AppSettings.UiMode untouched.</summary>
     public UiMode SelectedUiMode { get; private set; }
 
-    public SettingsWindow(int currentRiscvShutdownTimeoutSeconds, UiMode currentUiMode)
+    public SettingsWindow(int currentShutdownTimeoutSeconds, UiMode currentUiMode)
     {
         InitializeComponent();
-        RiscvShutdownTimeoutSeconds = currentRiscvShutdownTimeoutSeconds;
-        RiscvShutdownTimeoutBox.Text = currentRiscvShutdownTimeoutSeconds.ToString();
+        ShutdownTimeoutSeconds = currentShutdownTimeoutSeconds;
+        ShutdownTimeoutBox.Text = currentShutdownTimeoutSeconds.ToString();
         SelectedUiMode = currentUiMode;
         ClassicModeRadio.IsChecked = currentUiMode == UiMode.Classic;
         DevelopmentModeRadio.IsChecked = currentUiMode == UiMode.Development;
@@ -29,12 +29,13 @@ public partial class SettingsWindow : Window
         // a genuinely-shutting-down guest had any real chance to - fall
         // back to the previous value rather than silently saving
         // something that defeats the whole point of this field, same as
-        // VmService.ShutdownAsync's own Math.Max(1, ...) floor already
-        // does defensively for a value that somehow got here anyway.
-        var timeoutText = RiscvShutdownTimeoutBox.Text.Trim();
+        // VmProcessManager/RiscvEmuProcessManager's own Math.Max(1, ...)
+        // floor already does defensively for a value that somehow got
+        // here anyway.
+        var timeoutText = ShutdownTimeoutBox.Text.Trim();
         if (int.TryParse(timeoutText, out var timeoutSeconds) && timeoutSeconds > 0)
         {
-            RiscvShutdownTimeoutSeconds = timeoutSeconds;
+            ShutdownTimeoutSeconds = timeoutSeconds;
             SelectedUiMode = DevelopmentModeRadio.IsChecked == true ? UiMode.Development : UiMode.Classic;
             DialogResult = true;
         }
