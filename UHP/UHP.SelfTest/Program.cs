@@ -2805,6 +2805,49 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
             "-kernel", @"C:\fake\vmlinuz", "-initrd", @"C:\fake\initrd.img", "-append", "console=ttyS0 root=/dev/vda",
             "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
         }),
+        // fix/riscv64-nic-model: Machine type "virt" (riscv64 or aarch64 -
+        // both lack a usable PCI/PCIe guest driver for this project's own
+        // kernels, see VmProcessManager.NicModelFor's own remarks) gets
+        // virtio-net-device instead of e1000 - confirmed directly against
+        // real qemu-system-riscv64's own QMP "info qtree" that this is
+        // the device a "-M virt" machine's own free virtio-mmio-bus.N
+        // slot actually accepts. The "QEMU direct kernel boot"/"QEMU OS +
+        // BIOS"/"QEMU OS + UEFI" fixtures above already pin e1000 as
+        // unchanged for every machine type besides "virt".
+        ("QEMU direct kernel boot (riscv64, Machine type virt)", new EnvironmentConfig
+        {
+            Name = "golden-qemu-kernel-riscv64-virt",
+            Platform = new Platform { Architecture = "riscv64", MachineType = "virt", MemoryMB = 2048, CpuCores = 2 },
+            Workload = new Workload { KernelPath = @"C:\fake\KernelImage", InitrdPath = @"C:\fake\initramfs.cpio.gz", KernelCmdline = "console=ttyS0 earlycon=sbi rdinit=/init loglevel=7", DiskPath = @"C:\fake\rootfs.qcow2" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, null, null, new List<string>
+        {
+            "-name", "golden-qemu-kernel-riscv64-virt", "-m", "2048", "-smp", "2", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-M", "virt",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-drive", @"file=C:\fake\rootfs.qcow2,format=qcow2,if=virtio",
+            "-kernel", @"C:\fake\KernelImage", "-initrd", @"C:\fake\initramfs.cpio.gz", "-append", "console=ttyS0 earlycon=sbi rdinit=/init loglevel=7",
+            "-netdev", "user,id=net0", "-device", "virtio-net-device,netdev=net0",
+        }),
+        ("QEMU direct kernel boot (aarch64, Machine type virt)", new EnvironmentConfig
+        {
+            Name = "golden-qemu-kernel-aarch64-virt",
+            Platform = new Platform { Architecture = "aarch64", MachineType = "virt", MemoryMB = 2048, CpuCores = 2 },
+            Workload = new Workload { KernelPath = @"C:\fake\Image", InitrdPath = @"C:\fake\initramfs.cpio.gz", KernelCmdline = "console=ttyAMA0", DiskPath = @"C:\fake\rootfs2.qcow2" },
+            Debug = new DebugConfiguration { Display = "console" },
+        }, GoldenConsolePort, null, null, new List<string>
+        {
+            "-name", "golden-qemu-kernel-aarch64-virt", "-m", "2048", "-smp", "2", "-accel", "tcg",
+            "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
+            "-M", "virt",
+            "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
+            "-serial", "chardev:consolesock", "-monitor", "none",
+            "-drive", @"file=C:\fake\rootfs2.qcow2,format=qcow2,if=virtio",
+            "-kernel", @"C:\fake\Image", "-initrd", @"C:\fake\initramfs.cpio.gz", "-append", "console=ttyAMA0",
+            "-netdev", "user,id=net0", "-device", "virtio-net-device,netdev=net0",
+        }),
         ("QEMU bare-metal ELF", new EnvironmentConfig
         {
             Name = "golden-qemu-baremetal",

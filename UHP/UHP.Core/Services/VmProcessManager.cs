@@ -2080,7 +2080,7 @@ public class VmProcessManager : IEngine
             args.Add("-netdev");
             args.Add("user,id=net0");
             args.Add("-device");
-            args.Add("e1000,netdev=net0");
+            args.Add($"{NicModelFor(vm.Platform.MachineType)},netdev=net0");
         }
         else
         {
@@ -2093,6 +2093,28 @@ public class VmProcessManager : IEngine
 
         return args;
     }
+
+    /// <summary>Which -device model to plug into the -netdev user,id=net0
+    /// backend BuildArguments already builds, per Platform.MachineType
+    /// (not Architecture - the same "virt" machine type is used by both
+    /// riscv64 and aarch64 here, and neither has a PCI/PCIe-capable guest
+    /// driver available to this project's own kernel builds: riscv-emu's
+    /// own virtual hardware is MMIO-only, and linux-riscv-emu.config
+    /// explicitly carries "# CONFIG_PCI is not set" for exactly that
+    /// reason). e1000 (a PCI NIC) can never be probed there, leaving the
+    /// guest with no eth0 at all (confirmed directly, 2026-12-31: real
+    /// qemu-system-riscv64's own "-M virt" attaches no default NIC
+    /// whatsoever when no -nic/-netdev/-device is given at all - this is
+    /// not a case of some other default silently working instead).
+    /// virtio-net-device is the MMIO-transport equivalent already wired
+    /// to a free virtio-mmio-bus.N slot by the "-M virt" machine itself
+    /// (confirmed directly via QMP's own "info qtree"). Every other
+    /// machine type (q35/pc, or blank) keeps e1000, unchanged and already
+    /// covered by this project's existing golden-argv tests - same
+    /// OrdinalIgnoreCase convention ValidateUefiCompatibility already
+    /// uses for this same field.</summary>
+    internal static string NicModelFor(string machineType) =>
+        string.Equals(machineType, "virt", StringComparison.OrdinalIgnoreCase) ? "virtio-net-device" : "e1000";
 
     private static string GuessFormat(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
