@@ -281,14 +281,15 @@ if (manager.GetState(vm.Id) == VmRunState.Running)
     Console.WriteLine($"query-status: {status}");
 
     Console.WriteLine("\n--- Graceful stop (ACPI powerdown over QMP) ---");
-    var stopMsg = await manager.StopGracefullyAsync(vm);
-    Console.WriteLine(stopMsg);
-
     // A VM with no OS and no power button driver never actually powers off
-    // from ACPI alone, so this is expected to still be running - which is
-    // exactly why the app also offers Force Stop.
-    await Task.Delay(1500);
-    Console.WriteLine($"State 1.5s after ACPI request: {manager.GetState(vm.Id)}");
+    // from ACPI alone - which is exactly why the app also offers Force
+    // Stop, and exactly the case #95 fixed: StopGracefullyAsync now
+    // genuinely waits out AcpiShutdownWait before returning, so this is
+    // expected to report TimedOut=true here, not the old hardcoded false.
+    var stopResult = await manager.StopGracefullyAsync(vm);
+    Console.WriteLine(stopResult.Message);
+    Check(stopResult.TimedOut, true, "StopGracefullyAsync (no OS/no power button driver) correctly reports TimedOut, not a silent near-instant \"success\" (#95)");
+    Console.WriteLine($"State right after StopGracefullyAsync returned: {manager.GetState(vm.Id)}");
 
     Console.WriteLine("\n--- Force stop ---");
     var forceMsg = manager.ForceStop(vm);
@@ -1496,19 +1497,20 @@ Console.WriteLine("\n--- Idempotency guards (bug report: double-clicking Console
 
         var shutdownVmNoDup = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-no-dup-shutdown", Platform = new Platform { Architecture = "x86_64", MemoryMB = 128, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "none" } };
         Console.WriteLine(await guardService.StartAsync(shutdownVmNoDup, settings));
-        // No OS/no power button driver - QEMU's own ShutdownAsync only
-        // ever reports "the ACPI request was sent" (TimedOut is always
-        // false for it - see VmService.ShutdownAsync's own remarks) and
-        // returns near-instantly without waiting for the guest to
-        // actually stop, so the VM is still Running right after this -
-        // which is fine, this only needs ShutdownAsync's own CompleteTask
-        // to have recorded its one row. Unlike Force Stop, nothing here
-        // is expected to ALSO appear from DetectUnexpectedStop - this
-        // guest never actually stops on its own (no power button driver),
-        // so there is no real transition for it to react to at all.
+        // No OS/no power button driver - QEMU's own ShutdownAsync now
+        // genuinely waits out VmProcessManager.AcpiShutdownWait before
+        // returning (#95), so TimedOut correctly comes back true here
+        // instead of the old hardcoded false, and the VM is still Running
+        // right after this. This only needs ShutdownAsync's own
+        // CompleteTask to have recorded its one row. Unlike Force Stop,
+        // nothing here is expected to ALSO appear from
+        // DetectUnexpectedStop - this guest never actually stops on its
+        // own (no power button driver), so there is no real transition
+        // for it to react to at all.
         var shutdownResultNoDup = await guardService.ShutdownAsync(shutdownVmNoDup, settings);
         Console.WriteLine($"ShutdownAsync (no disk/no OS - ACPI request only): \"{shutdownResultNoDup.Message}\"");
-        await Task.Delay(1000);
+        Check(shutdownResultNoDup.TimedOut, true, "ShutdownAsync (no disk/no OS, QEMU) correctly reports TimedOut - drives StopButton_Click's Force-Stop-offer dialog for a QEMU VM too (#95)");
+        Check(guardService.GetState(shutdownVmNoDup) == VmState.Running, true, "Still Running right after the timed-out Shut Down - never auto-escalated to Force Stop by itself", $" (actual: {guardService.GetState(shutdownVmNoDup)})");
         var shutdownRows = guardService.GetRecentTasks().Count(t => t.Target == shutdownVmNoDup.Name && t.Name != "Power On");
         Check(shutdownRows == 1, true, "Shut Down still produces exactly one Recent Tasks row for this VM's stop, not a second row from DetectUnexpectedStop", $" (actual: {shutdownRows})");
         Console.WriteLine(guardService.ForceStop(shutdownVmNoDup));

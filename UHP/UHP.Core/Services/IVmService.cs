@@ -147,19 +147,22 @@ public interface IVmService : IConsoleSource, IDisposable
     Models.LastRunInfo? GetLastRunInfo(EnvironmentConfig vm);
 
     /// <summary>Graceful shutdown. For QEMU: ACPI power-down over QMP,
-    /// fire-and-forget (QEMU itself reports no further progress on it
-    /// over any channel this app reads, so there is nothing to wait on
-    /// here beyond the request being sent). For riscv-emu: types
-    /// Workload.ShutdownCommand at the guest's own console and genuinely
-    /// waits (up to settings.RiscvShutdownTimeoutSeconds) for the real
-    /// process to exit on its own - see
-    /// RiscvEmuProcessManager.ShutdownGracefullyAsync's own remarks for
-    /// why this never auto-escalates to Force Stop by itself.
-    /// ShutdownResult.TimedOut is false for QEMU always (sending the
-    /// ACPI request either succeeded or it did not - "the guest is still
-    /// deciding" is not a timeout in the same sense) and is what the UI
-    /// uses to decide whether to offer Force Stop for a riscv-emu VM that
-    /// did not respond in time.</summary>
+    /// then genuinely waits (up to VmProcessManager.AcpiShutdownWait, not
+    /// user-configurable) for the real process to exit on its own - fixed
+    /// in #95, which found the guest's own real response to ACPI is
+    /// unobservable on any other channel this app reads, so waiting out
+    /// the process exit is the only way to tell "ignored" from "still
+    /// deciding" at all. For riscv-emu: types Workload.ShutdownCommand at
+    /// the guest's own console and genuinely waits (up to
+    /// settings.RiscvShutdownTimeoutSeconds) for the real process to exit
+    /// on its own - see RiscvEmuProcessManager.ShutdownGracefullyAsync's
+    /// own remarks for why neither engine's leg ever auto-escalates to
+    /// Force Stop by itself. ShutdownResult.TimedOut is what the UI uses,
+    /// for either engine, to decide whether to offer Force Stop for a VM
+    /// that did not respond in time - see
+    /// VmProcessManager.StopGracefullyAsync's own remarks for why a QEMU
+    /// "virt" (riscv64/aarch64) guest in particular can never respond to
+    /// this at all, not just occasionally fail to.</summary>
     Task<ShutdownResult> ShutdownAsync(EnvironmentConfig vm, AppSettings settings);
 
     /// <summary>What clicking "Console" on this VM should do right now -

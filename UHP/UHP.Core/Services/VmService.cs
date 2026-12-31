@@ -778,11 +778,14 @@ public class VmService : IVmService, IDisposable
         {
             var result = await _engines.GetFor(vm).ShutdownAsync(vm, settings);
             // TimedOut is the real success/failure signal here (see
-            // ShutdownResult's own remarks) - always false for QEMU, which
-            // only ever reports "the ACPI request was sent", not whether
-            // the guest actually powered off; that part, if/when it
-            // happens, is DetectUnexpectedStop's own "Environment stopped" row, not
-            // this task completing late.
+            // ShutdownResult's own remarks) - both engines now genuinely
+            // wait for the process to exit before returning (#95 fixed
+            // QEMU's own leg to match riscv-emu's, which always did this),
+            // so this row reflects whether the guest actually powered off,
+            // not just whether the request was sent. A guest that exits
+            // while "Shut Down" is still in progress here never also gets
+            // a DetectUnexpectedStop row for the same stop - see its own
+            // remarks (GetInProgressAction's in-progress guard).
             _history.CompleteTask(taskId, !result.TimedOut, result.Message);
             return result;
         }
