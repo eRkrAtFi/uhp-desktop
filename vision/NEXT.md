@@ -2031,3 +2031,44 @@ guard against for a single machine, but import is the one path that
 hands a whole rule set to a different machine at once, possibly many
 rules in one step. Not designed here - just flagged so #68's own design
 pass does not overlook it.
+
+## Open item: does column-width persistence make sense for Networking at all?
+
+#93's retest (2026-12-31) confirmed the Networking page now renders at
+full width with the real user's own data (see ColumnWidthPersistence's
+own remarks for the root cause and fix) - but the same retest also
+reported that manual column resizing does not work on the Networking
+grid in the real running app, unlike Environments/Storage/Recent Tasks.
+`MainWindow.xaml`'s `NetworkList` DataGrid and its columns set nothing
+explicit for `CanUserResizeColumns`/`CanUserResize` (both default to
+`true` in WPF), so this was not a deliberate, documented choice in the
+XAML itself - whether it is a real, separate bug (something else on
+this specific `IsReadOnly="True"` read-only grid is blocking the drag)
+or simply an artifact of all six columns already sitting at their
+`MinWidth` floor at common window sizes (nothing to shrink one column
+into, so a drag has nowhere to go) was not investigated here.
+
+Either way, this leaves `RestoreColumnWidths`/`SaveColumnWidths`
+(`ResizableGrids()` in `MainWindow.xaml.cs`) persisting a `Networking.*`
+entry - and a `Networking` fingerprint - into `settings.json` on every
+close, for a grid no real drag ever actually produces a non-default
+value for. Harmless today (`SaveColumnWidths` just writes back
+whatever star weight the XAML default already is, and
+`ColumnWidthPersistence.Resolve` reapplies the same value on the next
+launch - a no-op round-trip, not a repeat of #93/#95's own bug), but
+dead weight in `settings.json` either way. Two ways to resolve this,
+neither done here:
+
+1. If manual resize is never meant to be a real feature for this
+   specific page (it is read-only, informational data - unlike the
+   other three grids, there may be no real user need to let one column
+   borrow space from another here), remove `NetworkList` from
+   `ResizableGrids()` entirely and stop persisting/restoring it at all.
+2. If it is meant to work like the other three grids, investigate why
+   dragging a column border currently has no visible effect in the real
+   app and fix the actual cause.
+
+Not resolved here - flagged so a future PR touching either this page or
+`ColumnWidthPersistence` decides one way or the other instead of
+leaving both the dead settings.json entries and the non-functional drag
+behavior in place indefinitely.
