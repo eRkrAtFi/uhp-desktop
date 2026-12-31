@@ -1609,16 +1609,33 @@ public class VmProcessManager : IEngine
     internal static string? ValidatePortForwards(IReadOnlyList<PortForward> rules)
     {
         var seen = new HashSet<(string Protocol, string HostAddress, int HostPort)>();
-        foreach (var rule in rules)
+        for (var i = 0; i < rules.Count; i++)
         {
+            var rule = rules[i];
+            // Manual test feedback, 2026-12-31: a brand-new "+ Add rule"
+            // row left with no ports typed in at all writes HostPort/
+            // GuestPort as -1 (DeveloperEditor.BuildModelFromControls'
+            // int.TryParse fallback) - this already correctly blocked
+            // the save before this change (confirmed live: no silent
+            // save, no Recent Tasks row), but "Host port -1 is out of
+            // range" read like an internal detail rather than "you left
+            // this blank." A row number is included once there is more
+            // than one rule, so a multi-rule form points at the actual
+            // offending row instead of just "a port forwarding rule" in
+            // general.
+            var rowLabel = rules.Count > 1 ? $"Rule {i + 1}: " : "";
             if (rule.HostPort < 1 || rule.HostPort > 65535)
-                return $"Host port {rule.HostPort} is out of range (must be 1-65535).";
+                return rule.HostPort < 1
+                    ? $"{rowLabel}enter a port on this PC (1-65535), or remove this rule."
+                    : $"{rowLabel}port on this PC ({rule.HostPort}) is out of range (must be 1-65535).";
             if (rule.GuestPort < 1 || rule.GuestPort > 65535)
-                return $"Guest port {rule.GuestPort} is out of range (must be 1-65535).";
+                return rule.GuestPort < 1
+                    ? $"{rowLabel}enter a port in the VM (1-65535), or remove this rule."
+                    : $"{rowLabel}port in the VM ({rule.GuestPort}) is out of range (must be 1-65535).";
             var hostAddress = string.IsNullOrWhiteSpace(rule.HostAddress) ? "127.0.0.1" : rule.HostAddress;
             var key = (rule.Protocol.ToLowerInvariant(), hostAddress, rule.HostPort);
             if (!seen.Add(key))
-                return $"Duplicate rule: {rule.Protocol.ToUpperInvariant()} {hostAddress}:{rule.HostPort} is forwarded by more than one rule.";
+                return $"{rowLabel}duplicate rule: {rule.Protocol.ToUpperInvariant()} {hostAddress}:{rule.HostPort} is forwarded by more than one rule.";
         }
         return null;
     }

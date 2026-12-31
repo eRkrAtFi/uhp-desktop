@@ -271,8 +271,16 @@ public partial class DeveloperEditor : UserControl
             if (!settingGuestPortProgrammatically) guestPortEditedByUser = true;
         };
 
+        // Manual test feedback, 2026-12-31: these widths must match the
+        // header Grid in DeveloperEditor.xaml exactly (70/116/70/20/70,
+        // i.e. each control's own Width plus its 6px right Margin) -
+        // Auto-sizing both to content used to work out to the same
+        // numbers by coincidence, but drifted the moment either one
+        // changed independently. Explicit, shared widths make that
+        // impossible instead of relying on both sides staying in sync
+        // by hand.
         var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
-        foreach (var width in new[] { GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto })
+        foreach (var width in new[] { new GridLength(70), new GridLength(116), new GridLength(70), new GridLength(20), new GridLength(70), GridLength.Auto })
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
         var cells = new FrameworkElement[] { protocolCombo, hostAddressBox, hostPortBox, arrowText, guestPortBox, removeButton };
         for (var i = 0; i < cells.Length; i++) { Grid.SetColumn(cells[i], i); row.Children.Add(cells[i]); }

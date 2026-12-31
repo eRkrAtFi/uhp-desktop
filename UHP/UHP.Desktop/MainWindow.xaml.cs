@@ -1704,12 +1704,16 @@ public partial class MainWindow : Window
         // feedback, 2026-12-31: the original after-the-fact OK-only
         // dialog read like an error report with no way to tell the
         // change had already been saved - "Save anyway"/"Go back" makes
-        // both the choice and its consequence explicit.
+        // both the choice and its consequence explicit. Follow-up
+        // feedback the same day: this used to append its own "only
+        // matters if both run at the same time" sentence on top of
+        // FindPortForwardWarnings' own, nearly identical one, reading
+        // as a duplicated warning - the message already says this once.
         var portForwardWarnings = _vmService.FindPortForwardWarnings(item.Config);
         if (portForwardWarnings.Count > 0)
         {
             var saveAnyway = ConfirmDialog.ShowChoice(this,
-                string.Join("\n", portForwardWarnings) + "\n\nThis only matters if both Environments are ever running at the same time.",
+                string.Join("\n", portForwardWarnings),
                 "Port forwarding conflict", "Save anyway", "Go back");
             if (!saveAnyway) return false;
         }
