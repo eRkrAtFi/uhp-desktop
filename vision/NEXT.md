@@ -2031,3 +2031,70 @@ guard against for a single machine, but import is the one path that
 hands a whole rule set to a different machine at once, possibly many
 rules in one step. Not designed here - just flagged so #68's own design
 pass does not overlook it.
+
+## Resolved: column-width persistence removed entirely - no DataGrid column in this app was ever actually resizable
+
+A real user's own `settings.json` (2026-12-31) showed Storage's own
+Format/Virtual size/Size on disk columns rendered clamped to a couple
+of characters each ("Fc", "Vi", "Si") - the same symptom #93's own
+Networking fix addressed, but #93's star/pixel-key-separation fix could
+not catch this one, because these columns' own set of headers never
+changed, so the fingerprint it added still matched and the stale,
+tiny saved pixel value was faithfully restored exactly as before.
+
+Investigating why a value this bad was ever saved in the first place
+found the actual root cause, for both grids: `App.xaml`'s own
+`DataGridColumnHeader` style replaces the whole default `ControlTemplate`
+with a plain `Border` + `ContentPresenter`, never including the two
+named `Thumb` parts (`PART_LeftHeaderGripper`/`PART_RightHeaderGripper`)
+WPF's own `DataGridColumnHeader.OnApplyTemplate` looks for to wire up a
+resize drag at all. Since this style has no `x:Key`, it is the implicit
+default for every `DataGridColumnHeader` in the whole app - meaning no
+column, in any of the four DataGrids this app has (Environments,
+Storage, Networking, Recent Tasks), has ever actually been resizable by
+dragging in the real running app. An earlier investigation (#93's own
+follow-up note, since superseded by this entry) had guessed this might
+be Networking-specific ("unlike Environments/Storage/Recent Tasks") -
+that guess was wrong; it is the one shared style, not anything grid-
+specific, and Storage's own bug here is the proof.
+
+Given that, persisting a column width nobody could ever actually set by
+hand had no upside and a real, demonstrated downside (a bad value, once
+saved by any means, could never be corrected by the user and would keep
+getting reapplied forever) - removed entirely rather than patched again
+per grid: `MainWindow.xaml.cs`'s `ResizableGrids()`/`RestoreColumnWidths()`/
+`SaveColumnWidths()`, `AppSettings.ColumnWidths`/`ColumnSetFingerprints`,
+and `ColumnWidthPersistence.cs` are all gone. Any such keys still
+present in an existing `settings.json` are silently ignored on load
+(unmapped JSON properties) and never written back out once anything
+calls `AppSettings.Save()` again.
+
+Not resolved here, and not needed for this fix: whether column resize
+is actually a feature worth having (restoring working `Thumb` parts to
+the header template) is a separate, future decision - this entry is
+only about no longer persisting widths that were never genuinely
+user-set to begin with. **Decided shortly after this entry was written:
+see "Open item: auto-size grid columns to their content" below -
+manual resize is explicitly not wanted; the direction is auto-sizing
+instead.**
+
+## Open item: auto-size grid columns to their content (Phase 1 - visual polish)
+
+Decision (2026-12-31, following the column-width-persistence removal
+above): manual column resize is not a feature this app wants at all,
+for any of its four DataGrids (Environments, Storage, Networking,
+Recent Tasks) - not "fix the missing resize grip," not "bring back
+persistence once resize works." Instead, column widths should size
+themselves automatically to their own content: wide enough that no
+cell's text is ever truncated, with genuinely free leftover space
+divided sensibly among columns, rather than each column's width being
+either a fixed pixel guess or a fixed star ratio chosen once by hand
+in XAML and never revisited.
+
+Not implemented here - this is explicitly a task for a future PR under
+Phase 1 (visual polish), not part of this fix. Whatever that PR turns
+out to need (e.g. `DataGridLengthUnitType.Auto`/`SizeToCells` per
+column, `MinWidth` derived from a header's own measured text, a
+one-time content-aware pass after data loads, or something else once
+actually investigated) is a decision for that PR to make, not
+prescribed here.

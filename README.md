@@ -66,8 +66,13 @@ placeholder:
   availability, plus how many Environments are running and their
   summed CPU/memory.
 - **Recent Tasks**, Storage, Networking, and Environments: every grid
-  column is resizable (remembered between runs), has a tooltip with
-  the full value, and a double-click opens a detail view with copy.
+  column has a tooltip with the full value, and a double-click opens a
+  detail view with copy. Column widths are not resizable or remembered
+  between runs - the app's own column-header styling never wired up a
+  working resize drag for any grid, so a past attempt to persist widths
+  only risked a stale saved value getting stuck with no way to fix it
+  back by hand (see `vision/NEXT.md`'s own "column-width persistence
+  removed entirely" entry).
 - **Environment detail** is three tabs - Summary (config + live stats),
   Monitor (GDB box, performance graph), Console (its own full-size,
   not-a-preview terminal: toolbar with the last run's start time/

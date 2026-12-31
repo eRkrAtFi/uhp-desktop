@@ -70,7 +70,6 @@ public partial class MainWindow : Window
 
         _settings = AppSettings.Load();
         ApplyUiMode();
-        RestoreColumnWidths();
         // A VM's process exiting without this window's own Power On/Shut
         // Down/Force Stop handlers having asked for it (closing a QEMU
         // gtk/sdl window directly, a crash, or a graceful ACPI shutdown
@@ -1369,46 +1368,27 @@ public partial class MainWindow : Window
     /// in place: at most 200 rows, cheap enough that there is no real
     /// reason to build the incremental-update machinery that would avoid
     /// it.</summary>
-    // Every resizable grid this window owns, paired with the key its own
-    // column widths are saved under in AppSettings.ColumnWidths (PR #7
-    // feedback: a column resized by hand used to reset to this app's own
-    // hardcoded default ratio on every single restart).
-    private IEnumerable<(DataGrid Grid, string Key)> ResizableGrids()
-    {
-        yield return (VmList, "Environments");
-        yield return (DiskList, "Storage");
-        yield return (NetworkList, "Networking");
-        yield return (RecentTasksList, "RecentTasks");
-    }
-
-    private void RestoreColumnWidths()
-    {
-        foreach (var (grid, key) in ResizableGrids())
-        {
-            var specs = grid.Columns.Select(c => new ColumnWidthSpec(c.Header?.ToString() ?? "", c.Width.IsStar)).ToList();
-            var resolved = ColumnWidthPersistence.Resolve(specs, _settings.ColumnWidths, _settings.ColumnSetFingerprints, key);
-            foreach (var column in grid.Columns)
-            {
-                if (!resolved.TryGetValue(column.Header?.ToString() ?? "", out var width)) continue;
-                column.Width = column.Width.IsStar
-                    ? new DataGridLength(width, DataGridLengthUnitType.Star)
-                    : new DataGridLength(width, DataGridLengthUnitType.Pixel);
-            }
-        }
-    }
-
-    private void SaveColumnWidths()
-    {
-        foreach (var (grid, key) in ResizableGrids())
-        {
-            var columns = grid.Columns
-                .Select(c => (new ColumnWidthSpec(c.Header?.ToString() ?? "", c.Width.IsStar),
-                              c.Width.IsStar ? c.Width.Value : c.ActualWidth))
-                .ToList();
-            ColumnWidthPersistence.Save(columns, _settings.ColumnWidths, _settings.ColumnSetFingerprints, key);
-        }
-        _settings.Save();
-    }
+    // Column-width persistence (PR #7, then #93/#95's own star/pixel-key
+    // fix) was removed entirely (2026-12-31): App.xaml's own
+    // DataGridColumnHeader ControlTemplate (a from-scratch Border +
+    // ContentPresenter) never included the two named Thumb parts
+    // (PART_LeftHeaderGripper/PART_RightHeaderGripper) WPF's own
+    // DataGridColumnHeader.OnApplyTemplate looks for to wire up a resize
+    // drag - so no column, in any of this app's four DataGrids
+    // (Environments/Storage/Networking/Recent Tasks), has ever actually
+    // been resizable by dragging in the real running app, confirmed
+    // directly for both Networking (#93) and Storage (this fix) - the
+    // "manual resize works on Environments/Storage/Recent Tasks, unlike
+    // Networking" assumption in an earlier investigation was simply wrong,
+    // since the cause is this one shared, implicit style, not anything
+    // grid-specific. Persisting a width a human could never actually set
+    // only ever risked exactly the Storage bug this fix addresses: some
+    // earlier, accidentally-tiny saved pixel value getting silently
+    // reapplied forever, with no drag available to ever correct it.
+    // AppSettings.ColumnWidths/ColumnSetFingerprints are gone the same
+    // way - any value still under those keys in an existing settings.json
+    // is simply ignored on load (unknown JSON properties) and dropped for
+    // good the next time anything calls AppSettings.Save().
 
     /// <summary>Explicit cleanup, not just letting the process exit and
     /// hoping finalizers catch up: confirmed directly that without
@@ -1439,7 +1419,6 @@ public partial class MainWindow : Window
             e.Cancel = true;
             return;
         }
-        SaveColumnWidths();
         DetailConsoleTerminal.Detach();
         DetailConsoleTerminal.Dispose();
         _vmService.Dispose();
