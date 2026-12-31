@@ -362,6 +362,7 @@ public partial class MainWindow : Window
     {
         var disks = await _vmService.GetDiskInventoryAsync(_settings);
         DiskList.ItemsSource = disks.Select(d => new DiskListItem(d)).ToList();
+        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() => RefreshStarColumnWidths(DiskList)));
         RefreshStorageToolbarState();
 
         var trashBytes = GetDirectorySizeBytes(AppPaths.TrashDir);
@@ -506,6 +507,36 @@ public partial class MainWindow : Window
     private void RefreshNetworkingPage()
     {
         NetworkList.ItemsSource = _vmService.GetNetworkInventory().Select(n => new NetworkListItem(n)).ToList();
+        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() => RefreshStarColumnWidths(NetworkList)));
+    }
+
+    /// <summary>Manual test feedback, 2026-12-31: on the user's own real,
+    /// long-running instance (never reproduced in isolated testing despite
+    /// many attempts - fresh launches, both builds, synthetic and copied
+    /// real data, several window-resize orderings), a DataGrid's star (*)
+    /// columns came out clamped to each column's own MinWidth, with the
+    /// real available width left unused on the right - confirmed via a
+    /// read-only PrintWindow capture of that actual window, pixel-matching
+    /// every column to its own MinWidth. The exact trigger inside WPF's
+    /// star-width distribution was not isolated to a minimal repro, but the
+    /// shape of the bug (a width baked in once and never revisited) is a
+    /// known class of DataGrid issue - toggling each star column's Width
+    /// (0, then back) forces a fresh distribution using whatever width is
+    /// actually current, regardless of what went stale. Deferred to Loaded
+    /// priority so it runs after the triggering layout pass has actually
+    /// completed, not synchronously while Visibility/ItemsSource are still
+    /// being set. Applied to all three star-column grids in this window
+    /// (NetworkList, DiskList, RecentTasksList) since all three share the
+    /// same risk, even though only Networking was actually reported.</summary>
+    private static void RefreshStarColumnWidths(DataGrid grid)
+    {
+        foreach (var column in grid.Columns)
+        {
+            if (!column.Width.IsStar) continue;
+            var width = column.Width;
+            column.Width = new DataGridLength(0, DataGridLengthUnitType.Pixel);
+            column.Width = width;
+        }
     }
 
     /// <summary>Full, selectable/copyable text for one Storage row - a
@@ -1430,7 +1461,11 @@ public partial class MainWindow : Window
         _vmService.Dispose();
     }
 
-    private void RefreshRecentTasks() => RecentTasksList.ItemsSource = _vmService.GetRecentTasks();
+    private void RefreshRecentTasks()
+    {
+        RecentTasksList.ItemsSource = _vmService.GetRecentTasks();
+        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() => RefreshStarColumnWidths(RecentTasksList)));
+    }
 
     private void RecentTasksToggleButton_Click(object sender, RoutedEventArgs e)
     {
