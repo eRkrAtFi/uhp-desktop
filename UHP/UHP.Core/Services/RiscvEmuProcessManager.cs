@@ -218,7 +218,7 @@ public class RiscvEmuProcessManager : IEngine
     }
 
     public Task<ShutdownResult> ShutdownAsync(EnvironmentConfig vm, AppSettings settings) =>
-        ShutdownGracefullyAsync(vm, TimeSpan.FromSeconds(Math.Max(1, settings.RiscvShutdownTimeoutSeconds)));
+        ShutdownGracefullyAsync(vm, TimeSpan.FromSeconds(Math.Max(1, settings.ShutdownTimeoutSeconds)));
 
     /// <summary>No QMP-equivalent control channel exists for this engine -
     /// always null, regardless of run state.</summary>

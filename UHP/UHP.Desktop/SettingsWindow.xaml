@@ -36,17 +36,21 @@
             <RadioButton x:Name="DevelopmentModeRadio" Content="Development (kernel, bare-metal, UEFI, debugging)" GroupName="UiMode"/>
         </StackPanel>
 
-        <TextBlock Grid.Row="3" Text="riscv-emu Shut Down timeout" Margin="0,0,0,2"
+        <TextBlock Grid.Row="3" Text="Shut Down timeout" Margin="0,0,0,2"
                    FontWeight="Bold"/>
         <!-- Stacked below the heading, not beside it (PR #7 feedback) -
              side by side at this window's own Width, the wrapped
              description overlapped the heading's own text instead of
-             sitting cleanly underneath it. -->
-        <TextBlock Grid.Row="4" Text="(how long Shut Down waits for the guest to power itself off before offering Force Stop)"
+             sitting cleanly underneath it. Generalized from "riscv-emu
+             Shut Down timeout" to cover QEMU too (#95's own follow-up) -
+             a real guest OS's ACPI shutdown can take tens of seconds, or
+             minutes for Windows, so one setting now applies to Shut Down
+             on either engine. -->
+        <TextBlock Grid.Row="4" Text="(how long Shut Down waits, for either engine, for the guest to power itself off before offering Force Stop)"
                    Opacity="0.7" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6"/>
 
         <StackPanel Grid.Row="5" Orientation="Horizontal">
-            <TextBox x:Name="RiscvShutdownTimeoutBox" Width="60" AutomationProperties.Name="riscv-emu Shut Down timeout in seconds"/>
+            <TextBox x:Name="ShutdownTimeoutBox" Width="60" AutomationProperties.Name="Shut Down timeout in seconds"/>
             <TextBlock Text="seconds" VerticalAlignment="Center" Margin="8,0,0,0"/>
         </StackPanel>
 

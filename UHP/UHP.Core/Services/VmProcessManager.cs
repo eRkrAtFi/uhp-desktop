@@ -374,7 +374,7 @@ public class VmProcessManager : IEngine
         await StartAsync(env, settings.QemuDir);
 
     public async Task<ShutdownResult> ShutdownAsync(EnvironmentConfig env, AppSettings settings) =>
-        await StopGracefullyAsync(env);
+        await StopGracefullyAsync(env, TimeSpan.FromSeconds(Math.Max(1, settings.ShutdownTimeoutSeconds)));
 
     /// <summary>riscv-emu has no QMP-equivalent control channel to ask -
     /// this is the one engine-specific gap IEngine's own doc comment
@@ -762,20 +762,15 @@ public class VmProcessManager : IEngine
     /// always null here - same reasoning as IsWaitingForDebugger above.</summary>
     public string? GetGdbStatusText(string vmId) => null;
 
-    /// <summary>How long StopGracefullyAsync waits for the ACPI power-down
-    /// request to actually exit the process before giving up and reporting
-    /// TimedOut - unlike RiscvEmuProcessManager's own equivalent wait, this
-    /// is not user-configurable (no AppSettings field for it), since #95's
-    /// fix only needed a bounded wait to exist at all, not a tunable
-    /// one.</summary>
-    private static readonly TimeSpan AcpiShutdownWait = TimeSpan.FromSeconds(8);
-
     /// <summary>Graceful shutdown: asks the guest OS to power down over QMP,
     /// the same signal a real power button sends, then waits (bounded by
-    /// AcpiShutdownWait) for the process to actually exit - same contract
-    /// RiscvEmuProcessManager.ShutdownGracefullyAsync already has, so
-    /// StopButton_Click's existing "did not shut down - Force Stop?" dialog
-    /// (gated on ShutdownResult.TimedOut) now fires for QEMU too.
+    /// <paramref name="timeout"/>) for the process to actually exit - same
+    /// contract RiscvEmuProcessManager.ShutdownGracefullyAsync already has
+    /// (including the parameter itself, generalized from AppSettings.
+    /// ShutdownTimeoutSeconds the same way for both engines - see its own
+    /// remarks), so StopButton_Click's existing "did not shut down - Force
+    /// Stop?" dialog (gated on ShutdownResult.TimedOut) now fires for QEMU
+    /// too.
     ///
     /// Fixes #95: a QEMU "virt" machine (riscv64/aarch64) running one of
     /// this project's own kernels has no ACPI support in the guest at all
@@ -785,9 +780,14 @@ public class VmProcessManager : IEngine
     /// failure. Before this, the caller got a success-shaped message back
     /// almost instantly, the "Stopping" badge silently reverted to
     /// "Running" ~8s later with TimedOut hardcoded false the whole time,
-    /// and the user had no indication anything had gone wrong at
-    /// all.</summary>
-    public async Task<ShutdownResult> StopGracefullyAsync(EnvironmentConfig vm)
+    /// and the user had no indication anything had gone wrong at all. The
+    /// first fix for this used a fixed, not-user-configurable 8s wait -
+    /// too short for a real guest OS, whose own ACPI shutdown can
+    /// genuinely take tens of seconds (Windows: possibly minutes), which
+    /// risked offering Force Stop (data loss) to a guest still shutting
+    /// down completely normally - this is what made the wait a real
+    /// AppSettings-backed timeout instead.</summary>
+    public async Task<ShutdownResult> StopGracefullyAsync(EnvironmentConfig vm, TimeSpan timeout)
     {
         if (!_running.TryGetValue(vm.Id, out var running)) return new ShutdownResult("VM is not running.", false);
 
@@ -809,10 +809,18 @@ public class VmProcessManager : IEngine
 
         try
         {
-            using var cts = new CancellationTokenSource(AcpiShutdownWait);
+            using var cts = new CancellationTokenSource(timeout);
             // OnProcessExited (wired to Process.Exited in StartAsync) still
             // fires normally and does the real state/_running cleanup; this
-            // just waits for that to happen and reports success.
+            // just waits for that to happen and reports success. Crucially,
+            // that wiring is on the Process object itself, not tied to this
+            // wait in any way - it keeps working for as long as the process
+            // exists, regardless of whether THIS wait above times out, so a
+            // guest that is later shut down some other way (a real power
+            // button request taking longer than the user's configured
+            // timeout, or the user typing a shutdown command into the
+            // console themselves after declining Force Stop here) is still
+            // correctly observed and still flips this VM to Stopped.
             await running.Process.WaitForExitAsync(cts.Token);
             return new ShutdownResult("Guest shut down.", false);
         }
@@ -828,7 +836,7 @@ public class VmProcessManager : IEngine
                 current.State = VmRunState.Running;
                 StateChanged?.Invoke();
             }
-            return new ShutdownResult($"Guest did not shut down within {AcpiShutdownWait.TotalSeconds:0}s of the ACPI power-down request.", true);
+            return new ShutdownResult($"Guest did not shut down within {timeout.TotalSeconds:0}s of the ACPI power-down request.", true);
         }
     }
 

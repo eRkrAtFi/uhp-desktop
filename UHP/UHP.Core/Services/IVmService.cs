@@ -147,14 +147,17 @@ public interface IVmService : IConsoleSource, IDisposable
     Models.LastRunInfo? GetLastRunInfo(EnvironmentConfig vm);
 
     /// <summary>Graceful shutdown. For QEMU: ACPI power-down over QMP,
-    /// then genuinely waits (up to VmProcessManager.AcpiShutdownWait, not
-    /// user-configurable) for the real process to exit on its own - fixed
-    /// in #95, which found the guest's own real response to ACPI is
-    /// unobservable on any other channel this app reads, so waiting out
-    /// the process exit is the only way to tell "ignored" from "still
-    /// deciding" at all. For riscv-emu: types Workload.ShutdownCommand at
-    /// the guest's own console and genuinely waits (up to
-    /// settings.RiscvShutdownTimeoutSeconds) for the real process to exit
+    /// then genuinely waits (up to settings.ShutdownTimeoutSeconds) for
+    /// the real process to exit on its own - fixed in #95, which found
+    /// the guest's own real response to ACPI is unobservable on any other
+    /// channel this app reads, so waiting out the process exit is the
+    /// only way to tell "ignored" from "still deciding" at all. For
+    /// riscv-emu: types Workload.ShutdownCommand at the guest's own
+    /// console and genuinely waits (up to the same settings.
+    /// ShutdownTimeoutSeconds - generalized to cover both engines once
+    /// #95's own first fix proved an 8s fixed wait was too short for a
+    /// real guest OS's own ACPI shutdown, which can genuinely take tens
+    /// of seconds or, for Windows, minutes) for the real process to exit
     /// on its own - see RiscvEmuProcessManager.ShutdownGracefullyAsync's
     /// own remarks for why neither engine's leg ever auto-escalates to
     /// Force Stop by itself. ShutdownResult.TimedOut is what the UI uses,
@@ -162,7 +165,11 @@ public interface IVmService : IConsoleSource, IDisposable
     /// that did not respond in time - see
     /// VmProcessManager.StopGracefullyAsync's own remarks for why a QEMU
     /// "virt" (riscv64/aarch64) guest in particular can never respond to
-    /// this at all, not just occasionally fail to.</summary>
+    /// this at all, not just occasionally fail to. Either way, this wait
+    /// timing out (and the UI's own Force-Stop-offer dialog then being
+    /// declined) never stops either engine from continuing to watch the
+    /// real OS process - a guest that later shuts itself down on its own
+    /// still flips this VM to Stopped with no further action needed.</summary>
     Task<ShutdownResult> ShutdownAsync(EnvironmentConfig vm, AppSettings settings);
 
     /// <summary>What clicking "Console" on this VM should do right now -
