@@ -2073,4 +2073,28 @@ Not resolved here, and not needed for this fix: whether column resize
 is actually a feature worth having (restoring working `Thumb` parts to
 the header template) is a separate, future decision - this entry is
 only about no longer persisting widths that were never genuinely
-user-set to begin with.
+user-set to begin with. **Decided shortly after this entry was written:
+see "Open item: auto-size grid columns to their content" below -
+manual resize is explicitly not wanted; the direction is auto-sizing
+instead.**
+
+## Open item: auto-size grid columns to their content (Phase 1 - visual polish)
+
+Decision (2026-12-31, following the column-width-persistence removal
+above): manual column resize is not a feature this app wants at all,
+for any of its four DataGrids (Environments, Storage, Networking,
+Recent Tasks) - not "fix the missing resize grip," not "bring back
+persistence once resize works." Instead, column widths should size
+themselves automatically to their own content: wide enough that no
+cell's text is ever truncated, with genuinely free leftover space
+divided sensibly among columns, rather than each column's width being
+either a fixed pixel guess or a fixed star ratio chosen once by hand
+in XAML and never revisited.
+
+Not implemented here - this is explicitly a task for a future PR under
+Phase 1 (visual polish), not part of this fix. Whatever that PR turns
+out to need (e.g. `DataGridLengthUnitType.Auto`/`SizeToCells` per
+column, `MinWidth` derived from a header's own measured text, a
+one-time content-aware pass after data loads, or something else once
+actually investigated) is a decision for that PR to make, not
+prescribed here.
