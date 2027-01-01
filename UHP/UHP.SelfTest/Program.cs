@@ -179,7 +179,24 @@ Console.WriteLine("\n--- Job Object breakaway (#72): CREATE_BREAKAWAY_FROM_JOB -
         helperPsi.ArgumentList.Add("127.0.0.1");
 
         using var helper = Process.Start(helperPsi) ?? throw new InvalidOperationException("Process.Start returned null for the job-breakaway helper.");
-        var output = await helper.StandardOutput.ReadToEndAsync();
+
+        // Defense-in-depth regression guard (found directly, 2027-01-01,
+        // see BreakawayProcessLauncher's own remarks): a handle-inheritance
+        // bug once made this exact ReadToEndAsync hang for over an hour,
+        // because ping -t (the long-lived target this check spawns)
+        // inherited this helper's own redirected stdout pipe write end, so
+        // EOF never arrived. Fixed at the source (BreakawayProcessLauncher
+        // now restricts inheritance to the stderr pipe alone) - this budget
+        // stays as a tripwire so the SAME class of bug, if it ever
+        // recurred, fails this one check loudly and fast instead of
+        // hanging the whole run silently for an hour again.
+        var readTask = helper.StandardOutput.ReadToEndAsync();
+        if (await Task.WhenAny(readTask, Task.Delay(TimeSpan.FromSeconds(20))) != readTask)
+        {
+            try { helper.Kill(entireProcessTree: true); } catch { }
+            return (false, false, -1, "(TIMED OUT after 20s waiting for the helper's own stdout to reach EOF - likely a handle-inheritance leak into a long-lived child, see BreakawayProcessLauncher's own remarks; the helper process has been killed, but its own target child may still be running and need manual cleanup)");
+        }
+        var output = await readTask;
         await helper.WaitForExitAsync();
 
         var succeeded = output.Contains("BREAKAWAY_SUCCEEDED=True");
