@@ -26,6 +26,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -38,6 +39,37 @@ CONNECT_TIMEOUT_SECONDS = 10.0
 COUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 20
 
 
+def popen_capturing_stderr(args, cwd):
+    """See scripts/console-exit-race-test.py's own identical helper
+    (issue #102) - stderr goes to a temp file instead of being thrown
+    away, so diagnose_port_timeout below has something to show."""
+    fd, stderr_path = tempfile.mkstemp(prefix="console-wait-late-client-stderr-")
+    stderr_file = os.fdopen(fd, "wb")
+    try:
+        proc = subprocess.Popen(args, cwd=cwd, stdout=subprocess.DEVNULL, stderr=stderr_file)
+    finally:
+        stderr_file.close()  # the child has its own duplicated handle
+    return proc, stderr_path
+
+
+def diagnose_port_timeout(proc, stderr_path, what):
+    """See scripts/console-exit-race-test.py's own identical helper
+    (issue #102) for the full rationale - distinguishes a merely slow
+    start from an outright crash, with the process's own last stderr
+    lines either way."""
+    if proc.poll() is None:
+        status = "%s is still running (PID %d) - looks like a slow start, not a crash" % (what, proc.pid)
+    else:
+        status = "%s already exited with code %s" % (what, proc.returncode)
+    try:
+        with open(stderr_path, "rb") as f:
+            tail = f.read().decode("utf-8", "replace").strip().splitlines()[-10:]
+    except OSError:
+        tail = []
+    tail_text = "\n".join("    " + line for line in tail) if tail else "    (no stderr output)"
+    return "%s\n  last stderr lines:\n%s" % (status, tail_text)
+
+
 def run_once(port):
     """Starts riscv-emu with --console-wait-ms 0 (no timeout for the
     first client - see this file's own top comment), deliberately waits
@@ -45,12 +77,15 @@ def run_once(port):
     Raises on any read/connect error, same as console-exit-race-test.py's
     own run_once - a connection failure here is itself the regression,
     not just a truncation."""
-    proc = subprocess.Popen(
-        [RISCV_EMU, "--console-port", str(port), "--console-wait-ms", "0", "--elf", ELF],
-        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc, stderr_path = popen_capturing_stderr(
+        [RISCV_EMU, "--console-port", str(port), "--console-wait-ms", "0", "--elf", ELF], ROOT)
     try:
         time.sleep(DELAY_SECONDS)
-        sock = socket.create_connection(("127.0.0.1", port), timeout=CONNECT_TIMEOUT_SECONDS)
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=CONNECT_TIMEOUT_SECONDS)
+        except OSError as exc:
+            raise RuntimeError("riscv-emu's own console port never came up (%s) - %s"
+                                % (exc, diagnose_port_timeout(proc, stderr_path, "riscv-emu")))
         sock.settimeout(5)
         chunks = []
         while True:
@@ -68,6 +103,10 @@ def run_once(port):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+        try:
+            os.unlink(stderr_path)
+        except OSError:
+            pass
 
 
 def main():

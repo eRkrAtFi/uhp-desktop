@@ -33,6 +33,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -57,14 +58,45 @@ def connect_retrying(host, port, timeout):
     return None
 
 
+def popen_capturing_stderr(args, cwd):
+    """See scripts/console-exit-race-test.py's own identical helper
+    (issue #102) - stderr goes to a temp file instead of being thrown
+    away, so diagnose_port_timeout below has something to show."""
+    fd, stderr_path = tempfile.mkstemp(prefix="console-supersede-stderr-")
+    stderr_file = os.fdopen(fd, "wb")
+    try:
+        proc = subprocess.Popen(args, cwd=cwd, stdout=subprocess.DEVNULL, stderr=stderr_file)
+    finally:
+        stderr_file.close()  # the child has its own duplicated handle
+    return proc, stderr_path
+
+
+def diagnose_port_timeout(proc, stderr_path, what):
+    """See scripts/console-exit-race-test.py's own identical helper
+    (issue #102) for the full rationale - distinguishes a merely slow
+    start from an outright crash, with the process's own last stderr
+    lines either way."""
+    if proc.poll() is None:
+        status = "%s is still running (PID %d) - looks like a slow start, not a crash" % (what, proc.pid)
+    else:
+        status = "%s already exited with code %s" % (what, proc.returncode)
+    try:
+        with open(stderr_path, "rb") as f:
+            tail = f.read().decode("utf-8", "replace").strip().splitlines()[-10:]
+    except OSError:
+        tail = []
+    tail_text = "\n".join("    " + line for line in tail) if tail else "    (no stderr output)"
+    return "%s\n  last stderr lines:\n%s" % (status, tail_text)
+
+
 def run_once(port):
-    proc = subprocess.Popen(
-        [RISCV_EMU, "--console-port", str(port), "--elf", ELF],
-        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc, stderr_path = popen_capturing_stderr(
+        [RISCV_EMU, "--console-port", str(port), "--elf", ELF], ROOT)
     try:
         client1 = connect_retrying("127.0.0.1", port, STARTUP_TIMEOUT_SECONDS)
         if client1 is None:
-            raise RuntimeError("riscv-emu's own console port never came up")
+            raise RuntimeError("riscv-emu's own console port never came up - %s"
+                                % diagnose_port_timeout(proc, stderr_path, "riscv-emu"))
 
         # Let several lines accumulate WITHOUT reading any of them - they
         # sit unread in client 1's own kernel receive buffer the whole
@@ -81,7 +113,8 @@ def run_once(port):
 
         client2 = connect_retrying("127.0.0.1", port, 5)
         if client2 is None:
-            raise RuntimeError("second connection (the supersede) never succeeded")
+            raise RuntimeError("second connection (the supersede) never succeeded - %s"
+                                % diagnose_port_timeout(proc, stderr_path, "riscv-emu"))
 
         # client1 is now superseded - drain whatever it was actually
         # sent, to a clean EOF. Any exception here is the regression.
@@ -111,6 +144,10 @@ def run_once(port):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+        try:
+            os.unlink(stderr_path)
+        except OSError:
+            pass
 
 
 def main():
