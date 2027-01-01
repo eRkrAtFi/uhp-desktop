@@ -574,6 +574,50 @@ left for the shell session itself to (not) clean up. No code fix
 applies here; this is a note for how future sessions should run manual
 checks, not a product bug.
 
+## Incident (2027-01-01): UHP.Desktop.exe froze permanently on launch whenever a previous run's own console-mode Environment was still running - fixed in `fix/qmp-reattach-ui-deadlock`
+
+Found live, via a real user report: after closing UHP with the QEMU
+"Kernel / bootloader" Environment (console mode) still running (able to
+survive its own app instance thanks to #72's own Job Object breakaway
+fix), relaunching UHP never opened a window at all - `UHP.Desktop.exe`
+sat at 0% CPU, `MainWindowHandle == 0`, forever. Reproduced twice in a
+row on the user's own machine (two separate PIDs, killed by explicit
+consent each time), and confirmed definitively via a `dotnet-dump`
+capture's own `clrstack`: the UI thread was blocked inside
+`VmProcessManager.TryReattach`, in
+`QmpClient.IsChardevConnectedAsync(...).GetAwaiter().GetResult()` - a
+call with no timeout at all, made directly from `MainWindow`'s own
+constructor (`LoadVms -> VmService.LoadAll -> TryReattach`), before
+WPF's own message loop is running independently. `QmpClient`'s own
+internal `await`s had no `ConfigureAwait(false)` anywhere, so every one
+of them captured the UI thread's own `DispatcherSynchronizationContext`
+by default - once that continuation needed to resume, it needed the
+very thread already blocked waiting for it: a textbook sync-over-async
+deadlock, not merely a slow startup.
+
+`git blame` confirmed the exact offending line already existed on
+`main` (commit `0148044`, 2026-12-30, PR #85) - **not** something #72's
+own breakaway work introduced. What breakaway actually did was turn "a
+VM process still alive when a later UHP instance starts" from a rare
+crash-recovery edge case into an everyday occurrence, exercising this
+already-broken reattach path for the first time under completely
+normal use. Independently reproduced byte-for-byte against a clean
+`main` checkout too (a throwaway harness started a real QEMU console VM
+and exited without it, then a hidden `UHP.Desktop.exe` from each of
+`main` and `fix/vm-job-breakaway` froze identically against it).
+
+Fixed in `fix/qmp-reattach-ui-deadlock`: `TryReattach` now returns as
+soon as the OS process itself is confirmed alive, never waiting on the
+console/QMP confirmation - that work moved into a fire-and-forget
+background task with its own bounded timeout, logging a WARNING and
+leaving the Environment "Running, console unavailable" if QEMU never
+responds, rather than ever blocking startup on it. `ConfigureAwait(false)`
+was also added throughout `UHP.Core` as standard library-code practice.
+A new `UHP.SelfTest` check simulates a WPF-like UI thread (a minimal
+single-threaded `SynchronizationContext` stand-in) calling `TryReattach`
+directly, bounded by its own 15s timeout so a future regression fails
+loudly instead of hanging CI.
+
 ## Known issue: riscv-emu's console cannot survive a reattach (unlike QEMU's)
 
 `RiscvEmuProcessManager` talks to the guest over the child process's own
