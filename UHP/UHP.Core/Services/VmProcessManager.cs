@@ -242,7 +242,7 @@ public class VmProcessManager : IEngine
         if (archs.Count == 0)
             return new EngineStatusInfo(Id, DisplayName, settings.QemuDir, EngineStatus.NotFound, null, archs, 0);
 
-        var version = await QemuLocator.GetVersionAsync(settings.QemuDir);
+        var version = await QemuLocator.GetVersionAsync(settings.QemuDir).ConfigureAwait(false);
         var status = version == null ? EngineStatus.Error : EngineStatus.Found;
         return new EngineStatusInfo(Id, DisplayName, settings.QemuDir, status, version, archs, 0);
     }
@@ -383,10 +383,10 @@ public class VmProcessManager : IEngine
     };
 
     public async Task<StartResult> StartAsync(EnvironmentConfig env, AppSettings settings) =>
-        await StartAsync(env, settings.QemuDir);
+        await StartAsync(env, settings.QemuDir).ConfigureAwait(false);
 
     public async Task<ShutdownResult> ShutdownAsync(EnvironmentConfig env, AppSettings settings) =>
-        await StopGracefullyAsync(env, TimeSpan.FromSeconds(Math.Max(1, settings.ShutdownTimeoutSeconds)));
+        await StopGracefullyAsync(env, TimeSpan.FromSeconds(Math.Max(1, settings.ShutdownTimeoutSeconds))).ConfigureAwait(false);
 
     /// <summary>riscv-emu has no QMP-equivalent control channel to ask -
     /// this is the one engine-specific gap IEngine's own doc comment
@@ -394,7 +394,7 @@ public class VmProcessManager : IEngine
     public async Task<string?> GetGuestDetailAsync(EnvironmentConfig env)
     {
         if (GetState(env.Id) != VmRunState.Running) return null;
-        return await QueryGuestStatusAsync(env);
+        return await QueryGuestStatusAsync(env).ConfigureAwait(false);
     }
 
     public (ConsoleAvailability kind, string? detail) GetConsoleAvailability(EnvironmentConfig env)
@@ -518,7 +518,7 @@ public class VmProcessManager : IEngine
         // (with its own exit-code-plus-stderr-tail reporting, below) surface
         // whatever is actually wrong is better than Power On refusing to
         // even try.
-        await WaitForPreviousProcessToExitAsync(vm.Id);
+        await WaitForPreviousProcessToExitAsync(vm.Id).ConfigureAwait(false);
 
         var binary = QemuLocator.SystemBinaryFor(qemuDir, vm.Platform.Architecture);
         if (binary == null)
@@ -660,7 +660,7 @@ public class VmProcessManager : IEngine
             // retry budget as QMP below. Connects exactly once here, at
             // Start; TryReattach does the same thing again later for a VM
             // this app instance did not itself start.
-            running.ConsoleClient = await ConnectConsoleSocketWithRetryAsync(consolePort.Value, process);
+            running.ConsoleClient = await ConnectConsoleSocketWithRetryAsync(consolePort.Value, process).ConfigureAwait(false);
             EngineLogService.AppendLine(vm.Id, $"VmProcessManager.StartAsync: console {(running.ConsoleClient != null ? "connected" : "failed to connect")} {startupSw.ElapsedMilliseconds} ms after Process.Start.");
             if (running.ConsoleClient != null)
                 // Guest serial bytes - not necessarily valid UTF-8 - read
@@ -687,7 +687,7 @@ public class VmProcessManager : IEngine
         // budget means QEMU itself is genuinely broken, not "fine but
         // slow": it must not be left sitting paused forever on a channel
         // nothing can ever use to resume or control it.
-        var qmp = await ConnectQmpWithRetryAsync(qmpPort, process);
+        var qmp = await ConnectQmpWithRetryAsync(qmpPort, process).ConfigureAwait(false);
         if (qmp == null)
             return DescribeStartFailure(process, running.Stderr, "QEMU's QMP control channel never came up, so the guest was never resumed", vncSuffix);
 
@@ -711,13 +711,13 @@ public class VmProcessManager : IEngine
             for (var attempt = 0; attempt < StartupRetryAttempts; attempt++)
             {
                 if (process.HasExited) break;
-                if (await qmp.IsChardevConnectedAsync("consolesock")) { consoleAccepted = true; break; }
-                await Task.Delay(StartupRetryDelayMs);
+                if (await qmp.IsChardevConnectedAsync("consolesock").ConfigureAwait(false)) { consoleAccepted = true; break; }
+                await Task.Delay(StartupRetryDelayMs).ConfigureAwait(false);
             }
             EngineLogService.AppendLine(vm.Id, $"VmProcessManager.StartAsync: QEMU {(consoleAccepted ? "accepted" : "never accepted")} console {startupSw.ElapsedMilliseconds} ms after Process.Start.");
             if (!consoleAccepted)
             {
-                await qmp.DisposeAsync();
+                await qmp.DisposeAsync().ConfigureAwait(false);
                 return DescribeStartFailure(process, running.Stderr, "QEMU never accepted the console connection, so the guest was never resumed", vncSuffix);
             }
         }
@@ -725,14 +725,14 @@ public class VmProcessManager : IEngine
         try
         {
             EngineLogService.AppendLine(vm.Id, $"VmProcessManager.StartAsync: sending cont {startupSw.ElapsedMilliseconds} ms after Process.Start.");
-            await qmp.ContAsync();
+            await qmp.ContAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            await qmp.DisposeAsync();
+            await qmp.DisposeAsync().ConfigureAwait(false);
             return DescribeStartFailure(process, running.Stderr, $"QMP connected but \"cont\" failed ({ex.Message})", vncSuffix);
         }
-        await qmp.DisposeAsync();
+        await qmp.DisposeAsync().ConfigureAwait(false);
 
         // A guest that runs to completion in well under a second (the
         // bare-metal-ELF case this whole change exists for) can still
@@ -812,8 +812,8 @@ public class VmProcessManager : IEngine
         try
         {
             await using var qmp = new QmpClient();
-            await qmp.ConnectAsync(running.QmpPort);
-            await qmp.PowerdownAsync();
+            await qmp.ConnectAsync(running.QmpPort).ConfigureAwait(false);
+            await qmp.PowerdownAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -836,7 +836,7 @@ public class VmProcessManager : IEngine
             // timeout, or the user typing a shutdown command into the
             // console themselves after declining Force Stop here) is still
             // correctly observed and still flips this VM to Stopped.
-            await running.Process.WaitForExitAsync(cts.Token);
+            await running.Process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
             return new ShutdownResult("Guest shut down.", false);
         }
         catch (OperationCanceledException)
@@ -971,9 +971,9 @@ public class VmProcessManager : IEngine
             for (var i = 0; i < data.Length; i += chunkSize)
             {
                 var n = Math.Min(chunkSize, data.Length - i);
-                await stream.WriteAsync(data, i, n);
-                await stream.FlushAsync();
-                if (i + n < data.Length) await Task.Delay(delayMs);
+                await stream.WriteAsync(data, i, n).ConfigureAwait(false);
+                await stream.FlushAsync().ConfigureAwait(false);
+                if (i + n < data.Length) await Task.Delay(delayMs).ConfigureAwait(false);
             }
         }
         catch
@@ -993,7 +993,7 @@ public class VmProcessManager : IEngine
         {
             while (true)
             {
-                var n = await stream.ReadAsync(buffer, 0, buffer.Length);
+                var n = await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
                 if (n <= 0)
                 {
                     EngineLogService.AppendLine(vmId, $"VmProcessManager.PumpAsync: console pump ended cleanly (ReadAsync returned {n}, EOF) after {totalBytes} byte(s) total.");
@@ -1069,8 +1069,8 @@ public class VmProcessManager : IEngine
         try
         {
             await using var qmp = new QmpClient();
-            await qmp.ConnectAsync(running.QmpPort);
-            return await qmp.QueryStatusAsync();
+            await qmp.ConnectAsync(running.QmpPort).ConfigureAwait(false);
+            return await qmp.QueryStatusAsync().ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -1173,7 +1173,7 @@ public class VmProcessManager : IEngine
             if (running.ConsolePumpTask != null)
             {
                 var sw = Stopwatch.StartNew();
-                var winner = await Task.WhenAny(running.ConsolePumpTask, Task.Delay(TimeSpan.FromSeconds(10)));
+                var winner = await Task.WhenAny(running.ConsolePumpTask, Task.Delay(TimeSpan.FromSeconds(10))).ConfigureAwait(false);
                 sw.Stop();
                 if (winner != running.ConsolePumpTask)
                 {
@@ -1258,7 +1258,7 @@ public class VmProcessManager : IEngine
         {
             while (!process.HasExited)
             {
-                await Task.Delay(ShutdownPollIntervalMs);
+                await Task.Delay(ShutdownPollIntervalMs).ConfigureAwait(false);
                 if (process.HasExited) return;
 
                 // A fresh connection per poll, used once and disposed
@@ -1279,8 +1279,8 @@ public class VmProcessManager : IEngine
                 try
                 {
                     await using var qmp = new QmpClient();
-                    await qmp.ConnectAsync(qmpPort);
-                    status = await qmp.QueryStatusAsync();
+                    await qmp.ConnectAsync(qmpPort).ConfigureAwait(false);
+                    status = await qmp.QueryStatusAsync().ConfigureAwait(false);
                 }
                 catch (Exception)
                 {
@@ -1292,8 +1292,8 @@ public class VmProcessManager : IEngine
                 }
                 if (status != "shutdown") continue;
 
-                await Task.Delay(ShutdownDrainGraceMs);
-                if (!process.HasExited) await QuitViaQmpAsync(vmId);
+                await Task.Delay(ShutdownDrainGraceMs).ConfigureAwait(false);
+                if (!process.HasExited) await QuitViaQmpAsync(vmId).ConfigureAwait(false);
                 return;
             }
         }
@@ -1350,7 +1350,7 @@ public class VmProcessManager : IEngine
 
         var sw = Stopwatch.StartNew();
         var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (DateTime.UtcNow < deadline && !previous.HasExited) await Task.Delay(100);
+        while (DateTime.UtcNow < deadline && !previous.HasExited) await Task.Delay(100).ConfigureAwait(false);
         sw.Stop();
         EngineLogService.AppendLine(vmId, previous.HasExited
             ? $"VmProcessManager.StartAsync: previous process (PID {state.Pid}) exited after {sw.ElapsedMilliseconds} ms - proceeding."
@@ -1584,13 +1584,13 @@ public class VmProcessManager : IEngine
             var probe = new QmpClient();
             try
             {
-                await probe.ConnectAsync(port);
+                await probe.ConnectAsync(port).ConfigureAwait(false);
                 return probe;
             }
             catch
             {
-                await probe.DisposeAsync();
-                await Task.Delay(StartupRetryDelayMs);
+                await probe.DisposeAsync().ConfigureAwait(false);
+                await Task.Delay(StartupRetryDelayMs).ConfigureAwait(false);
             }
         }
         return null;
@@ -1612,12 +1612,12 @@ public class VmProcessManager : IEngine
             try
             {
                 var client = new TcpClient();
-                await client.ConnectAsync(IPAddress.Loopback, port);
+                await client.ConnectAsync(IPAddress.Loopback, port).ConfigureAwait(false);
                 return client;
             }
             catch
             {
-                await Task.Delay(StartupRetryDelayMs);
+                await Task.Delay(StartupRetryDelayMs).ConfigureAwait(false);
             }
         }
         return null;
@@ -1999,8 +1999,8 @@ public class VmProcessManager : IEngine
         try
         {
             await using var qmp = new QmpClient();
-            await qmp.ConnectAsync(running.QmpPort);
-            await qmp.QuitAsync();
+            await qmp.ConnectAsync(running.QmpPort).ConfigureAwait(false);
+            await qmp.QuitAsync().ConfigureAwait(false);
             return true;
         }
         catch (Exception)

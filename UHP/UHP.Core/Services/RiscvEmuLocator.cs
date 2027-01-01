@@ -19,5 +19,5 @@ public static class RiscvEmuLocator
     /// vX.Y.Z (commit abc123)") - the Engines page's own version column
     /// (Phase 6). Null if riscvEmuDir does not look like a real install.</summary>
     public static async Task<string?> GetVersionAsync(string riscvEmuDir) =>
-        LooksLikeRiscvEmuDir(riscvEmuDir) ? await ExternalVersionProbe.GetFirstLineAsync(ExePath(riscvEmuDir)) : null;
+        LooksLikeRiscvEmuDir(riscvEmuDir) ? await ExternalVersionProbe.GetFirstLineAsync(ExePath(riscvEmuDir)).ConfigureAwait(false) : null;
 }

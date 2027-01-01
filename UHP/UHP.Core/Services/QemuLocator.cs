@@ -70,6 +70,6 @@ public static class QemuLocator
         var archs = ListArchitectures(qemuDir);
         if (archs.Count == 0) return null;
         var binary = SystemBinaryFor(qemuDir, archs[0]);
-        return binary == null ? null : await ExternalVersionProbe.GetFirstLineAsync(binary);
+        return binary == null ? null : await ExternalVersionProbe.GetFirstLineAsync(binary).ConfigureAwait(false);
     }
 }

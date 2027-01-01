@@ -132,7 +132,7 @@ public class RiscvEmuProcessManager : IEngine
         if (!RiscvEmuLocator.LooksLikeRiscvEmuDir(settings.RiscvEmuDir))
             return new EngineStatusInfo(Id, DisplayName, settings.RiscvEmuDir, EngineStatus.NotFound, null, archs, 0);
 
-        var version = await RiscvEmuLocator.GetVersionAsync(settings.RiscvEmuDir);
+        var version = await RiscvEmuLocator.GetVersionAsync(settings.RiscvEmuDir).ConfigureAwait(false);
         var status = version == null ? EngineStatus.Error : EngineStatus.Found;
         return new EngineStatusInfo(Id, DisplayName, settings.RiscvEmuDir, status, version, archs, 0);
     }
@@ -369,7 +369,7 @@ public class RiscvEmuProcessManager : IEngine
         // listener after the process starts - same retry budget/reasoning
         // as VmProcessManager.ConnectConsoleSocketWithRetryAsync, which
         // this mirrors exactly.
-        running.ConsoleClient = await ConnectConsoleSocketWithRetryAsync(consolePort, process);
+        running.ConsoleClient = await ConnectConsoleSocketWithRetryAsync(consolePort, process).ConfigureAwait(false);
         EngineLogService.AppendLine(vm.Id, $"RiscvEmuProcessManager.Start: console {(running.ConsoleClient != null ? "connected" : "failed to connect")}.");
         if (running.ConsoleClient != null)
         {
@@ -442,12 +442,12 @@ public class RiscvEmuProcessManager : IEngine
             try
             {
                 var client = new TcpClient();
-                await client.ConnectAsync(IPAddress.Loopback, port);
+                await client.ConnectAsync(IPAddress.Loopback, port).ConfigureAwait(false);
                 return client;
             }
             catch
             {
-                await Task.Delay(StartupRetryDelayMs);
+                await Task.Delay(StartupRetryDelayMs).ConfigureAwait(false);
             }
         }
         return null;
@@ -549,8 +549,8 @@ public class RiscvEmuProcessManager : IEngine
     {
         try
         {
-            await stream.WriteAsync(data, 0, data.Length);
-            await stream.FlushAsync();
+            await stream.WriteAsync(data, 0, data.Length).ConfigureAwait(false);
+            await stream.FlushAsync().ConfigureAwait(false);
         }
         catch
         {
@@ -635,7 +635,7 @@ public class RiscvEmuProcessManager : IEngine
             // OnProcessExited (wired to Process.Exited in Start()) still
             // fires normally and does the real state/_running cleanup;
             // this just waits for that to happen and reports success.
-            await running.Process.WaitForExitAsync(cts.Token);
+            await running.Process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
             return new ShutdownResult("Guest shut down.", false);
         }
         catch (OperationCanceledException)
@@ -711,7 +711,7 @@ public class RiscvEmuProcessManager : IEngine
             {
                 var sw = Stopwatch.StartNew();
                 var allPumps = Task.WhenAll(pumpTasks);
-                var winner = await Task.WhenAny(allPumps, Task.Delay(TimeSpan.FromSeconds(10)));
+                var winner = await Task.WhenAny(allPumps, Task.Delay(TimeSpan.FromSeconds(10))).ConfigureAwait(false);
                 sw.Stop();
                 if (winner == allPumps)
                     EngineLogService.AppendLine(vmId, $"RiscvEmuProcessManager.OnProcessExited: console/stderr pumps finished {sw.ElapsedMilliseconds} ms after the process exited.");
@@ -849,7 +849,7 @@ public class RiscvEmuProcessManager : IEngine
         {
             while (true)
             {
-                var n = await stream.ReadAsync(buffer, 0, buffer.Length);
+                var n = await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
                 if (n <= 0)
                 {
                     EngineLogService.AppendLine(vmId, $"RiscvEmuProcessManager.PumpAsync: console pump ended cleanly (ReadAsync returned {n}, EOF) after {totalBytes} byte(s) total.");
@@ -915,7 +915,7 @@ public class RiscvEmuProcessManager : IEngine
     {
         try
         {
-            while (await reader.ReadLineAsync() is { } line)
+            while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
             {
                 var stats = TryParseStats(line);
                 if (stats is { } s) { StatsReceived?.Invoke(vmId, s); continue; }

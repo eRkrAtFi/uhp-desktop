@@ -31,8 +31,8 @@ internal static class ExternalVersionProbe
 
             using var process = Process.Start(psi);
             if (process == null) return null;
-            var stdout = await process.StandardOutput.ReadToEndAsync();
-            await process.WaitForExitAsync();
+            var stdout = await process.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
+            await process.WaitForExitAsync().ConfigureAwait(false);
 
             return stdout.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0);
         }
