@@ -994,6 +994,64 @@ else
     Skip("riscv-emu-based checks", $"riscv-emu.exe or boot\\firmware.bin not found in '{riscvEmuDir}'. Pass it as a second argument to `dotnet run` if it lives elsewhere.");
 }
 
+Console.WriteLine("\n--- UI-thread reattach deadlock regression (fix/qmp-reattach-ui-deadlock) ---");
+// Reproduces, deterministically, the exact scenario that used to hang
+// UHP.Desktop.exe permanently on a real machine: a brand-new app
+// instance's own MainWindow constructor (LoadVms -> VmService.LoadAll ->
+// TryReattach) calling TryReattach synchronously from the UI thread for
+// a console-mode Environment a previous instance left running. WPF's own
+// UI thread installs a DispatcherSynchronizationContext before any of
+// this ever runs - SingleThreadedTestSyncContext below is a minimal
+// stand-in for exactly that one property (every await captured on this
+// thread must resume on this same thread, via Post, never on a thread-
+// pool thread), not a full Dispatcher reimplementation. Before the fix,
+// TryReattach's own IsChardevConnectedAsync(...).GetAwaiter().GetResult()
+// - no timeout - tried to resume a continuation that needed this exact
+// thread, which was itself blocked inside that very call: permanent
+// deadlock. The uiThread.Join(...) below has its own bounded timeout
+// specifically so that if this regresses, this one Check fails loudly
+// instead of hanging the rest of this SelfTest run forever - the
+// dedicated thread itself is left running in the background (never
+// joined again), which is fine: a background thread never blocks process
+// exit. QEMU only, unconditionally (not gated on riscv-emu like the
+// section above) - this regression had nothing to do with riscv-emu.
+{
+    var uiDeadlockVm = new EnvironmentConfig { Name = "selftest-ui-deadlock-vm", Platform = new Platform { Architecture = "x86_64", MemoryMB = 256, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "console" } };
+    var uiDeadlockFirstInstance = new VmProcessManager();
+    Console.WriteLine(await uiDeadlockFirstInstance.StartAsync(uiDeadlockVm, qemuDir));
+
+    var uiDeadlockSecondInstance = new VmProcessManager();
+    bool? uiThreadReattached = null;
+    Exception? uiThreadException = null;
+    var pump = new SingleThreadedTestSyncContext();
+    var uiThread = new Thread(() =>
+    {
+        SynchronizationContext.SetSynchronizationContext(pump);
+        try { uiThreadReattached = uiDeadlockSecondInstance.TryReattach(uiDeadlockVm); }
+        catch (Exception ex) { uiThreadException = ex; }
+    }) { IsBackground = true, Name = "SelfTest-SimulatedUiThread" };
+    uiThread.Start();
+
+    var completed = uiThread.Join(TimeSpan.FromSeconds(15));
+    Check(completed, true,
+        "TryReattach returns promptly when called synchronously from a WPF-like UI thread (single-threaded SynchronizationContext), instead of deadlocking forever");
+    if (completed)
+    {
+        Check(uiThreadException == null, true, "No exception from TryReattach on the simulated UI thread" + (uiThreadException != null ? $" ({uiThreadException})" : ""));
+        Check(uiThreadReattached == true, true, "TryReattach itself reported success on the simulated UI thread");
+
+        // The console/QMP confirmation this avoided blocking the UI thread
+        // on should still actually happen, just off it - confirms this is
+        // a real fix (reattach still works end to end), not just "stop
+        // waiting and call it done."
+        await uiDeadlockSecondInstance.WaitForReattachConsoleAsync(uiDeadlockVm.Id, TimeSpan.FromSeconds(5));
+        Check(uiDeadlockSecondInstance.GetConsoleAvailability(uiDeadlockVm).kind == ConsoleAvailability.Stream, true,
+            "Console-mode Environment still reports a Stream console after reattaching from the simulated UI thread");
+    }
+    Console.WriteLine(uiDeadlockFirstInstance.ForceStop(uiDeadlockVm));
+    await Task.Delay(300);
+}
+
 Console.WriteLine("\n--- Machine type (ARCHITECTURE_AUDIT.md recommendation #3) ---");
 // Proves Platform.MachineType actually reaches qemu-system-aarch64.exe as
 // -M virt and is accepted, rather than only confirming BuildArguments
@@ -6391,3 +6449,26 @@ Environment.Exit(failCount > 0 ? 1 : 0);
 return 0; // unreachable - Environment.Exit above never returns, but the compiler
           // does not know that, and the early "--job-breakaway-helper" return
           // above now makes this method's return type int, not void.
+
+/// <summary>Minimal stand-in for WPF's own DispatcherSynchronizationContext,
+/// used only by the "UI-thread reattach deadlock regression" check above.
+/// The one property that matters for that check: Post never runs its
+/// callback inline or on a thread-pool thread, and nothing here ever
+/// drains it either - the same as a real UI thread that is itself busy
+/// (blocked inside a synchronous call) rather than spinning its own
+/// message loop. Any code under test that needs a Post'ed continuation
+/// to actually run before it can make progress deadlocks exactly the way
+/// fix/qmp-reattach-ui-deadlock's own real-machine repro did; code that
+/// never relies on that (ConfigureAwait(false) throughout, or work
+/// genuinely moved onto a background Task) is unaffected.</summary>
+class SingleThreadedTestSyncContext : SynchronizationContext
+{
+    public override void Post(SendOrPostCallback d, object? state)
+    {
+        // Deliberately never invoked - see this class's own remarks.
+    }
+
+    public override void Send(SendOrPostCallback d, object? state) => d(state);
+
+    public override SynchronizationContext CreateCopy() => this;
+}
