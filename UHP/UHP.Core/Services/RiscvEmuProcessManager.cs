@@ -311,25 +311,26 @@ public class RiscvEmuProcessManager : IEngine
             return new StartResult(StartOutcome.Failed, $"Could not build the boot command line: {ex.Message}");
         }
 
-        var psi = new ProcessStartInfo
-        {
-            FileName = build.ExePath,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardError = true,
-            WorkingDirectory = riscvEmuDir,
-        };
-        foreach (var a in build.Arguments) psi.ArgumentList.Add(a);
-
+        // BreakawayProcessLauncher, not a plain ProcessStartInfo/Process.Start
+        // - see its own remarks (#72) for why riscv-emu's own process needs
+        // CREATE_BREAKAWAY_FROM_JOB to survive UHP.Desktop.exe being closed
+        // by whatever ambient Job Object happens to contain it, and why that
+        // requires the raw CreateProcessW P/Invoke underneath it instead.
         Process process;
+        BreakawayProcessLauncher.StartedProcess started;
         try
         {
-            process = Process.Start(psi) ?? throw new InvalidOperationException("Process.Start returned null.");
+            started = BreakawayProcessLauncher.Start(build.ExePath, build.Arguments, riscvEmuDir);
+            process = started.Process;
         }
         catch (Exception ex)
         {
             return new StartResult(StartOutcome.Failed, $"Failed to start riscv-emu: {ex.Message}");
         }
+        if (!started.BreakawaySucceeded)
+            EngineLogService.AppendLine(vm.Id, $"WARNING: {started.BreakawayDeniedReason}");
+        var breakawaySuffix = started.BreakawaySucceeded ? "" :
+            " WARNING: this VM will NOT survive UHP being closed (Job Object breakaway was denied - see this VM's own log).";
 
         var running = new RunningRiscvEmu { Process = process, State = RiscvEmuRunState.Running, ConsolePort = consolePort, GdbPort = gdbPort };
         _running[vm.Id] = running;
@@ -362,7 +363,7 @@ public class RiscvEmuProcessManager : IEngine
         // stderr carries riscv-emu's own diagnostics and periodic stats,
         // never guest output - read as text, not raw bytes. See
         // ReadStderrAsync.
-        running.StderrPumpTask = ReadStderrAsync(vm.Id, process.StandardError, running);
+        running.StderrPumpTask = ReadStderrAsync(vm.Id, started.StandardError, running);
 
         // riscv-emu needs a brief moment to open its --console-port
         // listener after the process starts - same retry budget/reasoning
@@ -399,7 +400,7 @@ public class RiscvEmuProcessManager : IEngine
             if (process.ExitCode == 0)
             {
                 return new StartResult(StartOutcome.RanToCompletion,
-                    "Ran to completion (exit code 0) before the console connected - its own output could not be captured.");
+                    "Ran to completion (exit code 0) before the console connected - its own output could not be captured." + breakawaySuffix);
             }
             var tail = running.Stderr.Tail();
             var tailSuffix = string.IsNullOrWhiteSpace(tail) ? "" : $" riscv-emu stderr (tail): {tail}";
@@ -414,9 +415,9 @@ public class RiscvEmuProcessManager : IEngine
             return new StartResult(StartOutcome.Failed, "Could not start: riscv-emu's --console-port listener never accepted a connection - the process has been terminated.");
         }
 
-        return new StartResult(StartOutcome.Started, gdbPort.HasValue
+        return new StartResult(StartOutcome.Started, (gdbPort.HasValue
             ? $"Started. GDB: 127.0.0.1:{gdbPort} - attach with lldb/gdb's own 'gdb-remote'/'target remote'."
-            : "Started.");
+            : "Started.") + breakawaySuffix);
     }
 
     /// <summary>Shared retry budget for the "riscv-emu needs a brief

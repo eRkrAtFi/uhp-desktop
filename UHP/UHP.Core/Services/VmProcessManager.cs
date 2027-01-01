@@ -137,19 +137,31 @@ public class RunningVm
     public readonly object WriteChainLock = new();
 
     /// <summary>Bounded tail of this run's own QEMU stderr, drained
-    /// continuously via Process.ErrorDataReceived - see StartAsync's own
-    /// remarks on RedirectStandardError for why this must always be
-    /// actively drained, never left to accumulate in the OS pipe buffer
-    /// unread. Only ever consulted if this run fails to come up, so a
-    /// returned StartResult.Message can say why QEMU exited instead of
-    /// just the bare exit code.</summary>
+    /// continuously by the pump loop StartAsync starts right after
+    /// BreakawayProcessLauncher.Start returns (see StartAsync's own remarks
+    /// on RedirectStandardError for why this must always be actively
+    /// drained, never left to accumulate in the OS pipe buffer unread).
+    /// Only ever consulted if this run fails to come up, so a returned
+    /// StartResult.Message can say why QEMU exited instead of just the bare
+    /// exit code.</summary>
     public BoundedTextBuffer Stderr { get; } = new();
+
+    /// <summary>The fire-and-forget loop reading the stderr StreamReader
+    /// BreakawayProcessLauncher.Start returned, into Stderr above - a
+    /// Process obtained via Process.GetProcessById (which is what that
+    /// launcher hands back, since it creates the child itself via raw
+    /// CreateProcessW rather than Process.Start) has no working
+    /// StandardError/BeginErrorReadLine of its own, so this replaces that
+    /// mechanism rather than reusing it. Not awaited anywhere today -
+    /// kept only so a future caller has it available, same as
+    /// RiscvEmuProcessManager's own StderrPumpTask.</summary>
+    public Task? StderrPumpTask { get; set; }
 }
 
 /// <summary>A fixed-capacity tail of the most recent lines appended -
 /// older lines are dropped, never grows unbounded. Thread-safe: appended
-/// from Process.ErrorDataReceived's own callback thread, read from
-/// StartAsync's own async continuation.</summary>
+/// from a stderr pump loop's own task, read from StartAsync's own async
+/// continuation.</summary>
 public sealed class BoundedTextBuffer
 {
     private const int MaxLines = 50;
@@ -544,46 +556,43 @@ public class VmProcessManager : IEngine
         var args = BuildArguments(vm, qmpPort, vncPort, gdbPort, consolePort, uefiNvramPath, uefiFatBootDir);
         OnRealArgsBuilt?.Invoke(args);
 
-        var psi = new ProcessStartInfo
-        {
-            FileName = binary,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = qemuDir,
-            // Captured into RunningVm.Stderr, below - drained continuously
-            // via ErrorDataReceived/BeginErrorReadLine, never left to sit
-            // in the OS pipe buffer unread. That continuous draining is
-            // what makes this safe even after UHP itself closes: QEMU
-            // surviving UHP closing (TryReattach's whole reason to exist,
-            // see its own remarks) depends on a write to this pipe never
-            // blocking QEMU's own thread once nothing is reading it any
-            // more - and on Windows, a write to a pipe whose read end has
-            // actually been closed (what happens to this one the instant
-            // UHP's own process exits, as part of ordinary OS process
-            // teardown) fails fast (ERROR_NO_DATA) rather than blocking,
-            // so a redirected-but-undrained pipe is a correctness risk
-            // only while a reader could still exist but isn't reading -
-            // i.e. exactly the window this draining removes.
-            RedirectStandardError = true,
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-
+        // Captured into RunningVm.Stderr, below - drained continuously, never
+        // left to sit in the OS pipe buffer unread. That continuous draining
+        // is what makes this safe even after UHP itself closes: QEMU
+        // surviving UHP closing (TryReattach's whole reason to exist, see
+        // its own remarks) depends on a write to this pipe never blocking
+        // QEMU's own thread once nothing is reading it any more - and on
+        // Windows, a write to a pipe whose read end has actually been closed
+        // (what happens to this one the instant UHP's own process exits, as
+        // part of ordinary OS process teardown) fails fast (ERROR_NO_DATA)
+        // rather than blocking, so a redirected-but-undrained pipe is a
+        // correctness risk only while a reader could still exist but isn't
+        // reading - i.e. exactly the window this draining removes.
+        //
+        // BreakawayProcessLauncher, not a plain ProcessStartInfo/Process.Start
+        // - see its own remarks (#72) for why QEMU's own process needs
+        // CREATE_BREAKAWAY_FROM_JOB to survive UHP.Desktop.exe being closed
+        // by whatever ambient Job Object happens to contain it, and why that
+        // requires the raw CreateProcessW P/Invoke underneath it instead.
         Process process;
+        BreakawayProcessLauncher.StartedProcess started;
         try
         {
-            process = Process.Start(psi) ?? throw new InvalidOperationException("Process.Start returned null.");
+            started = BreakawayProcessLauncher.Start(binary, args, qemuDir);
+            process = started.Process;
         }
         catch (Exception ex)
         {
             return new StartResult(StartOutcome.Failed, $"Failed to start QEMU: {ex.Message}");
         }
+        if (!started.BreakawaySucceeded)
+            EngineLogService.AppendLine(vm.Id, $"WARNING: {started.BreakawayDeniedReason}");
 
         var running = new RunningVm { Process = process, QmpPort = qmpPort, State = VmRunState.Starting, ConsoleMode = consoleMode, ConsolePort = consolePort, VncPort = vncPort, GdbPort = gdbPort, IsUefiProfile = HasUefiProfile(vm) };
         _running[vm.Id] = running;
-        process.ErrorDataReceived += (_, e) => running.Stderr.Append(e.Data);
         process.Exited += (_, _) => OnProcessExited(vm.Id);
         process.EnableRaisingEvents = true;
-        process.BeginErrorReadLine();
+        running.StderrPumpTask = PumpStderrAsync(started.StandardError, running.Stderr);
         StartProgress?.Invoke(vm.Id, "Starting... waiting for QEMU");
 
         // fix/selftest-stability: this vmId's own GetState() just became
@@ -664,6 +673,12 @@ public class VmProcessManager : IEngine
 
         var vncSuffix = vncPort.HasValue ? $" VNC: 127.0.0.1:{vncPort} - connect with any VNC client; closing that client (or never opening one) does not stop the VM." : "";
 
+        // Only meaningful once the VM is actually confirmed running, below -
+        // not folded into vncSuffix, which DescribeStartFailure's own call
+        // sites also use for a run that never got this far at all.
+        var breakawaySuffix = started.BreakawaySucceeded ? "" :
+            " WARNING: this VM will NOT survive UHP being closed (Job Object breakaway was denied - see this VM's own log).";
+
         // QEMU needs a brief moment to open its QMP listener after the
         // process starts; poll instead of guessing a fixed delay. The
         // guest's own vCPU cannot run yet (-S, above) - it is simply not
@@ -729,13 +744,13 @@ public class VmProcessManager : IEngine
         // this only decides what message to return.
         if (process.HasExited)
         {
-            return new StartResult(StartOutcome.RanToCompletion, $"Started and already exited (exit code {process.ExitCode})." + vncSuffix);
+            return new StartResult(StartOutcome.RanToCompletion, $"Started and already exited (exit code {process.ExitCode})." + vncSuffix + breakawaySuffix);
         }
 
         running.State = VmRunState.Running;
         StateChanged?.Invoke();
         _ = WatchForGuestShutdownAsync(vm.Id, qmpPort, process);
-        return new StartResult(StartOutcome.Started, "Started." + vncSuffix);
+        return new StartResult(StartOutcome.Started, "Started." + vncSuffix + breakawaySuffix);
     }
 
     /// <summary>The "host:port" a running VM's VNC server is listening on,
@@ -1540,6 +1555,20 @@ public class VmProcessManager : IEngine
         }
         try { process.Kill(entireProcessTree: true); } catch { }
         return new StartResult(StartOutcome.Failed, $"Could not start: {reason} - the process has been terminated." + vncSuffix);
+    }
+
+    /// <summary>Replaces Process.ErrorDataReceived/BeginErrorReadLine for a
+    /// process BreakawayProcessLauncher.Start created - see its own remarks
+    /// for why a Process obtained via Process.GetProcessById (what that
+    /// launcher hands back) cannot use those at all. Reproduces the same
+    /// one-line-at-a-time, no-separator Append behavior ErrorDataReceived's
+    /// own e.Data already had - not a behavior change, just a different
+    /// mechanism to get there.</summary>
+    private static async Task PumpStderrAsync(StreamReader reader, BoundedTextBuffer stderr)
+    {
+        string? line;
+        while ((line = await reader.ReadLineAsync()) != null)
+            stderr.Append(line);
     }
 
     /// <summary>Returns a connected, still-open QmpClient (the caller must

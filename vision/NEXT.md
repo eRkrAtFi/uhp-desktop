@@ -476,6 +476,67 @@ not survive the app's own process exiting - so the failure mode
 becomes an explained, visible warning instead of a silent, unexplained
 disappearance.
 
+**Resolved, 2027-01-01, `fix/vm-job-breakaway` (#72):** both
+`VmProcessManager.StartAsync` and `RiscvEmuProcessManager.Start` now
+launch the guest through a new `BreakawayProcessLauncher` (raw
+`CreateProcessW` P/Invoke, since `Process.Start` has no public API for
+creation flags at all) requesting `CREATE_BREAKAWAY_FROM_JOB` exactly as
+proposed above. On `ERROR_ACCESS_DENIED`, it falls back to a plain
+launch, logs a warning to that VM's own log, and the returned
+`StartResult.Message` carries a visible "this VM will NOT survive UHP
+being closed" warning (surfaced today via Recent Tasks, the one place
+`StartResult.Message` already reaches the UI). `UHP.SelfTest` covers
+both the breakaway-succeeds and breakaway-denied paths against a real,
+freshly created Job Object (not a simulated one), using a dedicated
+`--job-breakaway-helper` sub-process so the check is not at the mercy of
+whatever ambient Job Object this repo's own dev/CI shell happens to run
+inside. Found and fixed in the same PR: an initial version leaked the
+calling process's own (possibly redirected) stdout/stdin handles into
+the spawned child via plain `bInheritHandles=true` - fixed with a
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` restricting inheritance to exactly
+the stderr pipe, with a 20s timeout added to the SelfTest check itself
+as a tripwire against the same class of bug recurring silently.
+
+## Observation (2027-01-01): UEFI Shell/console `UHP.SelfTest` checks look timing-sensitive under host load - not a `main` regression
+
+While triaging #72 (see above), two back-to-back `UHP.SelfTest` runs
+against unmodified `main` failed, both while several other builds/test
+runs/PowerShell Job Object checks were running concurrently on the same
+machine in the same session:
+
+Run 1 - 572 PASS / 8 FAIL:
+- `GetState reaches Stopped once the guest shuts itself down on its own, well after an earlier Shut Down attempt had already timed out - Process.Exited stayed wired the whole time, and nothing here ever called ForceStop`
+- `hello.efi's own output appears in the serial console`
+- `Live console output flows again through the reconnected (second instance's own) socket`
+- `forcestop: variable survives the restart`
+- `NVRAM persistence, full round trip via ForceStop (setvar -> stop -> restart -> survives -> Reset -> gone)`
+- `cleanquit: variable survives the restart`
+- `NVRAM persistence, full round trip via a clean QMP quit (setvar -> stop -> restart -> survives -> Reset -> gone)`
+- `UEFI allowlist: Backspace (0x7F -> 0x08) at the end of a line deletes the last character` (actual tail showed the UEFI Shell's own "is not recognized" error text, consistent with a corrupted input line rather than a real Backspace-handling regression)
+
+Run 2 (a "clean" retry, started only after the first run's own process
+had exited) - 562 PASS / 13 FAIL: the same `hello.efi`/console-reconnect/
+NVRAM-persistence/UEFI-allowlist checks as run 1, plus
+`hello.efi's own ResetSystem(EfiResetShutdown) call after the keypress actually stops the VM`,
+its exit-code and Recent-Tasks-row checks, `No .efi configured lands in an actual UEFI Shell`,
+and a transient `leaked PID` report (that PID had already exited on its
+own by the time it was checked again minutes later).
+
+Every failure in both runs is inside the same UEFI Shell/console family,
+consistently starting at `hello.efi`'s own console output, with repeated
+`IOException: ... forcibly closed by the remote host` / `... I/O
+operation has been aborted` on the console socket pump - consistent with
+a cascade from one early, timing-sensitive failure rather than 8-13
+independent bugs. A third run, immediately after, on the exact same
+unmodified `main`, alone, with nothing else running on the machine at
+all, passed clean: **582 PASS / 0 FAIL / 0 KNOWN-FAIL / 0 SKIP**, matching
+the known-good `c309dfd` baseline exactly. `main` itself is not regressed -
+but the UEFI Shell/console scenarios are evidently sensitive to host load
+in a way nothing else in this suite is, which is worth understanding
+properly rather than re-proving "it's just load" by hand every time it
+happens again. See issue #73. Not investigated further here - #72 (above)
+was the priority.
+
 ## Incident (2026-12-20): 4 orphaned riscv-emu.exe processes found running, from Claude's own ad-hoc manual testing, not from any test script
 
 Found while trying to locally rebuild `riscv-emu.exe` for the Linux CI
