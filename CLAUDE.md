@@ -26,6 +26,15 @@ locale) - quote it as it actually is, do not translate the fact away.
   for UHP.Desktop/UHP.Core; `make test-all` and `make compare` for
   riscv-emu, as applicable), open a pull request into `main` with a
   summary of the change.
+- Claude opens the pull request itself, with `gh pr create` - the repo
+  owner only reviews and merges, never opens one by hand (changed
+  2027-01-01; before this, Claude gave the repo owner the title/body as
+  plain text to paste themselves). Write the full title and body to a
+  temporary file under `%TEMP%` first, pass it via `--body-file`, then
+  delete that file once the command has run - never `--body` with the
+  text inlined on the command line. If auto mode (or anything else)
+  blocks the `gh pr create` call itself, do not try another way around
+  it - tell the repo owner and let them open that one PR by hand.
 - For UHP.Desktop/UHP.Core specifically, the order is always **commit
   -> `finish.ps1` -> push**, never `finish.ps1` before the commit.
   Confirmed directly to have happened three times in a row otherwise:
