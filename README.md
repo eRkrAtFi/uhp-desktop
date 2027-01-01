@@ -89,6 +89,13 @@ placeholder:
   own captured stderr instead of a generic "terminated" message, and
   Power On now waits for a just-ForceStopped QEMU process to actually
   finish exiting before starting a new one for the same Environment.
+  Both engines now request `CREATE_BREAKAWAY_FROM_JOB` when launching -
+  a VM's own process survives even if UHP.Desktop.exe itself happens to
+  be running inside someone else's Windows Job Object (a CI runner, a
+  sandboxed shell) when that job closes; if the ambient job forbids
+  breakaway, the VM still starts normally, but a warning is logged and
+  shown (Recent Tasks) that it will not survive UHP being closed that
+  way (roadmap item/issue #72).
 - Every window (main window, Console pop-out, Settings, and every
   other dialog) now has a dark title bar on Windows 10/11, matching
   the app's own dark theme instead of the OS default light one -
