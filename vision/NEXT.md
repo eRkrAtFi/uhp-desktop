@@ -615,8 +615,16 @@ responds, rather than ever blocking startup on it. `ConfigureAwait(false)`
 was also added throughout `UHP.Core` as standard library-code practice.
 A new `UHP.SelfTest` check simulates a WPF-like UI thread (a minimal
 single-threaded `SynchronizationContext` stand-in) calling `TryReattach`
-directly, bounded by its own 15s timeout so a future regression fails
-loudly instead of hanging CI.
+directly. Routes the persisted QMP port through a `DelayingTcpProxy`
+that deliberately holds every reply for a fixed delay (a bare
+`Task.Delay` inserted into the code under test was tried first and
+found unreliable - a fast loopback round trip can complete inline often
+enough to dodge the race entirely, which this check's own first version
+did against reverted, pre-fix code) and asserts `TryReattach` returns
+within 500ms - comfortably above near-instant fixed-code completion and
+with a multi-second margin below the ~2s every pre-fix variant is
+structurally unable to beat, so a future regression fails loudly and
+reliably instead of possibly passing by luck or hanging CI.
 
 ## Known issue: riscv-emu's console cannot survive a reattach (unlike QEMU's)
 
