@@ -1008,22 +1008,28 @@ Console.WriteLine("\n--- UI-thread reattach deadlock regression (fix/qmp-reattac
 // unconditionally (not gated on riscv-emu like the section above) - this
 // regression had nothing to do with riscv-emu.
 //
-// Pass/fail bound: TryReattach must return within UiThreadFastBound
-// (see below), not within the original, far looser 15s this check first
-// shipped with. The fix's own architecture means TryReattach never
-// touches the network synchronously at all any more, so it always
-// returns in low milliseconds - nothing here can measurably delay it.
-// Pre-fix code cannot meet that bound EITHER WAY it can fail: the real,
-// historical bug (confirmed via a live crash dump) is an unbounded
+// Pass/fail bound: TryReattach must return within UiThreadFastBound -
+// 500ms - not within the original, far looser 15s this check first
+// shipped with, and not within the 1s this check's own SECOND version
+// used before being tightened again (confirmed too close a margin: a
+// reverted-code run measured its own completion at ~1001ms against a
+// 1s bound - technically a FAIL, but only by ~1ms, uncomfortably close
+// to passing by sheer scheduling noise on a slow or loaded machine).
+// The fix's own architecture means TryReattach never touches the
+// network synchronously at all any more, so it always returns in low
+// milliseconds - nothing here can measurably delay it. Pre-fix code
+// cannot meet 500ms either way it can fail: the real, historical bug
+// (confirmed via a live crash dump) is an unbounded
 // IsChardevConnectedAsync(...).GetAwaiter().GetResult() that simply
 // never returns; but even short of reaching that exact frame, pre-fix
 // TryReattach's own preceding ConnectAsync(...).Wait(TimeSpan.FromSeconds(2))
 // calls - while themselves bounded - still burn that entire 2 seconds
 // of synchronous UI-thread time before giving up, every single time
 // their own internal continuation needs SynchronizationContext.Post and
-// doesn't get it. Confirmed directly, building this check: which exact
-// await ends up being the one that cannot complete inline varies (this
-// machine consistently got stuck at the connect itself, not at
+// doesn't get it - four times the 500ms bound, not a close call.
+// Confirmed directly, building this check: which exact await ends up
+// being the one that cannot complete inline varies (this machine
+// consistently got stuck at the connect itself, not at
 // IsChardevConnectedAsync) - DelayingTcpProxy's own remarks cover this
 // in full, and why a fixed UiThreadFastBound margin catches every
 // variant regardless of exactly where it happens. The dedicated thread
@@ -1043,25 +1049,35 @@ Console.WriteLine("\n--- UI-thread reattach deadlock regression (fix/qmp-reattac
     var uiDeadlockSecondInstance = new VmProcessManager();
     bool? uiThreadReattached = null;
     Exception? uiThreadException = null;
+    long? uiThreadElapsedMs = null;
     var pump = new SingleThreadedTestSyncContext();
+    var uiThreadSw = new System.Diagnostics.Stopwatch();
     var uiThread = new Thread(() =>
     {
         SynchronizationContext.SetSynchronizationContext(pump);
         try { uiThreadReattached = uiDeadlockSecondInstance.TryReattach(uiDeadlockVm); }
         catch (Exception ex) { uiThreadException = ex; }
+        // Recorded regardless of the outer Join's own bound below, so
+        // the reported time is TryReattach's own real completion time,
+        // not just "however long the Join happened to wait before
+        // giving up" (which would otherwise always read ~= the bound
+        // itself, telling us nothing about the actual margin).
+        finally { uiThreadElapsedMs = uiThreadSw.ElapsedMilliseconds; }
     }) { IsBackground = true, Name = "SelfTest-SimulatedUiThread" };
-    var uiThreadSw = System.Diagnostics.Stopwatch.StartNew();
+    uiThreadSw.Start();
     uiThread.Start();
 
-    // 1s: comfortably above near-instant fixed-code completion, and
-    // comfortably below the ~2s+ every pre-fix variant above is
-    // structurally unable to beat (DelayingTcpProxy's delay is 3s,
-    // longer still, so this is not a close margin either way).
-    var uiThreadFastBound = TimeSpan.FromSeconds(1);
+    // 500ms: comfortably above near-instant fixed-code completion
+    // (measured here in the low single-digit milliseconds), and with a
+    // multi-second margin below every pre-fix variant above - none of
+    // which can finish faster than ~2s (TryReattach's own hard-coded
+    // ConnectAsync(...).Wait(TimeSpan.FromSeconds(2)) calls), even
+    // before DelayingTcpProxy's separate 3s delay is factored in.
+    var uiThreadFastBound = TimeSpan.FromMilliseconds(500);
     var completedFast = uiThread.Join(uiThreadFastBound);
     Check(completedFast, true,
-        "TryReattach returns within 1s when called synchronously from a WPF-like UI thread (single-threaded SynchronizationContext) - the fix never touches the network on this path at all, so nothing here can measurably delay it",
-        $" (actual: {uiThreadSw.ElapsedMilliseconds} ms)");
+        "TryReattach returns within 500ms when called synchronously from a WPF-like UI thread (single-threaded SynchronizationContext) - the fix never touches the network on this path at all, so nothing here can measurably delay it",
+        completedFast ? $" (actual: {uiThreadElapsedMs} ms)" : $" (did not return within {uiThreadFastBound.TotalMilliseconds:0} ms)");
     if (completedFast)
     {
         Check(uiThreadException == null, true, "No exception from TryReattach on the simulated UI thread" + (uiThreadException != null ? $" ({uiThreadException})" : ""));
@@ -1078,12 +1094,17 @@ Console.WriteLine("\n--- UI-thread reattach deadlock regression (fix/qmp-reattac
     }
     else
     {
-        // Safety net only, not part of the pass/fail signal above: give a
-        // real regression a further, generous window to finish on its
-        // own before this check moves on, so a merely-slow (not
-        // genuinely infinite) failure doesn't leave noise running
-        // alongside every later check in this same process.
+        // Safety net, not part of the pass/fail signal above: give a real
+        // regression a further, generous window to finish on its own
+        // before this check moves on (so a merely-slow, not genuinely
+        // infinite, failure doesn't leave noise running alongside every
+        // later check in this same process), and report how long it
+        // actually took once it does - purely diagnostic, the Check
+        // above has already recorded this as a FAIL regardless.
         uiThread.Join(TimeSpan.FromSeconds(14));
+        Console.WriteLine(uiThreadElapsedMs is { } lateMs
+            ? $"(diagnostic, not part of the Check above) TryReattach eventually returned after {lateMs} ms"
+            : "(diagnostic) TryReattach still had not returned even after the full safety-net window.");
     }
     Console.WriteLine(uiDeadlockFirstInstance.ForceStop(uiDeadlockVm));
     await Task.Delay(300);
