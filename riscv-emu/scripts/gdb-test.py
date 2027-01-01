@@ -28,6 +28,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -78,6 +79,39 @@ def wait_for_port(host, port, timeout):
         except OSError:
             time.sleep(0.05)
     return False
+
+
+def popen_capturing_stderr(args, cwd):
+    """See scripts/console-exit-race-test.py's own identical helper
+    (issue #102) - stderr goes to a temp file instead of being thrown
+    away, so diagnose_port_timeout below has something to show."""
+    fd, stderr_path = tempfile.mkstemp(prefix="gdb-test-stderr-")
+    stderr_file = os.fdopen(fd, "wb")
+    try:
+        proc = subprocess.Popen(args, cwd=cwd, stdout=subprocess.DEVNULL, stderr=stderr_file)
+    finally:
+        stderr_file.close()  # the child has its own duplicated handle
+    return proc, stderr_path
+
+
+def diagnose_port_timeout(proc, stderr_path, what):
+    """See scripts/console-exit-race-test.py's own identical helper
+    (issue #102) for the full rationale - distinguishes a merely slow
+    start from an outright crash, with the process's own last stderr
+    lines either way. `what` names whichever process is being waited on
+    here (riscv-emu's own GDB stub, or real QEMU's) - the same
+    diagnostic applies to either."""
+    if proc.poll() is None:
+        status = "%s is still running (PID %d) - looks like a slow start, not a crash" % (what, proc.pid)
+    else:
+        status = "%s already exited with code %s" % (what, proc.returncode)
+    try:
+        with open(stderr_path, "rb") as f:
+            tail = f.read().decode("utf-8", "replace").strip().splitlines()[-10:]
+    except OSError:
+        tail = []
+    tail_text = "\n".join("    " + line for line in tail) if tail else "    (no stderr output)"
+    return "%s\n  last stderr lines:\n%s" % (status, tail_text)
 
 
 def rsp_frame(payload):
@@ -131,13 +165,13 @@ def run_attach_while_running_scenario():
         print("gdb-test: %s not built - run `make attach-spin` first" % SPIN_ELF)
         return 1
 
-    proc = subprocess.Popen(
-        [RISCV_EMU, "--deterministic-time", "--gdb", str(ATTACH_PORT), "--elf", SPIN_ELF],
-        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc, stderr_path = popen_capturing_stderr(
+        [RISCV_EMU, "--deterministic-time", "--gdb", str(ATTACH_PORT), "--elf", SPIN_ELF], ROOT)
     ok = True
     try:
         if not wait_for_port("127.0.0.1", ATTACH_PORT, STARTUP_TIMEOUT_SECONDS):
-            print("gdb-test: FAIL - riscv-emu's own GDB port never came up (attach-while-running scenario)")
+            print("gdb-test: FAIL - riscv-emu's own GDB port never came up (attach-while-running scenario) - %s"
+                  % diagnose_port_timeout(proc, stderr_path, "riscv-emu"))
             return 1
 
         sock1 = socket.create_connection(("127.0.0.1", ATTACH_PORT), timeout=5)
@@ -179,6 +213,10 @@ def run_attach_while_running_scenario():
             proc.wait(timeout=PROCESS_EXIT_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             proc.kill()
+        try:
+            os.unlink(stderr_path)
+        except OSError:
+            pass
 
 
 def run_lldb(port, reg_names):
@@ -279,12 +317,12 @@ def main():
 
     # --- riscv-emu leg: plain x1/x2/x10/pc, matching this stub's own
     # target.xml (see src/gdbstub.c's build_target_xml). ---
-    riscv_proc = subprocess.Popen(
-        [RISCV_EMU, "--deterministic-time", "--gdb", str(RISCV_EMU_PORT), "--gdb-wait", "--elf", ELF],
-        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    riscv_proc, riscv_stderr_path = popen_capturing_stderr(
+        [RISCV_EMU, "--deterministic-time", "--gdb", str(RISCV_EMU_PORT), "--gdb-wait", "--elf", ELF], ROOT)
     try:
         if not wait_for_port("127.0.0.1", RISCV_EMU_PORT, STARTUP_TIMEOUT_SECONDS):
-            print("gdb-test: FAIL - riscv-emu's own GDB port never came up (differential scenario)")
+            print("gdb-test: FAIL - riscv-emu's own GDB port never came up (differential scenario) - %s"
+                  % diagnose_port_timeout(riscv_proc, riscv_stderr_path, "riscv-emu"))
             return 1
         riscv_rc, riscv_out = run_lldb(RISCV_EMU_PORT, ["x1", "x2", "x10", "pc"])
     finally:
@@ -304,6 +342,10 @@ def main():
             riscv_proc.wait(timeout=PROCESS_EXIT_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             riscv_proc.kill()
+        try:
+            os.unlink(riscv_stderr_path)
+        except OSError:
+            pass
 
     if not is_lldb_output_sane(riscv_out):
         print("gdb-test: lldb ran (exit %d) but produced no real session output in this environment - skipping, not failing (see is_lldb_output_sane's own remarks):\n%s"
@@ -315,13 +357,13 @@ def main():
     # standard GDB register NUMBERING underneath (x1=ra, x2=sp, x10=a0,
     # 32=pc), which is what is actually being compared here, just read
     # through each side's own names. ---
-    qemu_proc = subprocess.Popen(
+    qemu_proc, qemu_stderr_path = popen_capturing_stderr(
         [qemu, "-M", "virt", "-bios", "none", "-kernel", ELF, "-nographic", "-no-reboot",
-         "-gdb", "tcp::%d" % QEMU_PORT, "-S"],
-        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+         "-gdb", "tcp::%d" % QEMU_PORT, "-S"], ROOT)
     try:
         if not wait_for_port("127.0.0.1", QEMU_PORT, STARTUP_TIMEOUT_SECONDS):
-            print("gdb-test: FAIL - QEMU's own GDB port never came up")
+            print("gdb-test: FAIL - QEMU's own GDB port never came up - %s"
+                  % diagnose_port_timeout(qemu_proc, qemu_stderr_path, "QEMU"))
             return 1
         qemu_rc, qemu_out = run_lldb(QEMU_PORT, ["ra", "sp", "a0", "pc"])
     finally:
@@ -330,6 +372,10 @@ def main():
             qemu_proc.wait(timeout=PROCESS_EXIT_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             qemu_proc.kill()
+        try:
+            os.unlink(qemu_stderr_path)
+        except OSError:
+            pass
 
     if not is_lldb_output_sane(qemu_out):
         print("gdb-test: lldb ran (exit %d) but produced no real session output against QEMU - skipping, not failing:\n%s"

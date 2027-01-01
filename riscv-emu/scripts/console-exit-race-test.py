@@ -33,6 +33,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -66,6 +67,47 @@ def connect_retrying(host, port, timeout):
     return None
 
 
+def popen_capturing_stderr(args, cwd):
+    """Same as subprocess.Popen(args, cwd=cwd, stdout=DEVNULL,
+    stderr=DEVNULL) used to be here, except stderr goes to a temp file
+    instead of being thrown away - see diagnose_port_timeout below for
+    why (issue #102: a "port never came up" failure used to give no way
+    to tell a merely slow start apart from an outright crash). Returns
+    (proc, stderr_path); the caller unlinks stderr_path once done with
+    it (see run_once's own finally block)."""
+    fd, stderr_path = tempfile.mkstemp(prefix="console-exit-race-stderr-")
+    stderr_file = os.fdopen(fd, "wb")
+    try:
+        proc = subprocess.Popen(args, cwd=cwd, stdout=subprocess.DEVNULL, stderr=stderr_file)
+    finally:
+        stderr_file.close()  # the child has its own duplicated handle
+    return proc, stderr_path
+
+
+def diagnose_port_timeout(proc, stderr_path, what):
+    """Called the instant a "wait for the port" loop gives up, before
+    this script's own cleanup ever touches the process - so this
+    reports the process's real state at the moment of the timeout, not
+    after this script has already terminated it itself. Distinguishes
+    a merely slow start (process still running - e.g. CI-runner
+    contention, see issue #102) from an outright crash (process already
+    exited - e.g. a port collision with something else on the
+    machine), and includes the exit code and the process's own last few
+    stderr lines either way, so a future occurrence is never reduced to
+    just "the port never came up" again with no further evidence."""
+    if proc.poll() is None:
+        status = "%s is still running (PID %d) - looks like a slow start, not a crash" % (what, proc.pid)
+    else:
+        status = "%s already exited with code %s" % (what, proc.returncode)
+    try:
+        with open(stderr_path, "rb") as f:
+            tail = f.read().decode("utf-8", "replace").strip().splitlines()[-10:]
+    except OSError:
+        tail = []
+    tail_text = "\n".join("    " + line for line in tail) if tail else "    (no stderr output)"
+    return "%s\n  last stderr lines:\n%s" % (status, tail_text)
+
+
 def run_once(port):
     """Starts riscv-emu, connects immediately (the one and only real
     connection - see connect_retrying's own remarks on why), reads
@@ -74,13 +116,13 @@ def run_once(port):
     received. Raises on any read error instead of swallowing it, since
     an RST showing up here at all - not just a truncation - is itself
     exactly the regression this test exists to catch."""
-    proc = subprocess.Popen(
-        [RISCV_EMU, "--console-port", str(port), "--console-wait-ms", "0", "--elf", ELF],
-        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc, stderr_path = popen_capturing_stderr(
+        [RISCV_EMU, "--console-port", str(port), "--console-wait-ms", "0", "--elf", ELF], ROOT)
     try:
         sock = connect_retrying("127.0.0.1", port, STARTUP_TIMEOUT_SECONDS)
         if sock is None:
-            raise RuntimeError("riscv-emu's own console port never came up")
+            raise RuntimeError("riscv-emu's own console port never came up - %s"
+                                % diagnose_port_timeout(proc, stderr_path, "riscv-emu"))
         sock.settimeout(5)
         chunks = []
         while True:
@@ -98,6 +140,10 @@ def run_once(port):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+        try:
+            os.unlink(stderr_path)
+        except OSError:
+            pass
 
 
 def main():
