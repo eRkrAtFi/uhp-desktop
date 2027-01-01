@@ -550,6 +550,12 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
         var riscvReattached = riscvManager2.TryReattach(riscvVm);
         Console.WriteLine($"TryReattach returned: {riscvReattached}");
         Console.WriteLine($"After reattach: {(riscvManager2.IsRunning(riscvVm.Id) ? "Running" : "Stopped")}");
+        // fix/qmp-reattach-ui-deadlock: TryReattach itself never waits for
+        // the console to be confirmed any more (see its own remarks) - a
+        // real caller (MainWindow) never needs to either, but this check
+        // does, or it would just be racing ReattachConsoleAsync's own
+        // background work instead of actually testing it.
+        await riscvManager2.WaitForReattachConsoleAsync(riscvVm.Id, TimeSpan.FromSeconds(5));
         if (riscvReattached)
         {
             Check(riscvManager2.GetConsoleAvailability(riscvVm).kind == ConsoleAvailability.Stream, true,
@@ -986,6 +992,122 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
 else
 {
     Skip("riscv-emu-based checks", $"riscv-emu.exe or boot\\firmware.bin not found in '{riscvEmuDir}'. Pass it as a second argument to `dotnet run` if it lives elsewhere.");
+}
+
+Console.WriteLine("\n--- UI-thread reattach deadlock regression (fix/qmp-reattach-ui-deadlock) ---");
+// Reproduces, deterministically, the exact scenario that used to hang
+// UHP.Desktop.exe permanently on a real machine: a brand-new app
+// instance's own MainWindow constructor (LoadVms -> VmService.LoadAll ->
+// TryReattach) calling TryReattach synchronously from the UI thread for
+// a console-mode Environment a previous instance left running. WPF's own
+// UI thread installs a DispatcherSynchronizationContext before any of
+// this ever runs - SingleThreadedTestSyncContext below is a minimal
+// stand-in for exactly that one property (every await captured on this
+// thread must resume on this same thread, via Post, never on a thread-
+// pool thread), not a full Dispatcher reimplementation. QEMU only,
+// unconditionally (not gated on riscv-emu like the section above) - this
+// regression had nothing to do with riscv-emu.
+//
+// Pass/fail bound: TryReattach must return within UiThreadFastBound -
+// 500ms - not within the original, far looser 15s this check first
+// shipped with, and not within the 1s this check's own SECOND version
+// used before being tightened again (confirmed too close a margin: a
+// reverted-code run measured its own completion at ~1001ms against a
+// 1s bound - technically a FAIL, but only by ~1ms, uncomfortably close
+// to passing by sheer scheduling noise on a slow or loaded machine).
+// The fix's own architecture means TryReattach never touches the
+// network synchronously at all any more, so it always returns in low
+// milliseconds - nothing here can measurably delay it. Pre-fix code
+// cannot meet 500ms either way it can fail: the real, historical bug
+// (confirmed via a live crash dump) is an unbounded
+// IsChardevConnectedAsync(...).GetAwaiter().GetResult() that simply
+// never returns; but even short of reaching that exact frame, pre-fix
+// TryReattach's own preceding ConnectAsync(...).Wait(TimeSpan.FromSeconds(2))
+// calls - while themselves bounded - still burn that entire 2 seconds
+// of synchronous UI-thread time before giving up, every single time
+// their own internal continuation needs SynchronizationContext.Post and
+// doesn't get it - four times the 500ms bound, not a close call.
+// Confirmed directly, building this check: which exact await ends up
+// being the one that cannot complete inline varies (this machine
+// consistently got stuck at the connect itself, not at
+// IsChardevConnectedAsync) - DelayingTcpProxy's own remarks cover this
+// in full, and why a fixed UiThreadFastBound margin catches every
+// variant regardless of exactly where it happens. The dedicated thread
+// itself is left running in the background if this fails (never joined
+// again), which is fine: a background thread never blocks process exit.
+{
+    var uiDeadlockVm = new EnvironmentConfig { Name = "selftest-ui-deadlock-vm", Platform = new Platform { Architecture = "x86_64", MemoryMB = 256, CpuCores = 1 }, Debug = new DebugConfiguration { Display = "console" } };
+    var uiDeadlockFirstInstance = new VmProcessManager();
+    Console.WriteLine(await uiDeadlockFirstInstance.StartAsync(uiDeadlockVm, qemuDir));
+
+    var uiDeadlockRealState = RuntimeStateStore.Load(uiDeadlockVm.Id);
+    Check(uiDeadlockRealState?.QmpPort != null, true, "runtime state has a QMP port to route through the delaying proxy");
+    await using var uiDeadlockQmpProxy = new DelayingTcpProxy(uiDeadlockRealState!.QmpPort!.Value, TimeSpan.FromSeconds(3));
+    uiDeadlockRealState.QmpPort = uiDeadlockQmpProxy.LocalPort;
+    RuntimeStateStore.Save(uiDeadlockVm.Id, uiDeadlockRealState);
+
+    var uiDeadlockSecondInstance = new VmProcessManager();
+    bool? uiThreadReattached = null;
+    Exception? uiThreadException = null;
+    long? uiThreadElapsedMs = null;
+    var pump = new SingleThreadedTestSyncContext();
+    var uiThreadSw = new System.Diagnostics.Stopwatch();
+    var uiThread = new Thread(() =>
+    {
+        SynchronizationContext.SetSynchronizationContext(pump);
+        try { uiThreadReattached = uiDeadlockSecondInstance.TryReattach(uiDeadlockVm); }
+        catch (Exception ex) { uiThreadException = ex; }
+        // Recorded regardless of the outer Join's own bound below, so
+        // the reported time is TryReattach's own real completion time,
+        // not just "however long the Join happened to wait before
+        // giving up" (which would otherwise always read ~= the bound
+        // itself, telling us nothing about the actual margin).
+        finally { uiThreadElapsedMs = uiThreadSw.ElapsedMilliseconds; }
+    }) { IsBackground = true, Name = "SelfTest-SimulatedUiThread" };
+    uiThreadSw.Start();
+    uiThread.Start();
+
+    // 500ms: comfortably above near-instant fixed-code completion
+    // (measured here in the low single-digit milliseconds), and with a
+    // multi-second margin below every pre-fix variant above - none of
+    // which can finish faster than ~2s (TryReattach's own hard-coded
+    // ConnectAsync(...).Wait(TimeSpan.FromSeconds(2)) calls), even
+    // before DelayingTcpProxy's separate 3s delay is factored in.
+    var uiThreadFastBound = TimeSpan.FromMilliseconds(500);
+    var completedFast = uiThread.Join(uiThreadFastBound);
+    Check(completedFast, true,
+        "TryReattach returns within 500ms when called synchronously from a WPF-like UI thread (single-threaded SynchronizationContext) - the fix never touches the network on this path at all, so nothing here can measurably delay it",
+        completedFast ? $" (actual: {uiThreadElapsedMs} ms)" : $" (did not return within {uiThreadFastBound.TotalMilliseconds:0} ms)");
+    if (completedFast)
+    {
+        Check(uiThreadException == null, true, "No exception from TryReattach on the simulated UI thread" + (uiThreadException != null ? $" ({uiThreadException})" : ""));
+        Check(uiThreadReattached == true, true, "TryReattach itself reported success on the simulated UI thread");
+
+        // The console/QMP confirmation this avoided blocking the UI thread
+        // on should still actually happen, just off it - confirms this is
+        // a real fix (reattach still works end to end), not just "stop
+        // waiting and call it done." WaitForReattachConsoleAsync's own
+        // timeout here must clear DelayingTcpProxy's 3s delay above.
+        await uiDeadlockSecondInstance.WaitForReattachConsoleAsync(uiDeadlockVm.Id, TimeSpan.FromSeconds(10));
+        Check(uiDeadlockSecondInstance.GetConsoleAvailability(uiDeadlockVm).kind == ConsoleAvailability.Stream, true,
+            "Console-mode Environment still reports a Stream console after reattaching from the simulated UI thread, once the (deliberately slow) background confirmation has had time to finish");
+    }
+    else
+    {
+        // Safety net, not part of the pass/fail signal above: give a real
+        // regression a further, generous window to finish on its own
+        // before this check moves on (so a merely-slow, not genuinely
+        // infinite, failure doesn't leave noise running alongside every
+        // later check in this same process), and report how long it
+        // actually took once it does - purely diagnostic, the Check
+        // above has already recorded this as a FAIL regardless.
+        uiThread.Join(TimeSpan.FromSeconds(14));
+        Console.WriteLine(uiThreadElapsedMs is { } lateMs
+            ? $"(diagnostic, not part of the Check above) TryReattach eventually returned after {lateMs} ms"
+            : "(diagnostic) TryReattach still had not returned even after the full safety-net window.");
+    }
+    Console.WriteLine(uiDeadlockFirstInstance.ForceStop(uiDeadlockVm));
+    await Task.Delay(300);
 }
 
 Console.WriteLine("\n--- Machine type (ARCHITECTURE_AUDIT.md recommendation #3) ---");
@@ -4175,6 +4297,10 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
 
         IVmService secondInstanceUefiService = new VmService();
         var reconnected = secondInstanceUefiService.TryReattach(shellVm);
+        // fix/qmp-reattach-ui-deadlock: see the RiscvEmu reattach check's
+        // own identical remarks above - TryReattach itself never waits
+        // for this any more.
+        await secondInstanceUefiService.WaitForReattachConsoleAsync(shellVm, TimeSpan.FromSeconds(5));
         Check(reconnected, true, "TryReattach (second app instance) reconnects a console-mode Environment's own console socket");
         if (reconnected)
         {
@@ -6381,3 +6507,146 @@ Environment.Exit(failCount > 0 ? 1 : 0);
 return 0; // unreachable - Environment.Exit above never returns, but the compiler
           // does not know that, and the early "--job-breakaway-helper" return
           // above now makes this method's return type int, not void.
+
+/// <summary>Minimal stand-in for WPF's own DispatcherSynchronizationContext,
+/// used only by the "UI-thread reattach deadlock regression" check above.
+/// The one property that matters for that check: Post never runs its
+/// callback inline or on a thread-pool thread, and nothing here ever
+/// drains it either - the same as a real UI thread that is itself busy
+/// (blocked inside a synchronous call) rather than spinning its own
+/// message loop. Any code under test that needs a Post'ed continuation
+/// to actually run before it can make progress deadlocks exactly the way
+/// fix/qmp-reattach-ui-deadlock's own real-machine repro did; code that
+/// never relies on that (ConfigureAwait(false) throughout, or work
+/// genuinely moved onto a background Task) is unaffected.</summary>
+class SingleThreadedTestSyncContext : SynchronizationContext
+{
+    public override void Post(SendOrPostCallback d, object? state)
+    {
+        // Deliberately never invoked - see this class's own remarks.
+    }
+
+    public override void Send(SendOrPostCallback d, object? state) => d(state);
+
+    public override SynchronizationContext CreateCopy() => this;
+}
+
+/// <summary>A TCP proxy, used only by the "UI-thread reattach deadlock
+/// regression" check above, that sits in front of a real QMP port and
+/// deliberately holds every byte coming back from it for a fixed delay
+/// before forwarding it to whoever connected through this proxy instead.
+///
+/// Why this exists instead of a bare `await Task.Delay(...)` inserted
+/// into the code path being tested: a .NET `await` only needs
+/// `SynchronizationContext.Post` at all if the `Task` it is awaiting has
+/// not already completed by the time the `await` checks - and a fast
+/// loopback round trip can sometimes complete inline, letting
+/// `.GetAwaiter().GetResult()` return without ever touching
+/// `SynchronizationContext.Post` at all. Confirmed directly while
+/// building this check: with no proxy in front of the real QMP port at
+/// all, `QmpClient.ConnectAsync`'s own internal TCP connect on this
+/// machine never once completed inline across several runs - but
+/// because TryReattach's pre-fix code wraps that specific call in its
+/// own bounded `.Wait(TimeSpan.FromSeconds(2))`, a never-resumed
+/// continuation there does not hang forever, it just burns a full ~2s
+/// of synchronous UI-thread time before giving up and swallowing the
+/// resulting "QmpClient is not connected" exception - never reaching
+/// the one call later in the same method that has NO such bound
+/// (`IsChardevConnectedAsync(...).GetAwaiter().GetResult()`, the exact
+/// frame the real crash dump named). Which specific await ends up being
+/// the one that needs a genuine suspension is apparently sensitive to
+/// exact runtime/OS socket-completion behavior, not something this test
+/// can pin down reliably by target call alone - so rather than chase
+/// one exact frame, this check's own pass/fail bound (see its own
+/// remarks, above) targets the one thing that is true of EVERY variant:
+/// the fixed code never touches the network synchronously at all, so it
+/// always returns near-instantly, while old code - whichever of its own
+/// calls ends up being the slow one - can never finish faster than the
+/// bound(s) baked into its own synchronous chain. This proxy's delay
+/// just makes sure at least one of those calls really is slow on every
+/// run, on every machine, independent of real QEMU's own (unpredictable,
+/// sometimes inline-completing) response latency.</summary>
+sealed class DelayingTcpProxy : IAsyncDisposable
+{
+    private readonly int _realPort;
+    private readonly TimeSpan _delay;
+    private readonly TcpListener _listener;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Task _acceptLoop;
+
+    public int LocalPort { get; }
+
+    public DelayingTcpProxy(int realPort, TimeSpan delay)
+    {
+        _realPort = realPort;
+        _delay = delay;
+        _listener = new TcpListener(IPAddress.Loopback, 0);
+        _listener.Start();
+        LocalPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
+        _acceptLoop = AcceptLoopAsync(_cts.Token);
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                _ = HandleClientAsync(client, ct);
+            }
+        }
+        catch (Exception)
+        {
+            // Listener stopped (Dispose) or the process/test is tearing down.
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient clientConn, CancellationToken ct)
+    {
+        using var client = clientConn;
+        using var server = new TcpClient();
+        try
+        {
+            await server.ConnectAsync(IPAddress.Loopback, _realPort, ct).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        // Client -> real QMP: relayed immediately - only the direction
+        // this check actually depends on (the reply coming back) needs
+        // the delay.
+        var toServer = PumpAsync(client.GetStream(), server.GetStream(), TimeSpan.Zero, ct);
+        var toClient = PumpAsync(server.GetStream(), client.GetStream(), _delay, ct);
+        try { await Task.WhenAny(toServer, toClient).ConfigureAwait(false); } catch (Exception) { }
+    }
+
+    private static async Task PumpAsync(NetworkStream from, NetworkStream to, TimeSpan delay, CancellationToken ct)
+    {
+        var buffer = new byte[4096];
+        try
+        {
+            while (true)
+            {
+                var n = await from.ReadAsync(buffer, ct).ConfigureAwait(false);
+                if (n == 0) break;
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, ct).ConfigureAwait(false);
+                await to.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
+            }
+        }
+        catch (Exception)
+        {
+            // Either side closed, or the proxy itself is tearing down.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts.Cancel();
+        _listener.Stop();
+        try { await _acceptLoop.ConfigureAwait(false); } catch (Exception) { }
+        _cts.Dispose();
+    }
+}

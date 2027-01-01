@@ -207,7 +207,7 @@ public class VmService : IVmService, IDisposable
         // process over one run, and each would otherwise add yet another
         // handler on top of every previous instance's own, still-live one.
         RecycleBin.OnFallback += OnRecycleBinFallback;
-        _statsTimer = new Timer(async _ => await PollStatsAsync(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+        _statsTimer = new Timer(async _ => await PollStatsAsync().ConfigureAwait(false), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
     }
 
     private void OnRecycleBinFallback(RecycleFallbackNotice notice) =>
@@ -741,7 +741,7 @@ public class VmService : IVmService, IDisposable
             // never explicitly saved. The same dedup Save already does, so
             // starting an already-known VM twice is still a no-op here.
             lock (_configsLock) { if (!_configs.Any(c => c.Id == vm.Id)) _configs.Add(vm); }
-            var result = await _engines.GetFor(vm).StartAsync(vm, settings);
+            var result = await _engines.GetFor(vm).StartAsync(vm, settings).ConfigureAwait(false);
             // Success is read from the engine's own structured outcome,
             // not from a second, later IsRunning() check - that used to
             // be stale for a guest that finishes very quickly (see
@@ -776,7 +776,7 @@ public class VmService : IVmService, IDisposable
         var taskId = _history.BeginTask("Shut Down", vm.Name);
         try
         {
-            var result = await _engines.GetFor(vm).ShutdownAsync(vm, settings);
+            var result = await _engines.GetFor(vm).ShutdownAsync(vm, settings).ConfigureAwait(false);
             // TimedOut is the real success/failure signal here (see
             // ShutdownResult's own remarks) - both engines now genuinely
             // wait for the process to exit before returning (#95 fixed
@@ -892,6 +892,9 @@ public class VmService : IVmService, IDisposable
         return true;
     }
 
+    public Task WaitForReattachConsoleAsync(EnvironmentConfig vm, TimeSpan timeout) =>
+        _engines.GetFor(vm).WaitForReattachConsoleAsync(vm.Id, timeout);
+
     private async Task PollStatsAsync()
     {
         if (Interlocked.Exchange(ref _polling, 1) == 1) return; // previous tick still running (e.g. a slow QMP round trip) - skip rather than overlap
@@ -905,7 +908,7 @@ public class VmService : IVmService, IDisposable
                 if (!IsRunning(vm)) continue;
 
                 var snap = GetSnapshot(vm);
-                var detail = DetectQmpTimeout(vm, await GetGuestDetailAsync(vm));
+                var detail = DetectQmpTimeout(vm, await GetGuestDetailAsync(vm).ConfigureAwait(false));
                 (ulong, double)? riscv;
                 lock (_latestRiscvStats) riscv = _latestRiscvStats.TryGetValue(vm.Id, out var r) ? r : null;
 
@@ -1026,7 +1029,7 @@ public class VmService : IVmService, IDisposable
         var result = new List<EngineStatusInfo>();
         foreach (var engine in _engines.All)
         {
-            var info = await engine.GetInstallStatusAsync(settings);
+            var info = await engine.GetInstallStatusAsync(settings).ConfigureAwait(false);
             var count = snapshot.Count(c => c.EngineId == engine.Id);
             result.Add(info with { EnvironmentCount = count });
         }
@@ -1070,7 +1073,7 @@ public class VmService : IVmService, IDisposable
             string? format = null;
             long? virtualSize = null;
             if (exists && QemuLocator.LooksLikeQemuDir(settings.QemuDir))
-                (format, virtualSize) = await DiskImageService.GetInfoAsync(settings.QemuDir, rawPath);
+                (format, virtualSize) = await DiskImageService.GetInfoAsync(settings.QemuDir, rawPath).ConfigureAwait(false);
 
             // Size on disk is always the real file size (PR #7 feedback),
             // not qemu-img info's own "actual-size" - qemu-img is needed

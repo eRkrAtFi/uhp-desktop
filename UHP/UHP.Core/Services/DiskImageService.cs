@@ -40,8 +40,8 @@ public static class DiskImageService
         {
             using var process = Process.Start(psi);
             if (process == null) return (null, null);
-            var stdout = await process.StandardOutput.ReadToEndAsync();
-            await process.WaitForExitAsync();
+            var stdout = await process.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
+            await process.WaitForExitAsync().ConfigureAwait(false);
             if (process.ExitCode != 0) return (null, null);
 
             using var doc = JsonDocument.Parse(stdout);
@@ -163,9 +163,9 @@ public static class DiskImageService
         psi.ArgumentList.Add($"{sizeGB}G");
 
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("qemu-img did not start.");
-        var stdout = await process.StandardOutput.ReadToEndAsync();
-        var stderr = await process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
+        var stdout = await process.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
+        var stderr = await process.StandardError.ReadToEndAsync().ConfigureAwait(false);
+        await process.WaitForExitAsync().ConfigureAwait(false);
 
         return process.ExitCode == 0
             ? $"Created {path} ({sizeGB} GiB, qcow2)."
@@ -230,9 +230,9 @@ public static class DiskImageService
         psi.ArgumentList.Add(sizeBytes.ToString());
 
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("qemu-img did not start.");
-        var stdout = await process.StandardOutput.ReadToEndAsync();
-        var stderr = await process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
+        var stdout = await process.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
+        var stderr = await process.StandardError.ReadToEndAsync().ConfigureAwait(false);
+        await process.WaitForExitAsync().ConfigureAwait(false);
 
         return process.ExitCode == 0
             ? $"Created {path} ({sizeBytes} bytes, qcow2)."
@@ -248,5 +248,5 @@ public static class DiskImageService
     public static async Task<string> CreateAsync(string qemuDir, string path, long sizeBytes, string format, bool overwrite = false) =>
         string.Equals(format, "raw", StringComparison.OrdinalIgnoreCase)
             ? CreateRaw(path, sizeBytes, overwrite)
-            : await CreateQcow2Async(qemuDir, path, sizeBytes, overwrite);
+            : await CreateQcow2Async(qemuDir, path, sizeBytes, overwrite).ConfigureAwait(false);
 }

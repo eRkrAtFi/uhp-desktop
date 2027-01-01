@@ -56,7 +56,7 @@ public class QmpClient : IAsyncDisposable
         try
         {
             using var connectCts = new CancellationTokenSource(effectiveTimeout);
-            await _tcp.ConnectAsync("127.0.0.1", port, connectCts.Token);
+            await _tcp.ConnectAsync("127.0.0.1", port, connectCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -69,12 +69,12 @@ public class QmpClient : IAsyncDisposable
 
         // QEMU greets every new QMP connection with {"QMP": {...}} before it
         // will accept any command.
-        await ReadLineWithTimeoutAsync(effectiveTimeout);
+        await ReadLineWithTimeoutAsync(effectiveTimeout).ConfigureAwait(false);
 
         // The capabilities handshake is mandatory; QEMU rejects every other
         // command until this succeeds - CommandTimeout, not the connect
         // timeout above, since this is itself a command round trip.
-        await ExecuteAsync("qmp_capabilities", timeout: CommandTimeout);
+        await ExecuteAsync("qmp_capabilities", timeout: CommandTimeout).ConfigureAwait(false);
     }
 
     /// <summary>Sends one QMP command and returns its "return" payload.
@@ -90,13 +90,13 @@ public class QmpClient : IAsyncDisposable
         string requestJson = arguments == null
             ? JsonSerializer.Serialize(new { execute = command })
             : JsonSerializer.Serialize(new { execute = command, arguments });
-        await _writer.WriteLineAsync(requestJson);
+        await _writer.WriteLineAsync(requestJson).ConfigureAwait(false);
 
         // QEMU can interleave asynchronous "event" notifications with command
         // replies; skip events and keep reading until the matching reply.
         while (true)
         {
-            var line = await ReadLineWithTimeoutAsync(effectiveTimeout);
+            var line = await ReadLineWithTimeoutAsync(effectiveTimeout).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(line)) continue;
 
             using var doc = JsonDocument.Parse(line);
@@ -122,7 +122,7 @@ public class QmpClient : IAsyncDisposable
         string? line;
         try
         {
-            line = await _reader!.ReadLineAsync(cts.Token);
+            line = await _reader!.ReadLineAsync(cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -135,7 +135,7 @@ public class QmpClient : IAsyncDisposable
     /// <summary>Returns QEMU's run state: "running", "paused", "shutdown", etc.</summary>
     public async Task<string> QueryStatusAsync()
     {
-        var result = await ExecuteAsync("query-status");
+        var result = await ExecuteAsync("query-status").ConfigureAwait(false);
         return result.TryGetProperty("status", out var s) ? s.GetString() ?? "unknown" : "unknown";
     }
 
@@ -169,7 +169,7 @@ public class QmpClient : IAsyncDisposable
     /// the real, otherwise-unexplained data loss this closes.</summary>
     public async Task<bool> IsChardevConnectedAsync(string label)
     {
-        var result = await ExecuteAsync("query-chardev");
+        var result = await ExecuteAsync("query-chardev").ConfigureAwait(false);
         foreach (var entry in result.EnumerateArray())
         {
             if (!entry.TryGetProperty("label", out var l) || l.GetString() != label) continue;
@@ -183,7 +183,7 @@ public class QmpClient : IAsyncDisposable
     {
         _writer?.Dispose();
         _reader?.Dispose();
-        if (_stream != null) await _stream.DisposeAsync();
+        if (_stream != null) await _stream.DisposeAsync().ConfigureAwait(false);
         _tcp?.Dispose();
     }
 }

@@ -40,11 +40,16 @@ app's own stdio pipe (the UEFI work above surfaced a real, Windows-
 specific bug in the old pipe: a bare CR/LF byte never reached the
 guest at all - harmless for a Linux guest's own tty, fatal for a UEFI
 Shell), with a graceful Shut Down that waits for the guest to exit on
-its own, and a QEMU Environment's console reconnecting after this app
-restarts, not just its QMP channel (confirmed the reattached socket
-actually has to be accepted by QEMU's own event loop, not just have
-its TCP handshake finish, before the first input sent after a
-reattach is trusted to arrive); live
+its own, and a QEMU/riscv-emu Environment's console reconnecting after
+this app restarts, not just QEMU's own QMP channel (confirmed the
+reattached socket actually has to be accepted by QEMU's own event
+loop, not just have its TCP handshake finish, before the first input
+sent after a reattach is trusted to arrive) - that confirmation runs
+off the UI thread with its own bounded timeout now, never blocking
+the app's own startup on it; a real, reproducible permanent freeze on
+launch (confirmed via a live crash dump) used to be possible whenever
+a previous run's own Environment with a console was still running by
+the time this app started again; live
 CPU/memory stats; a portable, no-installer release build; a second
 launch for the same data folder brings the running instance's window
 forward instead of starting a second copy; a hung QMP channel (QEMU
