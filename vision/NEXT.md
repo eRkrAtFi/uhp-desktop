@@ -476,6 +476,27 @@ not survive the app's own process exiting - so the failure mode
 becomes an explained, visible warning instead of a silent, unexplained
 disappearance.
 
+**Resolved, 2027-01-01, `fix/vm-job-breakaway` (#72):** both
+`VmProcessManager.StartAsync` and `RiscvEmuProcessManager.Start` now
+launch the guest through a new `BreakawayProcessLauncher` (raw
+`CreateProcessW` P/Invoke, since `Process.Start` has no public API for
+creation flags at all) requesting `CREATE_BREAKAWAY_FROM_JOB` exactly as
+proposed above. On `ERROR_ACCESS_DENIED`, it falls back to a plain
+launch, logs a warning to that VM's own log, and the returned
+`StartResult.Message` carries a visible "this VM will NOT survive UHP
+being closed" warning (surfaced today via Recent Tasks, the one place
+`StartResult.Message` already reaches the UI). `UHP.SelfTest` covers
+both the breakaway-succeeds and breakaway-denied paths against a real,
+freshly created Job Object (not a simulated one), using a dedicated
+`--job-breakaway-helper` sub-process so the check is not at the mercy of
+whatever ambient Job Object this repo's own dev/CI shell happens to run
+inside. Found and fixed in the same PR: an initial version leaked the
+calling process's own (possibly redirected) stdout/stdin handles into
+the spawned child via plain `bInheritHandles=true` - fixed with a
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` restricting inheritance to exactly
+the stderr pipe, with a 20s timeout added to the SelfTest check itself
+as a tripwire against the same class of bug recurring silently.
+
 ## Observation (2027-01-01): UEFI Shell/console `UHP.SelfTest` checks look timing-sensitive under host load - not a `main` regression
 
 While triaging #72 (see above), two back-to-back `UHP.SelfTest` runs
