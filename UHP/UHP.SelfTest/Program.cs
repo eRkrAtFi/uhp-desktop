@@ -29,6 +29,31 @@ using UHP.SelfTest;
 // anything a real user's app instance would ever see.
 Environment.SetEnvironmentVariable("UHP_DATA_DIR", Path.Combine(Path.GetTempPath(), "UHPSelfTestData"));
 
+// A fresh, separate, otherwise-untouched invocation of this exact .exe -
+// JobBreakawayTestHelper's own remarks explain why this must run before
+// ProcessJobIsolation.EnableKillOnClose() below ever gets a chance to wrap
+// THIS process in its own, deliberately no-breakaway job: once that
+// happens, there is no way back out of it to join a different one. Exits
+// immediately either way, never reaching anything else in this file.
+if (args.Length > 0 && args[0] == "--job-breakaway-helper")
+    return JobBreakawayTestHelper.Run(args);
+
+// Same idea as above, for a different check: BreakawayProcessLauncher's
+// own hand-written argv quoting (replacing .NET's own battle-tested
+// ProcessStartInfo.ArgumentList handling, since CreateProcessW takes one
+// flat command-line string, not a list - see its own remarks) needs a
+// way to prove each argument actually arrives byte-for-byte as a separate
+// argv entry in a REAL child process, not just that the quoting function
+// "looks right" by inspection. Writes each argv entry it actually
+// received (args[2..], one per line) to the file named by args[1], so the
+// caller (a fresh process, started through BreakawayProcessLauncher
+// itself) can read it back and compare.
+if (args.Length > 0 && args[0] == "--echo-args")
+{
+    File.WriteAllLines(args[1], args.Skip(2));
+    return 0;
+}
+
 // The one place this file checks for a riscv-emu shell having been
 // reached - previously six separate "~ #" literals. Updated from a real
 // boot log of the Buildroot-built image, alongside riscv-emu/boot/
@@ -125,6 +150,108 @@ var qemuDir = Path.GetFullPath(args.Length > 0 ? args[0] : @"C:\Program Files\qe
 var riscvEmuDir = Path.GetFullPath(args.Length > 1 ? args[1] : Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "riscv-emu"));
 Console.WriteLine($"QEMU dir: {qemuDir}");
 Console.WriteLine($"LooksLikeQemuDir: {QemuLocator.LooksLikeQemuDir(qemuDir)}");
+
+// --- Job Object breakaway (#72) ---
+// BreakawayProcessLauncher is engine-agnostic (pure OS process/job
+// mechanics, nothing QEMU/riscv-emu-specific) - a generic long-running
+// process (ping -t, always present on Windows, no network/firewall
+// involvement since it targets loopback) stands in for "a VM process"
+// here, rather than a real qemu-system-*.exe/riscv-emu.exe, so this
+// check has no dependency on either being installed/built at all.
+Console.WriteLine("\n--- Job Object breakaway (#72): CREATE_BREAKAWAY_FROM_JOB ---");
+{
+    async Task<(bool Succeeded, bool Survived, int Pid, string RawOutput)> RunJobBreakawayHelperAsync(bool allowBreakaway)
+    {
+        var selfTestDllPath = Assembly.GetExecutingAssembly().Location;
+        var pingExe = Path.Combine(System.Environment.SystemDirectory, "PING.EXE");
+        var helperPsi = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+        };
+        helperPsi.ArgumentList.Add(selfTestDllPath);
+        helperPsi.ArgumentList.Add("--job-breakaway-helper");
+        helperPsi.ArgumentList.Add(allowBreakaway ? "true" : "false");
+        helperPsi.ArgumentList.Add(pingExe);
+        helperPsi.ArgumentList.Add("-t");
+        helperPsi.ArgumentList.Add("127.0.0.1");
+
+        using var helper = Process.Start(helperPsi) ?? throw new InvalidOperationException("Process.Start returned null for the job-breakaway helper.");
+        var output = await helper.StandardOutput.ReadToEndAsync();
+        await helper.WaitForExitAsync();
+
+        var succeeded = output.Contains("BREAKAWAY_SUCCEEDED=True");
+        var pidLine = output.Split('\n').FirstOrDefault(l => l.StartsWith("TARGET_PID="));
+        if (pidLine == null) return (succeeded, false, -1, output);
+        var pid = int.Parse(pidLine.Substring("TARGET_PID=".Length).Trim());
+
+        // The helper process exiting and this job's own KILL_ON_JOB_CLOSE
+        // actually tearing down whatever it still contains are not
+        // synchronous with WaitForExitAsync returning above - give the OS
+        // a moment before checking whether the target is still alive.
+        await Task.Delay(1000);
+        bool survived;
+        try { survived = !Process.GetProcessById(pid).HasExited; }
+        catch (ArgumentException) { survived = false; }
+
+        return (succeeded, survived, pid, output);
+    }
+
+    var allowed = await RunJobBreakawayHelperAsync(allowBreakaway: true);
+    Check(allowed.Succeeded, true, "ambient job permits breakaway: BreakawayProcessLauncher reports BreakawaySucceeded", $" (raw: {allowed.RawOutput.Replace("\n", " / ")})");
+    Check(allowed.Survived, true, "...and the spawned process actually survives that job closing - the reason #72 exists");
+    if (allowed.Survived)
+    {
+        // Cleanup by its own exact PID only - never a name-based kill,
+        // same rule as every other ad-hoc process this repo ever starts.
+        try { Process.GetProcessById(allowed.Pid).Kill(); } catch { }
+    }
+
+    var denied = await RunJobBreakawayHelperAsync(allowBreakaway: false);
+    Check(denied.Succeeded, false, "ambient job denies breakaway: BreakawayProcessLauncher reports BreakawaySucceeded false (fallback taken)", $" (raw: {denied.RawOutput.Replace("\n", " / ")})");
+    Check(denied.Survived, false, "...and the spawned process does NOT survive that job closing - the documented, accepted trade-off of the fallback, not a bug");
+    // Nothing to clean up here: a process that did not survive is already gone.
+}
+
+// --- BreakawayProcessLauncher's own argv quoting ---
+// Replaces .NET's own ProcessStartInfo.ArgumentList handling (CreateProcessW
+// takes one flat command-line string, not a list) - proven here against a
+// REAL child process actually receiving each argument, not just "the
+// quoting function looks right by inspection." This repo's own checkout
+// path already has both spaces and non-ASCII characters ("claude
+// projects", "reverse engeneering qemu"), which every other scenario in
+// this file that launches QEMU/riscv-emu already exercises incidentally -
+// this is the one direct, decisive test of the quoting itself, including
+// edge cases (embedded quote, trailing backslash, empty argument) those
+// incidental runs do not specifically target.
+Console.WriteLine("\n--- BreakawayProcessLauncher argv quoting ---");
+{
+    var dotnetExe = Process.GetCurrentProcess().MainModule!.FileName!;
+    var selfTestDllPath = Assembly.GetExecutingAssembly().Location;
+    var echoOutFile = Path.Combine(Path.GetTempPath(), $"uhp-selftest-echo-args-{System.Environment.ProcessId}.txt");
+    var testArgs = new[]
+    {
+        "plain",
+        "with space",
+        "with\"quote",
+        @"trailing\backslash\",
+        "ends with backslash before quote\\\"",
+        @"C:\Users\test\Môj Projekt\Testovací Účet\disk.qcow2",
+        "",
+    };
+
+    var echoArgs = new List<string> { selfTestDllPath, "--echo-args", echoOutFile };
+    echoArgs.AddRange(testArgs);
+    var echoStarted = BreakawayProcessLauncher.Start(dotnetExe, echoArgs, Directory.GetCurrentDirectory());
+    await echoStarted.Process.WaitForExitAsync();
+    var roundTripped = File.Exists(echoOutFile) ? File.ReadAllLines(echoOutFile) : Array.Empty<string>();
+    if (File.Exists(echoOutFile)) File.Delete(echoOutFile);
+    Check(roundTripped.SequenceEqual(testArgs), true,
+        "BreakawayProcessLauncher's own argv quoting round-trips spaces/quotes/diacritics/trailing-backslashes/an empty argument exactly",
+        $" (actual: [{string.Join(" | ", roundTripped)}])");
+}
 
 Console.WriteLine("\n--- Meta: every NEW assertion in this file's own source goes through Check(), never a bare print shaped like one (see Check()'s own remarks above) ---");
 // Prevents the exact anti-pattern found and partly fixed elsewhere in
@@ -6234,3 +6361,6 @@ void CleanupSelfTestRecycleBinResidue()
     }
 }
 Environment.Exit(failCount > 0 ? 1 : 0);
+return 0; // unreachable - Environment.Exit above never returns, but the compiler
+          // does not know that, and the early "--job-breakaway-helper" return
+          // above now makes this method's return type int, not void.
