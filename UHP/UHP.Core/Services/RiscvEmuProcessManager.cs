@@ -71,6 +71,11 @@ public class RunningRiscvEmu
     /// remarks.</summary>
     public Task<long>? ConsolePumpTask { get; set; }
     public Task? StderrPumpTask { get; set; }
+
+    /// <summary>Same role as VmProcessManager.RunningVm.ReattachConsoleTask -
+    /// set by TryReattach only, to the background ReattachConsoleAsync
+    /// task it kicked off without waiting for.</summary>
+    public Task? ReattachConsoleTask { get; set; }
 }
 
 /// <summary>
@@ -778,39 +783,16 @@ public class RiscvEmuProcessManager : IEngine
             return false;
         }
 
-        // Synchronous, with a short timeout, not the Start-time retry
-        // loop - see VmProcessManager.TryReattach's own identical
-        // reasoning: this process has already been running for a while,
-        // so its listener is either there already or genuinely never
-        // coming back. state.ConsolePort is only ever null for a VM whose
-        // RuntimeState was written before this feature existed and is
-        // still running across the upgrade - degrades to no live console
-        // for that one in-flight run, not a crash.
-        TcpClient? consoleClient = null;
-        if (state.ConsolePort is { } consolePort)
-        {
-            try
-            {
-                var client = new TcpClient();
-                if (client.ConnectAsync(IPAddress.Loopback, consolePort).Wait(TimeSpan.FromSeconds(2)) && client.Connected)
-                    consoleClient = client;
-                else
-                    client.Dispose();
-            }
-            catch (Exception)
-            {
-                // No console output after reattach is not fatal - Stop/
-                // Force Stop/live status all still work regardless; the
-                // user can still restart the Environment to get a live
-                // console.
-            }
-        }
-
-        // LastCpuTime must start from the process's *current* accumulated
-        // total, not the Zero a freshly-started process correctly gets -
-        // see VmProcessManager.TryReattach's own remarks (same bug,
-        // confirmed first here via UHP.SelfTest's RiscvEmu
-        // reattach test: a nonsense 90000%+ CPU reading).
+        // fix/qmp-reattach-ui-deadlock (2027-01-01): see
+        // VmProcessManager.TryReattach's own remarks for the real,
+        // reproduced UI-thread hang this avoids - this engine has no QMP
+        // at all, so the specific unbounded GetAwaiter().GetResult() that
+        // caused that hang never existed here, but the console TCP
+        // Connect below is still a synchronous network wait that used to
+        // block whatever thread called TryReattach (the UI thread, during
+        // MainWindow's own constructor) for up to its own 2s timeout on
+        // every single reattach - moved off that thread for the same
+        // reason, not because this exact engine was ever seen to hang.
         var running = new RunningRiscvEmu
         {
             Process = process,
@@ -818,14 +800,11 @@ public class RiscvEmuProcessManager : IEngine
             LastCpuTime = process.TotalProcessorTime,
             GdbPort = state.GdbPort,
             ConsolePort = state.ConsolePort ?? 0,
-            ConsoleClient = consoleClient,
+            ConsoleClient = null,
         };
         _running[vm.Id] = running;
         process.EnableRaisingEvents = true;
         process.Exited += (_, _) => OnProcessExited(vm.Id);
-
-        if (consoleClient != null)
-            running.ConsolePumpTask = PumpAsync(vm.Id, consoleClient.GetStream());
 
         if (process.HasExited)
         {
@@ -834,7 +813,74 @@ public class RiscvEmuProcessManager : IEngine
         }
 
         StateChanged?.Invoke();
+        running.ReattachConsoleTask = ReattachConsoleAsync(vm.Id, running, state);
         return true;
+    }
+
+    /// <summary>See IEngine.WaitForReattachConsoleAsync's own remarks.</summary>
+    public async Task WaitForReattachConsoleAsync(string vmId, TimeSpan timeout)
+    {
+        if (!_running.TryGetValue(vmId, out var running) || running.ReattachConsoleTask is not { } task) return;
+        try { await task.WaitAsync(timeout).ConfigureAwait(false); }
+        catch (TimeoutException) { }
+    }
+
+    /// <summary>Same timeout VmProcessManager.ReattachConsoleAsync uses for
+    /// its own console Connect - see its own remarks.</summary>
+    private static readonly TimeSpan ReattachConnectTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>Confirms (or gives up on) a reattached VM's own console,
+    /// entirely off whatever thread called TryReattach - see
+    /// VmProcessManager.ReattachConsoleAsync's own remarks (this engine
+    /// has no QMP chardev-accept step to confirm, only the plain TCP
+    /// Connect below). Never throws; on any failure or timeout, `running`
+    /// simply keeps ConsoleClient == null (this Environment stays
+    /// Running, console unavailable - Stop/Force Stop/live status are
+    /// unaffected) and a WARNING is logged so that degraded state is
+    /// visible instead of looking identical to a console that was simply
+    /// never requested. state.ConsolePort is only ever null for a VM
+    /// whose RuntimeState was written before this feature existed and is
+    /// still running across the upgrade - degrades to no live console for
+    /// that one in-flight run, not a crash.</summary>
+    private async Task ReattachConsoleAsync(string vmId, RunningRiscvEmu running, RuntimeState state)
+    {
+        if (state.ConsolePort is not { } consolePort) return;
+
+        TcpClient? consoleClient = null;
+        try
+        {
+            var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, consolePort).WaitAsync(ReattachConnectTimeout).ConfigureAwait(false);
+            if (client.Connected) consoleClient = client; else client.Dispose();
+        }
+        catch (Exception)
+        {
+            // No console output after reattach is not fatal - Stop/
+            // Force Stop/live status all still work regardless; the
+            // user can still restart the Environment to get a live
+            // console. Logged below either way.
+        }
+
+        if (!_running.TryGetValue(vmId, out var current) || !ReferenceEquals(current, running))
+        {
+            consoleClient?.Dispose();
+            return;
+        }
+
+        if (consoleClient != null)
+        {
+            running.ConsoleClient = consoleClient;
+            running.ConsolePumpTask = PumpAsync(vmId, consoleClient.GetStream());
+        }
+        else
+        {
+            EngineLogService.AppendLine(vmId,
+                "WARNING: could not confirm this VM's own console after reattaching to it " +
+                "(riscv-emu's console socket did not accept a connection within the reattach " +
+                "timeout) - this Environment is shown as Running, but its console may not be " +
+                "live; Stop then Power On again if you need a working console.");
+        }
+        StateChanged?.Invoke();
     }
 
     /// <summary>Returns the total byte count actually dispatched through

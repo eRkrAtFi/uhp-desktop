@@ -141,8 +141,24 @@ public interface IEngine : IConsoleSource
 
     /// <summary>Re-adopts this Environment's OS process if a previous run
     /// of this app left it running. True if it is now tracked as running,
-    /// whether that is because it was just reattached or already was.</summary>
+    /// whether that is because it was just reattached or already was.
+    /// Returns as soon as the OS process itself is confirmed alive -
+    /// never blocks on confirming its console/QMP channel, which is real
+    /// network I/O against a process this instance did not itself start
+    /// (see VmProcessManager.ReattachConsoleAsync's own remarks for the
+    /// real UI-thread deadlock this avoids). Use
+    /// WaitForReattachConsoleAsync below when a caller genuinely needs to
+    /// know that confirmation has finished, rather than racing it.</summary>
     bool TryReattach(EnvironmentConfig env);
+
+    /// <summary>Waits (bounded by timeout) for the console/QMP confirmation
+    /// TryReattach itself never waits for to finish one way or the other -
+    /// for a vmId that was not just reattached (started fresh by this
+    /// engine instance, or not running at all), returns immediately since
+    /// there is nothing pending. Test/diagnostic use only: MainWindow
+    /// itself never calls this - it is exactly the synchronous wait this
+    /// whole mechanism exists to avoid forcing onto a caller.</summary>
+    Task WaitForReattachConsoleAsync(string vmId, TimeSpan timeout);
 
     /// <summary>Extra live detail beyond GetVmState that only some engines
     /// can report (QEMU: QMP's query-status). Null if this engine has no

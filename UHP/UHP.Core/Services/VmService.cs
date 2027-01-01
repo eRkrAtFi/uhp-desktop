@@ -892,6 +892,9 @@ public class VmService : IVmService, IDisposable
         return true;
     }
 
+    public Task WaitForReattachConsoleAsync(EnvironmentConfig vm, TimeSpan timeout) =>
+        _engines.GetFor(vm).WaitForReattachConsoleAsync(vm.Id, timeout);
+
     private async Task PollStatsAsync()
     {
         if (Interlocked.Exchange(ref _polling, 1) == 1) return; // previous tick still running (e.g. a slow QMP round trip) - skip rather than overlap

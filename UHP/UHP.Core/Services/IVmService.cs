@@ -229,6 +229,10 @@ public interface IVmService : IConsoleSource, IDisposable
     /// whether that is because it was just reattached or already was.</summary>
     bool TryReattach(EnvironmentConfig vm);
 
+    /// <summary>See IEngine.WaitForReattachConsoleAsync's own remarks -
+    /// test/diagnostic use only, never called from MainWindow itself.</summary>
+    Task WaitForReattachConsoleAsync(EnvironmentConfig vm, TimeSpan timeout);
+
     // --- Idempotency guards (bug: a double-click on Console, Power On,
     // Shut Down, or Force Stop could race before the UI alone noticed -
     // see VmService's own remarks on why each guard lives here rather than

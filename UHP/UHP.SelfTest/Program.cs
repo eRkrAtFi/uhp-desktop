@@ -550,6 +550,12 @@ if (RiscvEmuLocator.LooksLikeRiscvEmuDir(riscvEmuDir))
         var riscvReattached = riscvManager2.TryReattach(riscvVm);
         Console.WriteLine($"TryReattach returned: {riscvReattached}");
         Console.WriteLine($"After reattach: {(riscvManager2.IsRunning(riscvVm.Id) ? "Running" : "Stopped")}");
+        // fix/qmp-reattach-ui-deadlock: TryReattach itself never waits for
+        // the console to be confirmed any more (see its own remarks) - a
+        // real caller (MainWindow) never needs to either, but this check
+        // does, or it would just be racing ReattachConsoleAsync's own
+        // background work instead of actually testing it.
+        await riscvManager2.WaitForReattachConsoleAsync(riscvVm.Id, TimeSpan.FromSeconds(5));
         if (riscvReattached)
         {
             Check(riscvManager2.GetConsoleAvailability(riscvVm).kind == ConsoleAvailability.Stream, true,
@@ -4175,6 +4181,10 @@ Console.WriteLine("\n--- UEFI Environment: OVMF boots a .efi application via a v
 
         IVmService secondInstanceUefiService = new VmService();
         var reconnected = secondInstanceUefiService.TryReattach(shellVm);
+        // fix/qmp-reattach-ui-deadlock: see the RiscvEmu reattach check's
+        // own identical remarks above - TryReattach itself never waits
+        // for this any more.
+        await secondInstanceUefiService.WaitForReattachConsoleAsync(shellVm, TimeSpan.FromSeconds(5));
         Check(reconnected, true, "TryReattach (second app instance) reconnects a console-mode Environment's own console socket");
         if (reconnected)
         {

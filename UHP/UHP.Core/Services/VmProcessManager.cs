@@ -64,6 +64,14 @@ public class RunningVm
     /// ReadAsync.</summary>
     public Task<long>? ConsolePumpTask { get; set; }
 
+    /// <summary>Set by TryReattach only, to the background ReattachConsoleAsync
+    /// task it kicked off without waiting for - see that method's own
+    /// remarks. Null for a VM this instance started fresh (StartAsync has
+    /// nothing comparable to wait for: it already confirms the console/QMP
+    /// channel itself before ever returning). WaitForReattachConsoleAsync
+    /// is the only reader.</summary>
+    public Task? ReattachConsoleTask { get; set; }
+
     /// <summary>True once this RunningVm was reconnected via TryReattach
     /// rather than started fresh by this app instance - TryReattach
     /// starts its own fresh WatchForGuestShutdownAsync for it either way,
@@ -1407,76 +1415,45 @@ public class VmProcessManager : IEngine
             return false;
         }
 
-        // Unlike the old "-serial stdio" pipe (which belonged to the app
-        // instance that originally started this process, gone the moment
-        // that instance exits), QEMU's console chardev is a plain TCP
-        // socket it keeps listening on ("server=on,wait=off") regardless
-        // of who - or whether anyone - is connected. A synchronous
-        // Connect with a short timeout, not the Start-time retry loop:
-        // this process has already been running for a while by the time
-        // anything reattaches to it, so the listener is either there
-        // already or genuinely never coming back - there is nothing here
-        // worth retrying for seconds over, the way a QEMU that JUST
-        // launched (Start) still might open its listener a moment late.
-        TcpClient? consoleClient = null;
-        if (state.ConsolePort is { } consolePort)
-        {
-            try
-            {
-                var client = new TcpClient();
-                if (client.ConnectAsync(IPAddress.Loopback, consolePort).Wait(TimeSpan.FromSeconds(2)) && client.Connected)
-                    consoleClient = client;
-                else
-                    client.Dispose();
-            }
-            catch (Exception)
-            {
-                // No console output after reattach is not fatal - Stop/
-                // Force Stop/live QMP status all still work regardless
-                // (see this method's own class remarks); the user can
-                // still restart the Environment to get a live console.
-            }
-        }
-
-        // #72 triage (2026-12-30, PR (d)): a client-side TCP Connect
-        // succeeding (the check above) only proves the three-way
-        // handshake finished - it does NOT prove QEMU's own event loop
-        // has called accept() on it yet and wired the fd into this
-        // chardev's actual read/write path. StartAsync's own equivalent
-        // connect (a few lines up in this same file) already knows this
-        // and polls query-chardev's own "connected" flag before ever
-        // resuming the guest - TryReattach never did the same check, and
-        // a caller sending input immediately after a successful
-        // TryReattach (same tight sequence UHP.SelfTest's own UEFI Shell
-        // reattach scenario uses) could race QEMU's own accept() and see
-        // nothing come back (vision/NEXT.md's own "UEFI Shell console-
-        // reattach SelfTest check" flake, 2026-12-29). Short, bounded,
-        // blocking like the Connect above (not the Start-time 30s budget -
-        // this is an already-running process reattaching, not a listener
-        // that might still be opening) - not fatal if it never confirms,
-        // same reasoning as the Connect itself failing.
-        if (consoleClient != null && state.QmpPort is { } qmpPortForConsoleCheck)
-        {
-            var qmp = new QmpClient();
-            try
-            {
-                qmp.ConnectAsync(qmpPortForConsoleCheck).Wait(TimeSpan.FromSeconds(2));
-                for (var attempt = 0; attempt < 10; attempt++)
-                {
-                    if (qmp.IsChardevConnectedAsync("consolesock").GetAwaiter().GetResult()) break;
-                    Thread.Sleep(100);
-                }
-            }
-            catch (Exception)
-            {
-                // Same reasoning as the console Connect's own catch above.
-            }
-            finally
-            {
-                try { qmp.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2)); } catch (Exception) { }
-            }
-        }
-
+        // fix/qmp-reattach-ui-deadlock (2027-01-01): the console/QMP
+        // confirmation below is real network I/O against a process this
+        // app instance did not itself start - it used to happen
+        // synchronously, right here, on whatever thread called
+        // TryReattach. That thread is the UI thread (VmService.LoadAll
+        // is called from MainWindow's own constructor, before the window
+        // has ever been shown), and every await inside QmpClient/TcpClient
+        // used to capture that thread's WPF DispatcherSynchronizationContext
+        // by default - so once this VM's own QMP/console confirmation
+        // call needed to resume a continuation, it needed the very UI
+        // thread that was synchronously blocked waiting for it. A real,
+        // reproducible permanent hang (MainWindow never shown at all, 0%
+        // CPU, forever) confirmed directly via a crash dump's own managed
+        // call stack - TryReattach blocked inside
+        // IsChardevConnectedAsync(...).GetAwaiter().GetResult(), which has
+        // no timeout at all (unlike the bounded .Wait(TimeSpan) calls
+        // around it, which could not rescue this either: returning a
+        // "timed out" bool still needs the same stuck continuation to run
+        // to actually produce that bool). Reproduced identically on `main`
+        // too (git blame: this exact code already existed there,
+        // 2026-12-30 - not something #72's own breakaway work introduced;
+        // breakaway only made "a VM process still alive when a LATER UHP
+        // instance starts" common instead of a rare crash-recovery edge
+        // case, so this reattach path is now exercised during completely
+        // normal use for the first time).
+        //
+        // Fix: build and register `running` immediately, below, without
+        // waiting on the console/QMP check at all - the window can show
+        // this Environment as Running right away, exactly as confirmed
+        // (PID alive, ProcessName/StartTime match) above. The console/QMP
+        // confirmation itself moves into ReattachConsoleAsync, a genuinely
+        // fire-and-forget background Task with its own bounded timeouts -
+        // if QEMU never responds, this Environment stays Running (Stop/
+        // Force Stop/live QMP status all still work regardless - they
+        // never depended on this console check), just without a live
+        // console, exactly as it already degraded for a synchronous
+        // failure before this fix; a WARNING is now also logged to this
+        // VM's own log either way, instead of that silently-degraded
+        // state looking identical to "nothing ever went wrong."
         var running = new RunningVm
         {
             Process = process,
@@ -1484,7 +1461,7 @@ public class VmProcessManager : IEngine
             State = VmRunState.Running,
             ConsoleMode = state.ConsolePort.HasValue,
             ConsolePort = state.ConsolePort,
-            ConsoleClient = consoleClient,
+            ConsoleClient = null,
             WasReattached = true,
             VncPort = state.VncPort,
             GdbPort = state.GdbPort,
@@ -1501,9 +1478,6 @@ public class VmProcessManager : IEngine
         _running[vm.Id] = running;
         process.EnableRaisingEvents = true;
         process.Exited += (_, _) => OnProcessExited(vm.Id);
-
-        if (consoleClient != null)
-            running.ConsolePumpTask = PumpAsync(vm.Id, consoleClient.GetStream());
 
         // Closes the narrow race where the process exited between
         // GetProcessById and EnableRaisingEvents - Exited would never fire
@@ -1522,7 +1496,118 @@ public class VmProcessManager : IEngine
         // Start gets, or a guest shutdown after a reattach would leave
         // QEMU paused in "shutdown" forever with nobody left to quit it.
         _ = WatchForGuestShutdownAsync(vm.Id, running.QmpPort, process);
+        running.ReattachConsoleTask = ReattachConsoleAsync(vm.Id, running, state);
         return true;
+    }
+
+    /// <summary>See IEngine.WaitForReattachConsoleAsync's own remarks.</summary>
+    public async Task WaitForReattachConsoleAsync(string vmId, TimeSpan timeout)
+    {
+        if (!_running.TryGetValue(vmId, out var running) || running.ReattachConsoleTask is not { } task) return;
+        try { await task.WaitAsync(timeout).ConfigureAwait(false); }
+        catch (TimeoutException) { }
+    }
+
+    /// <summary>How long ReattachConsoleAsync's own TCP connect (to QEMU's
+    /// console chardev) and QMP connect are each allowed to take - this
+    /// process has already been running for a while by the time anything
+    /// reattaches to it, so its listeners are either there already or
+    /// genuinely never coming back; there is nothing here worth waiting
+    /// seconds over, the way a QEMU that JUST launched (StartAsync) still
+    /// might open a listener a moment late.</summary>
+    private static readonly TimeSpan ReattachConnectTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long ReattachConsoleAsync polls query-chardev for
+    /// before giving up on ever confirming QEMU's own side has actually
+    /// accepted the console connection (see its own remarks on why a
+    /// client-side Connect succeeding alone does not prove that).</summary>
+    private static readonly TimeSpan ReattachChardevConfirmTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>Confirms (or gives up on) a reattached VM's own console,
+    /// entirely off whatever thread called TryReattach - see TryReattach's
+    /// own remarks (fix/qmp-reattach-ui-deadlock) for the real, reproduced
+    /// UI-thread deadlock this replaces. Never throws; on any failure or
+    /// timeout, `running` simply keeps ConsoleClient == null (this
+    /// Environment stays Running, console unavailable - Stop/Force Stop/
+    /// live QMP status are unaffected) and a WARNING is logged so that
+    /// degraded state is visible instead of looking identical to a console
+    /// that was simply never requested.</summary>
+    private async Task ReattachConsoleAsync(string vmId, RunningVm running, RuntimeState state)
+    {
+        if (state.ConsolePort is not { } consolePort) return;
+
+        TcpClient? consoleClient = null;
+        try
+        {
+            var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, consolePort).WaitAsync(ReattachConnectTimeout).ConfigureAwait(false);
+            if (client.Connected) consoleClient = client; else client.Dispose();
+        }
+        catch (Exception)
+        {
+            // No console output after reattach is not fatal - Stop/
+            // Force Stop/live QMP status all still work regardless; the
+            // user can still restart the Environment to get a live
+            // console. Logged below either way.
+        }
+
+        // #72 triage (2026-12-30, PR (d)): a client-side TCP Connect
+        // succeeding (the check above) only proves the three-way
+        // handshake finished - it does NOT prove QEMU's own event loop
+        // has called accept() on it yet and wired the fd into this
+        // chardev's actual read/write path. StartAsync's own equivalent
+        // connect (a few lines up in this same file) already knows this
+        // and polls query-chardev's own "connected" flag before ever
+        // resuming the guest - not fatal if it never confirms, same
+        // reasoning as the Connect itself failing.
+        if (consoleClient != null && state.QmpPort is { } qmpPortForConsoleCheck)
+        {
+            var qmp = new QmpClient();
+            try
+            {
+                await qmp.ConnectAsync(qmpPortForConsoleCheck).WaitAsync(ReattachConnectTimeout).ConfigureAwait(false);
+                using var confirmCts = new CancellationTokenSource(ReattachChardevConfirmTimeout);
+                while (!confirmCts.IsCancellationRequested)
+                {
+                    if (await qmp.IsChardevConnectedAsync("consolesock").ConfigureAwait(false)) break;
+                    await Task.Delay(100, confirmCts.Token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception)
+            {
+                // Same reasoning as the console Connect's own catch above.
+            }
+            finally
+            {
+                try { await qmp.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+        }
+
+        // `running` may already be stale by the time this finishes - the
+        // process could have exited (OnProcessExited already tore it
+        // down), or a fresh Start/ForceStop could have replaced this
+        // vmId's own entry with a different RunningVm entirely. Only
+        // touch it if it is still THE current one.
+        if (!_running.TryGetValue(vmId, out var current) || !ReferenceEquals(current, running))
+        {
+            consoleClient?.Dispose();
+            return;
+        }
+
+        if (consoleClient != null)
+        {
+            running.ConsoleClient = consoleClient;
+            running.ConsolePumpTask = PumpAsync(vmId, consoleClient.GetStream());
+        }
+        else
+        {
+            EngineLogService.AppendLine(vmId,
+                "WARNING: could not confirm this VM's own console after reattaching to it " +
+                "(QEMU's console/QMP channel did not respond within the reattach timeout) - " +
+                "this Environment is shown as Running, but its console may not be live; " +
+                "Stop then Power On again if you need a working console.");
+        }
+        StateChanged?.Invoke();
     }
 
     /// <summary>Shared retry budget for every "QEMU needs a brief moment
