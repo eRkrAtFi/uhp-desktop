@@ -84,17 +84,21 @@ def popen_capturing_stderr(args, cwd):
     return proc, stderr_path
 
 
-def diagnose_port_timeout(proc, stderr_path, what):
-    """Called the instant a "wait for the port" loop gives up, before
-    this script's own cleanup ever touches the process - so this
-    reports the process's real state at the moment of the timeout, not
-    after this script has already terminated it itself. Distinguishes
-    a merely slow start (process still running - e.g. CI-runner
-    contention, see issue #102) from an outright crash (process already
-    exited - e.g. a port collision with something else on the
-    machine), and includes the exit code and the process's own last few
-    stderr lines either way, so a future occurrence is never reduced to
-    just "the port never came up" again with no further evidence."""
+def diagnose_timeout(proc, stderr_path, what):
+    """Called the instant ANY wait in this script gives up - the
+    startup (connect) wait below, or a later recv()/process-exit wait
+    (issue #107: a recv() timeout has its own call site too, since a
+    successful connect does not mean the rest of the run cannot still
+    hang) - before this script's own cleanup ever touches the process,
+    so this reports the process's real state at the moment of the
+    timeout, not after this script has already terminated it itself.
+    Distinguishes a merely slow/stuck process (still running - e.g.
+    CI-runner contention, see issue #102, or a genuine hang in
+    riscv-emu itself, see issue #107) from an outright crash (process
+    already exited - e.g. a port collision with something else on the
+    machine), and includes the exit code and the process's own last
+    few stderr lines either way, so a future occurrence is never
+    reduced to just "timed out" again with no further evidence."""
     if proc.poll() is None:
         status = "%s is still running (PID %d) - looks like a slow start, not a crash" % (what, proc.pid)
     else:
@@ -122,17 +126,31 @@ def run_once(port):
         sock = connect_retrying("127.0.0.1", port, STARTUP_TIMEOUT_SECONDS)
         if sock is None:
             raise RuntimeError("riscv-emu's own console port never came up - %s"
-                                % diagnose_port_timeout(proc, stderr_path, "riscv-emu"))
+                                % diagnose_timeout(proc, stderr_path, "riscv-emu"))
         sock.settimeout(5)
         chunks = []
-        while True:
-            data = sock.recv(4096)
-            if not data:
-                break
-            chunks.append(data)
+        try:
+            while True:
+                data = sock.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+        except socket.timeout:
+            received = b"".join(chunks)
+            raise RuntimeError(
+                "timed out waiting for more output - %d/%d byte(s) of the guest's own "
+                "expected output had arrived so far (%r) - %s"
+                % (len(received), len(EXPECTED), received, diagnose_timeout(proc, stderr_path, "riscv-emu")))
         sock.close()
-        proc.wait(timeout=5)
-        return b"".join(chunks)
+        received = b"".join(chunks)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(
+                "socket closed cleanly (%d/%d byte(s) received, %r) but the process itself "
+                "did not exit within 5s of that - %s"
+                % (len(received), len(EXPECTED), received, diagnose_timeout(proc, stderr_path, "riscv-emu")))
+        return received
     finally:
         if proc.poll() is None:
             proc.terminate()
