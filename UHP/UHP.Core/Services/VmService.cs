@@ -40,6 +40,11 @@ public class VmService : IVmService, IDisposable
     // pretend otherwise).
     private readonly EngineRegistry _engines;
 
+    // QEMU-only (issue #66) - constructed directly with this instance's own
+    // _qemu, same reasoning as _qemu/_riscv themselves above: snapshots
+    // have no riscv-emu equivalent at all and do not belong behind IEngine.
+    private readonly SnapshotService _snapshots;
+
     // The configs this instance knows about - populated by LoadAll, kept in
     // sync by Save/Delete - so the stats timer below has something to poll
     // without the UI having to hand it a list every tick.
@@ -157,6 +162,7 @@ public class VmService : IVmService, IDisposable
     public VmService()
     {
         _engines = new EngineRegistry(_qemu, _riscv);
+        _snapshots = new SnapshotService(_qemu);
 
         _riscv.StatsReceived += (vmId, s) => { lock (_latestRiscvStats) _latestRiscvStats[vmId] = (s.Instructions, s.Mips); };
         ProcessExited += vmId =>
@@ -1207,6 +1213,30 @@ public class VmService : IVmService, IDisposable
         var message = $"Added {path} to the disk list.";
         RecordTask("Add Disk", path, true, message);
         return Task.FromResult(message);
+    }
+
+    public Task<IReadOnlyList<DiskSnapshotInfo>> ListSnapshotsAsync(EnvironmentConfig vm, AppSettings settings) =>
+        _snapshots.ListSnapshotsAsync(vm, settings);
+
+    public async Task<SnapshotOperationResult> CreateSnapshotAsync(EnvironmentConfig vm, AppSettings settings, string name)
+    {
+        var result = await _snapshots.CreateSnapshotAsync(vm, settings, name).ConfigureAwait(false);
+        RecordTask("Create Snapshot", $"{vm.Name}: {name}", result.Success, result.Message);
+        return result;
+    }
+
+    public async Task<SnapshotOperationResult> RestoreSnapshotAsync(EnvironmentConfig vm, AppSettings settings, string name)
+    {
+        var result = await _snapshots.RestoreSnapshotAsync(vm, settings, name).ConfigureAwait(false);
+        RecordTask("Restore Snapshot", $"{vm.Name}: {name}", result.Success, result.Message);
+        return result;
+    }
+
+    public async Task<SnapshotOperationResult> DeleteSnapshotAsync(EnvironmentConfig vm, AppSettings settings, string name)
+    {
+        var result = await _snapshots.DeleteSnapshotAsync(vm, settings, name).ConfigureAwait(false);
+        RecordTask("Delete Snapshot", $"{vm.Name}: {name}", result.Success, result.Message);
+        return result;
     }
 
     public void Dispose()

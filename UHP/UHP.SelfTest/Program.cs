@@ -6455,6 +6455,218 @@ else
     Skip("QmpClient.ExecuteJobAsync snapshot round trip", $"{qemuDir} is not a QEMU install, or has no qemu-system-x86_64.exe.");
 }
 
+Console.WriteLine("\n--- SnapshotService (issue #66, PR 2): QMP-live listing never stale, qemu-img-stopped listing, uniqueness/free-space/UEFI-NVRAM rules ---");
+if (QemuLocator.LooksLikeQemuDir(qemuDir) && QemuLocator.SystemBinaryFor(qemuDir, "x86_64") != null)
+{
+    Check(new VmProcessManager().Capabilities.SupportsSnapshots, true, "EngineCapabilities.SupportsSnapshots is true for QEMU");
+    Check(new RiscvEmuProcessManager().Capabilities.SupportsSnapshots, false, "EngineCapabilities.SupportsSnapshots is false for riscv-emu (no internal-snapshot disk format at all)");
+
+    var snapDir = Path.Combine(Path.GetTempPath(), "uhp-selftest-snapshot-service-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(snapDir);
+    var snapDisk = Path.Combine(snapDir, "disk.qcow2");
+    var settings = new AppSettings { QemuDir = qemuDir };
+    IVmService snapService = new VmService();
+    snapService.LoadAll();
+    var snapVm = new EnvironmentConfig
+    {
+        EngineId = "Qemu",
+        Name = $"selftest-snapshot-{Guid.NewGuid():N}",
+        Platform = new Platform { Architecture = "x86_64", MemoryMB = 128, CpuCores = 1 },
+        Workload = new Workload { DiskPath = snapDisk },
+        Debug = new DebugConfiguration { Display = "none" },
+    };
+    try
+    {
+        Console.WriteLine(await DiskImageService.CreateQcow2Async(qemuDir, snapDisk, 64L * 1024 * 1024, overwrite: true));
+        snapService.Save(snapVm);
+
+        var snapStartResult = await snapService.StartAsync(snapVm, settings);
+        if (snapStartResult.Outcome != StartOutcome.Failed)
+        {
+            var emptyLive = await snapService.ListSnapshotsAsync(snapVm, settings);
+            Check(emptyLive.Count == 0, true, "ListSnapshotsAsync (live, none taken yet) returns an empty list", $" (actual: {emptyLive.Count})");
+
+            // The user's own explicit requirement for this PR: create a
+            // snapshot while running, then immediately (no delay at all)
+            // list again - proving the live listing is QMP's own current
+            // view (query-block's inserted.image.snapshots), never
+            // qemu-img reading the file directly, whose own qcow2
+            // metadata QEMU may not have flushed to disk yet.
+            var createLive = await snapService.CreateSnapshotAsync(snapVm, settings, "live-snap");
+            Check(createLive.Success, true, "CreateSnapshotAsync (live, QMP job) succeeds", $" (actual: {createLive.Message})");
+            var afterCreateLive = await snapService.ListSnapshotsAsync(snapVm, settings);
+            Check(afterCreateLive.Any(s => s.Name == "live-snap"), true,
+                "ListSnapshotsAsync (live), called immediately after CreateSnapshotAsync with no delay, already shows the new snapshot",
+                $" (actual: {string.Join(", ", afterCreateLive.Select(s => s.Name))})");
+
+            var dupLive = await snapService.CreateSnapshotAsync(snapVm, settings, "live-snap");
+            Check(dupLive.Success, false, "CreateSnapshotAsync (live) refuses a duplicate name rather than letting qemu create a second same-tag entry");
+
+            var restoreLive = await snapService.RestoreSnapshotAsync(snapVm, settings, "live-snap");
+            Check(restoreLive.Success, true, "RestoreSnapshotAsync (live, QMP job) succeeds", $" (actual: {restoreLive.Message})");
+
+            var restoreMissing = await snapService.RestoreSnapshotAsync(snapVm, settings, "no-such-snapshot");
+            Check(restoreMissing.Success, false, "RestoreSnapshotAsync refuses a name that does not exist");
+
+            // Free-space block (decision 6): Platform.MemoryMB set
+            // absurdly high so the real required-bytes figure (MemoryMB +
+            // 1 GiB) is certainly above this machine's own real free disk
+            // space - exercises the actual DriveInfo.AvailableFreeSpace
+            // check, not a mock.
+            var originalMemoryMb = snapVm.Platform.MemoryMB;
+            snapVm.Platform.MemoryMB = 999_999_999;
+            var blockedLive = await snapService.CreateSnapshotAsync(snapVm, settings, "should-be-blocked");
+            Check(blockedLive.Success, false, "CreateSnapshotAsync (live) blocks when free space is below MemoryMB + 1 GiB", $" (actual: {blockedLive.Message})");
+            snapVm.Platform.MemoryMB = originalMemoryMb;
+
+            var deleteLive = await snapService.DeleteSnapshotAsync(snapVm, settings, "live-snap");
+            Check(deleteLive.Success, true, "DeleteSnapshotAsync (live, QMP job) succeeds", $" (actual: {deleteLive.Message})");
+            var afterDeleteLive = await snapService.ListSnapshotsAsync(snapVm, settings);
+            Check(afterDeleteLive.Any(s => s.Name == "live-snap"), false, "ListSnapshotsAsync (live) no longer shows the deleted snapshot");
+
+            var deleteMissing = await snapService.DeleteSnapshotAsync(snapVm, settings, "live-snap");
+            Check(deleteMissing.Success, false, "DeleteSnapshotAsync refuses a name that no longer exists");
+        }
+        else
+        {
+            Check(false, true, "SnapshotService (live): StartAsync itself succeeded", $" (actual: {snapStartResult})");
+        }
+    }
+    finally
+    {
+        snapService.ForceStop(snapVm);
+        snapService.Delete(snapVm);
+        try { Directory.Delete(snapDir, recursive: true); } catch (Exception) { }
+    }
+
+    // Stopped-VM path (qemu-img) + UEFI NVRAM sidecar round trip (decision
+    // 1) - no QEMU process needed at all for any of this, so the VM below
+    // is never started.
+    var stoppedDir = Path.Combine(Path.GetTempPath(), "uhp-selftest-snapshot-stopped-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(stoppedDir);
+    try
+    {
+        var stoppedDisk = Path.Combine(stoppedDir, "disk.qcow2");
+        Console.WriteLine(await DiskImageService.CreateQcow2Async(qemuDir, stoppedDisk, 64L * 1024 * 1024, overwrite: true));
+        IVmService stoppedService = new VmService();
+        stoppedService.LoadAll();
+        var uefiVm = new EnvironmentConfig
+        {
+            EngineId = "Qemu",
+            Name = $"selftest-snapshot-uefi-{Guid.NewGuid():N}",
+            Platform = new Platform { Architecture = "x86_64", MemoryMB = 128, CpuCores = 1 },
+            Workload = new Workload { Kind = WorkloadKind.UefiApplication, DiskPath = stoppedDisk },
+            Firmware = new Firmware { UefiProfile = "OVMF" },
+        };
+        stoppedService.Save(uefiVm);
+
+        var createStopped = await stoppedService.CreateSnapshotAsync(uefiVm, settings, "plain-stopped-snap");
+        Check(createStopped.Success, true, "CreateSnapshotAsync (stopped, qemu-img) succeeds", $" (actual: {createStopped.Message})");
+        var stoppedList = await stoppedService.ListSnapshotsAsync(uefiVm, settings);
+        Check(stoppedList.Any(s => s.Name == "plain-stopped-snap"), true,
+            "ListSnapshotsAsync (stopped, qemu-img info --output=json) shows the new snapshot",
+            $" (actual: {string.Join(", ", stoppedList.Select(s => s.Name))})");
+
+        // UEFI NVRAM sidecar round trip: a fake NVRAM file stands in for
+        // what VmProcessManager.PrepareUefiState would have written on a
+        // real Power On - SnapshotService's own sidecar copy logic does
+        // not care how that file got there, only that it exists at the
+        // deterministic AppPaths.NvramDir/{vmId}.fd path.
+        Directory.CreateDirectory(AppPaths.NvramDir);
+        var nvramPath = Path.Combine(AppPaths.NvramDir, uefiVm.Id + ".fd");
+        var originalNvramBytes = new byte[] { 1, 2, 3, 4, 5 };
+        await File.WriteAllBytesAsync(nvramPath, originalNvramBytes);
+
+        var createUefi = await stoppedService.CreateSnapshotAsync(uefiVm, settings, "uefi-snap");
+        Check(createUefi.Success, true, "CreateSnapshotAsync (stopped, UEFI) succeeds and copies an NVRAM sidecar", $" (actual: {createUefi.Message})");
+
+        var changedNvramBytes = new byte[] { 9, 9, 9, 9, 9 };
+        await File.WriteAllBytesAsync(nvramPath, changedNvramBytes);
+
+        var restoreUefi = await stoppedService.RestoreSnapshotAsync(uefiVm, settings, "uefi-snap");
+        Check(restoreUefi.Success, true, "RestoreSnapshotAsync (stopped, UEFI) succeeds", $" (actual: {restoreUefi.Message})");
+        var nvramAfterRestore = await File.ReadAllBytesAsync(nvramPath);
+        Check(nvramAfterRestore.SequenceEqual(originalNvramBytes), true,
+            "RestoreSnapshotAsync (UEFI) copies the NVRAM sidecar back over the real NVRAM file, undoing the change made after the snapshot was taken");
+
+        var rawDisk = Path.Combine(stoppedDir, "raw.img");
+        await File.WriteAllBytesAsync(rawDisk, new byte[1024]);
+        var rawVm = new EnvironmentConfig { EngineId = "Qemu", Name = "selftest-snapshot-raw", Workload = new Workload { DiskPath = rawDisk } };
+        var rawCreate = await stoppedService.CreateSnapshotAsync(rawVm, settings, "x");
+        Check(rawCreate.Success, false, "CreateSnapshotAsync refuses a raw (non-qcow2) disk", $" (actual: {rawCreate.Message})");
+
+        var riscvVm = new EnvironmentConfig { EngineId = "RiscvEmu", Name = "selftest-snapshot-riscv", Workload = new Workload { DiskPath = stoppedDisk } };
+        var riscvCreate = await stoppedService.CreateSnapshotAsync(riscvVm, settings, "x");
+        Check(riscvCreate.Success, false, "CreateSnapshotAsync refuses a non-QEMU Environment", $" (actual: {riscvCreate.Message})");
+
+        stoppedService.Delete(uefiVm);
+    }
+    finally
+    {
+        try { Directory.Delete(stoppedDir, recursive: true); } catch (Exception) { }
+    }
+
+    // UEFI Environment while RUNNING - decision 1: refused outright
+    // (QEMU has no QMP command to snapshot a pflash NVRAM drive's own
+    // state at all, and this app never converts it to qcow2 to work
+    // around that). Same OVMF-fetched-locally precondition as the
+    // "UEFI Environment" scenario above - not committed to git, may be
+    // missing in CI too.
+    var snapOvmfDir = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "ovmf"));
+    var snapUefiCodePath = Path.Combine(snapOvmfDir, "code.fd");
+    var snapUefiVarsTemplatePath = Path.Combine(snapOvmfDir, "vars.fd");
+    if (File.Exists(snapUefiCodePath) && File.Exists(snapUefiVarsTemplatePath))
+    {
+        var uefiLiveDir = Path.Combine(Path.GetTempPath(), "uhp-selftest-snapshot-uefi-live-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(uefiLiveDir);
+        try
+        {
+            var uefiLiveDisk = Path.Combine(uefiLiveDir, "disk.qcow2");
+            Console.WriteLine(await DiskImageService.CreateQcow2Async(qemuDir, uefiLiveDisk, 64L * 1024 * 1024, overwrite: true));
+            IVmService uefiLiveService = new VmService();
+            uefiLiveService.LoadAll();
+            var uefiLiveVm = new EnvironmentConfig
+            {
+                EngineId = "Qemu",
+                Name = $"selftest-snapshot-uefi-live-{Guid.NewGuid():N}",
+                Platform = new Platform { Architecture = "x86_64", MemoryMB = 128, CpuCores = 1 },
+                Workload = new Workload { Kind = WorkloadKind.UefiApplication, DiskPath = uefiLiveDisk },
+                Firmware = new Firmware { UefiProfile = "OVMF", UefiCodePath = snapUefiCodePath, UefiVarsTemplatePath = snapUefiVarsTemplatePath },
+                Debug = new DebugConfiguration { Display = "none" },
+            };
+            uefiLiveService.Save(uefiLiveVm);
+
+            var uefiStartResult = await uefiLiveService.StartAsync(uefiLiveVm, settings);
+            if (uefiStartResult.Outcome != StartOutcome.Failed)
+            {
+                var blockedCreate = await uefiLiveService.CreateSnapshotAsync(uefiLiveVm, settings, "should-be-blocked-uefi-live");
+                Check(blockedCreate.Success, false, "CreateSnapshotAsync refuses a UEFI Environment while running", $" (actual: {blockedCreate.Message})");
+                var blockedRestore = await uefiLiveService.RestoreSnapshotAsync(uefiLiveVm, settings, "anything");
+                Check(blockedRestore.Success, false, "RestoreSnapshotAsync refuses a UEFI Environment while running", $" (actual: {blockedRestore.Message})");
+            }
+            else
+            {
+                Skip("SnapshotService UEFI+running block", $"StartAsync failed: {uefiStartResult.Message}");
+            }
+
+            uefiLiveService.ForceStop(uefiLiveVm);
+            uefiLiveService.Delete(uefiLiveVm);
+        }
+        finally
+        {
+            try { Directory.Delete(uefiLiveDir, recursive: true); } catch (Exception) { }
+        }
+    }
+    else
+    {
+        Skip("SnapshotService UEFI+running block", $"{snapOvmfDir} not fetched - run UHP/fetch-ovmf.ps1 first.");
+    }
+}
+else
+{
+    Skip("SnapshotService", $"{qemuDir} is not a QEMU install, or has no qemu-system-x86_64.exe.");
+}
+
 Console.WriteLine("\nDone.");
 
 } // end try

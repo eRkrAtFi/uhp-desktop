@@ -188,6 +188,32 @@ public class QmpClient : IAsyncDisposable
         return line;
     }
 
+    /// <summary>The qcow2 internal snapshots currently on the block node
+    /// named nodeName, straight from QEMU's own live view (query-block's
+    /// own inserted.image.snapshots) - confirmed directly (issue #66 PR 2)
+    /// that this already reflects a snapshot-save that just concluded,
+    /// with no extra delay. The one and only way this app ever lists
+    /// snapshots for a RUNNING VM - never qemu-img, whose own
+    /// "snapshot -l" has no JSON output at all and, more importantly,
+    /// reads the file directly: QEMU's own in-memory qcow2 metadata can
+    /// be ahead of whatever is already flushed to disk, so a file-level
+    /// read while running is not guaranteed to be current. Empty if
+    /// nodeName is not found (e.g. no media inserted) or has no
+    /// snapshots yet.</summary>
+    public async Task<IReadOnlyList<Models.DiskSnapshotInfo>> QuerySnapshotsAsync(string nodeName)
+    {
+        var blocks = await ExecuteAsync("query-block").ConfigureAwait(false);
+        foreach (var dev in blocks.EnumerateArray())
+        {
+            if (!dev.TryGetProperty("inserted", out var inserted)) continue;
+            if (!inserted.TryGetProperty("node-name", out var nn) || nn.GetString() != nodeName) continue;
+            if (!inserted.TryGetProperty("image", out var image)) return Array.Empty<Models.DiskSnapshotInfo>();
+            if (!image.TryGetProperty("snapshots", out var snaps)) return Array.Empty<Models.DiskSnapshotInfo>();
+            return Models.DiskSnapshotInfo.ParseArray(snaps);
+        }
+        return Array.Empty<Models.DiskSnapshotInfo>();
+    }
+
     /// <summary>Returns QEMU's run state: "running", "paused", "shutdown", etc.</summary>
     public async Task<string> QueryStatusAsync()
     {
