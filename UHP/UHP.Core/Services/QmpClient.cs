@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Sockets;
 using System.Text;
@@ -110,6 +111,61 @@ public class QmpClient : IAsyncDisposable
             }
             if (root.TryGetProperty("return", out var ret)) return ret.Clone();
             // Neither error nor return: not a reply to our command, keep reading.
+        }
+    }
+
+    /// <summary>Issues a job-based QMP command - snapshot-save/snapshot-
+    /// load/snapshot-delete (issue #66), or any future command that
+    /// follows the same job-id/query-jobs/job-dismiss shape - and waits
+    /// for that job to actually conclude before returning. Unlike a plain
+    /// <see cref="ExecuteAsync"/> call, whose own "return" for a job
+    /// command means only that the job was *created* (QEMU reports the
+    /// real outcome later, asynchronously, as a "concluded" status on
+    /// query-jobs), this polls query-jobs every 50ms until that happens.
+    /// Confirmed directly against a real QEMU 11.1.0: a concluded job
+    /// does NOT dismiss itself - it would sit in query-jobs forever
+    /// otherwise - so job-dismiss is always issued here, on both success
+    /// and failure, rather than leaving every caller to remember to.
+    /// <paramref name="arguments"/> must NOT include "job-id" itself -
+    /// this method adds it, from <paramref name="jobId"/>, so a caller
+    /// never has to spell a QMP argument name C# cannot (a property
+    /// name cannot contain a hyphen) and never has to keep the same ID
+    /// in two places. Throws if the job concludes with an error (QEMU's
+    /// own error text), or if <paramref name="pollTimeout"/> (default:
+    /// see <see cref="CommandTimeout"/>) elapses first.</summary>
+    public async Task ExecuteJobAsync(string command, string jobId, IReadOnlyDictionary<string, object?> arguments, TimeSpan? pollTimeout = null)
+    {
+        var effectiveTimeout = pollTimeout ?? CommandTimeout;
+        var fullArguments = new Dictionary<string, object?>(arguments) { ["job-id"] = jobId };
+        // This call's own "return" means only "job accepted" - it carries
+        // nothing else useful, so it is deliberately discarded here.
+        await ExecuteAsync(command, fullArguments).ConfigureAwait(false);
+
+        var deadline = DateTime.UtcNow + effectiveTimeout;
+        while (true)
+        {
+            var jobs = await ExecuteAsync("query-jobs").ConfigureAwait(false);
+            JsonElement? match = null;
+            foreach (var job in jobs.EnumerateArray())
+            {
+                if (job.TryGetProperty("id", out var idProp) && idProp.GetString() == jobId)
+                {
+                    match = job;
+                    break;
+                }
+            }
+
+            if (match is { } m && m.TryGetProperty("status", out var statusProp) && statusProp.GetString() == "concluded")
+            {
+                string? error = m.TryGetProperty("error", out var e) && e.ValueKind != JsonValueKind.Null ? e.GetString() : null;
+                await ExecuteAsync("job-dismiss", new Dictionary<string, object?> { ["id"] = jobId }).ConfigureAwait(false);
+                if (error != null) throw new InvalidOperationException($"QMP job '{command}' (id {jobId}) failed: {error}");
+                return;
+            }
+
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException($"QMP job '{command}' (id {jobId}) did not conclude within {effectiveTimeout.TotalSeconds:0}s.");
+            await Task.Delay(50).ConfigureAwait(false);
         }
     }
 
