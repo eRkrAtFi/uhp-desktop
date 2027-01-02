@@ -16,6 +16,22 @@ exception: a real, locale-dependent string being documented as a fact
 (e.g. a Windows dialog's own button captions under a non-English
 locale) - quote it as it actually is, do not translate the fact away.
 
+## Temporary files
+
+Any file Claude creates only for its own use during a session (a quick
+probe script, a captured log, a scratch output to grep through) goes
+under the OS temp directory - `$TEMP`/`$TMPDIR` (or `mktemp`/
+`New-TemporaryFile`/the session's own scratchpad directory, whichever
+tool is in use) - never directly under `/` or `C:\` themselves. Clean
+these up afterward once they are no longer needed, the same as any
+other throwaway artifact. Confirmed directly (2026-12-28): `tmp_out.log`
+and `C:/tmp_out.log` were both written straight to repo-root-adjacent
+drive roots during a manual smoke test instead of the scratchpad - a
+repeat of the same mistake behind the pre-existing `tmp_ci_log_app.txt`/
+`tmp_extract_initramfs_inspect`/`tmp_pr46_body_unused` already sitting
+in `/` from an earlier session, which were left in place rather than
+guessed-and-deleted since nothing confirms why they are still there.
+
 ## Git workflow
 
 - Never commit or push directly to `main`.
@@ -26,6 +42,14 @@ locale) - quote it as it actually is, do not translate the fact away.
   for UHP.Desktop/UHP.Core; `make test-all` and `make compare` for
   riscv-emu, as applicable), open a pull request into `main` with a
   summary of the change.
+- Before `make test-all` or `make compare` under `riscv-emu/`, always
+  dot-source `scripts\dev-env.ps1` first (`. .\scripts\dev-env.ps1`) -
+  it puts this repo's own bundled `make` (`tools\w64devkit\bin`, never
+  on PATH by default), the real QEMU, and LLVM/clang all on PATH for
+  the current shell and prints each one's version. "This tool isn't
+  installed" may only be said after actually running this script and
+  still not finding it - not from a `make` failure alone, which is at
+  least as likely to mean it was simply never on PATH this session.
 - Claude opens the pull request itself, with `gh pr create` - the repo
   owner only reviews and merges, never opens one by hand (changed
   2027-01-01; before this, Claude gave the repo owner the title/body as
