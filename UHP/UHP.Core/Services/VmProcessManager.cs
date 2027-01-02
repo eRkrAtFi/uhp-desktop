@@ -2131,6 +2131,14 @@ public class VmProcessManager : IEngine
         }
     }
 
+    /// <summary>The main disk's own stable QMP block-node name (issue
+    /// #66) - without this, QEMU assigns one itself, which a snapshot
+    /// operation's own "devices"/"vmstate" QMP arguments would otherwise
+    /// have no reliable way to name. One QEMU process per VM, so reusing
+    /// the same literal across every VM started is not a collision -
+    /// each process has its own, separate block-node namespace.</summary>
+    public const string MainDiskNodeName = "uhp-disk0";
+
     /// <summary>internal, not private, only so UHP.SelfTest's own golden-
     /// argv baseline (phase 1 PR 2, vision/NEXT.md's command-preview open
     /// item) can call the real argument logic directly with placeholder
@@ -2277,7 +2285,7 @@ public class VmProcessManager : IEngine
         if (!string.IsNullOrWhiteSpace(vm.Workload.DiskPath))
         {
             args.Add("-drive");
-            args.Add($"file={vm.Workload.DiskPath},format={GuessFormat(vm.Workload.DiskPath)},if=virtio");
+            args.Add($"file={vm.Workload.DiskPath},format={GuessFormat(vm.Workload.DiskPath)},if=virtio,node-name={MainDiskNodeName}");
         }
 
         if (!string.IsNullOrWhiteSpace(vm.Workload.CdromPath))
