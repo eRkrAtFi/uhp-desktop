@@ -232,7 +232,8 @@ public class VmProcessManager : IEngine
         SupportsGuestDetail: true,
         SupportsSpeedMetric: false,
         SupportsBareMetalElf: true,
-        SupportsUefi: true);
+        SupportsUefi: true,
+        SupportsSnapshots: true);
 
     public bool CanHandle(EnvironmentConfig env) => env.EngineId == Id;
 
@@ -773,6 +774,15 @@ public class VmProcessManager : IEngine
     /// not running at all). Same role as GetVncEndpoint above.</summary>
     public string? GetGdbEndpoint(string vmId) =>
         _running.TryGetValue(vmId, out var running) && running.GdbPort is { } port ? $"127.0.0.1:{port}" : null;
+
+    /// <summary>This running VM's own QMP port - internal, not part of
+    /// IEngine: SnapshotService (issue #66) is the one caller outside
+    /// this class that needs a live QMP connection of its own, for the
+    /// same reason QueryGuestStatusAsync/StopGracefullyAsync already
+    /// connect a fresh QmpClient per call rather than sharing one long-
+    /// lived connection. Null while not running.</summary>
+    internal int? GetQmpPort(string vmId) =>
+        _running.TryGetValue(vmId, out var running) ? running.QmpPort : null;
 
     /// <summary>See IEngine.IsWaitingForDebugger's own remarks for why this
     /// is always false here - QEMU's own equivalent wait (Debug.

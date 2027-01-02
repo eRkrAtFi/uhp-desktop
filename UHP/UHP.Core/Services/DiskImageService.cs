@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
+using UHP.Core.Models;
 
 namespace UHP.Core.Services;
 
@@ -238,6 +239,99 @@ public static class DiskImageService
             ? $"Created {path} ({sizeBytes} bytes, qcow2)."
             : $"qemu-img failed (exit {process.ExitCode}): {(string.IsNullOrWhiteSpace(stderr) ? stdout : stderr)}";
     }
+
+    /// <summary>This disk's own qcow2 internal snapshots, straight from
+    /// qemu-img's own "info --output=json" (its top-level "snapshots"
+    /// array - same shape as QMP's own query-block, see
+    /// Models.DiskSnapshotInfo's own remarks) - never "snapshot -l",
+    /// which has no JSON output at all (confirmed directly: qemu-img
+    /// itself rejects "snapshot -l --output=json" as an unknown option).
+    /// Callers (Services.SnapshotService) must only ever call this while
+    /// the VM is NOT running - see its own remarks for why a file-level
+    /// read is never safe to treat as current while QEMU still has the
+    /// file open. Empty (not an error) for a disk with no snapshots, or
+    /// if qemu-img/the file itself is not available.</summary>
+    public static async Task<IReadOnlyList<DiskSnapshotInfo>> ListSnapshotsAsync(string qemuDir, string path)
+    {
+        var binary = QemuLocator.ImgBinary(qemuDir);
+        if (binary == null || !File.Exists(path)) return Array.Empty<DiskSnapshotInfo>();
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = binary,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.ArgumentList.Add("info");
+        psi.ArgumentList.Add("--output=json");
+        psi.ArgumentList.Add(path);
+
+        try
+        {
+            using var process = Process.Start(psi);
+            if (process == null) return Array.Empty<DiskSnapshotInfo>();
+            var stdout = await process.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
+            await process.WaitForExitAsync().ConfigureAwait(false);
+            if (process.ExitCode != 0) return Array.Empty<DiskSnapshotInfo>();
+
+            using var doc = JsonDocument.Parse(stdout);
+            return doc.RootElement.TryGetProperty("snapshots", out var snaps)
+                ? DiskSnapshotInfo.ParseArray(snaps)
+                : Array.Empty<DiskSnapshotInfo>();
+        }
+        catch (Exception)
+        {
+            return Array.Empty<DiskSnapshotInfo>();
+        }
+    }
+
+    /// <summary>qemu-img's own "snapshot -c/-d/-a" (create/delete/apply) -
+    /// only ever safe to call while the VM is NOT running (see
+    /// ListSnapshotsAsync's own remarks; writing to the file directly
+    /// while QEMU also has it open is exactly what the QMP job-command
+    /// path - Services.QmpClient.ExecuteJobAsync - exists to avoid doing
+    /// instead). qemu-img itself does not refuse a duplicate "create"
+    /// name (confirmed directly: two snapshots with the same tag, two
+    /// different ids) - Services.SnapshotService's own uniqueness check
+    /// runs before this is ever called, not here.</summary>
+    private static async Task<string?> RunSnapshotSubcommandAsync(string qemuDir, string path, string flag, string tag)
+    {
+        var binary = QemuLocator.ImgBinary(qemuDir);
+        if (binary == null) return "qemu-img.exe not found.";
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = binary,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.ArgumentList.Add("snapshot");
+        psi.ArgumentList.Add(flag);
+        psi.ArgumentList.Add(tag);
+        psi.ArgumentList.Add(path);
+
+        using var process = Process.Start(psi) ?? throw new InvalidOperationException("qemu-img did not start.");
+        var stdout = await process.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
+        var stderr = await process.StandardError.ReadToEndAsync().ConfigureAwait(false);
+        await process.WaitForExitAsync().ConfigureAwait(false);
+        return process.ExitCode == 0 ? null : (string.IsNullOrWhiteSpace(stderr) ? stdout : stderr).Trim();
+    }
+
+    /// <summary>Null on success, else qemu-img's own error text.</summary>
+    public static Task<string?> CreateSnapshotAsync(string qemuDir, string path, string tag) =>
+        RunSnapshotSubcommandAsync(qemuDir, path, "-c", tag);
+
+    /// <summary>Null on success, else qemu-img's own error text.</summary>
+    public static Task<string?> DeleteSnapshotAsync(string qemuDir, string path, string tag) =>
+        RunSnapshotSubcommandAsync(qemuDir, path, "-d", tag);
+
+    /// <summary>Null on success, else qemu-img's own error text.</summary>
+    public static Task<string?> ApplySnapshotAsync(string qemuDir, string path, string tag) =>
+        RunSnapshotSubcommandAsync(qemuDir, path, "-a", tag);
 
     /// <summary>Creates a disk image in whichever format the caller
     /// chose - the Storage/editor "Create disk" dialog's own single

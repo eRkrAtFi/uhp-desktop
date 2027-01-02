@@ -117,7 +117,8 @@ public class RiscvEmuProcessManager : IEngine
         SupportsGuestDetail: false,
         SupportsSpeedMetric: true,
         SupportsBareMetalElf: true,
-        SupportsUefi: false);
+        SupportsUefi: false,
+        SupportsSnapshots: false);
 
     public bool CanHandle(EnvironmentConfig env) => env.EngineId == Id;
 

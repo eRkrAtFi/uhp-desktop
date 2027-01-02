@@ -373,6 +373,29 @@ public interface IVmService : IConsoleSource, IDisposable
     /// some Environment in between.</summary>
     Task<string> RemoveDiskFromListAsync(string path);
 
+    /// <summary>This Environment's own qcow2 internal snapshots (issue
+    /// #66) - see Services.SnapshotService's own remarks for exactly how
+    /// this is read (QMP live / qemu-img stopped) and why. Empty, not an
+    /// error, for a non-QEMU Environment, one with no disk, or a raw-
+    /// backed disk.</summary>
+    Task<IReadOnlyList<DiskSnapshotInfo>> ListSnapshotsAsync(EnvironmentConfig vm, AppSettings settings);
+
+    /// <summary>Creates a new qcow2 internal snapshot named name - live
+    /// (QMP job) or stopped (qemu-img), whichever this Environment
+    /// currently is. See Services.SnapshotService's own remarks for the
+    /// UEFI/NVRAM and free-space rules this enforces before ever
+    /// touching the disk.</summary>
+    Task<SnapshotOperationResult> CreateSnapshotAsync(EnvironmentConfig vm, AppSettings settings, string name);
+
+    /// <summary>Restores this Environment's disk (and, for a UEFI
+    /// Environment, its NVRAM sidecar) to the state it was in at the
+    /// named snapshot.</summary>
+    Task<SnapshotOperationResult> RestoreSnapshotAsync(EnvironmentConfig vm, AppSettings settings, string name);
+
+    /// <summary>Deletes the named snapshot (and its NVRAM sidecar, if
+    /// any) outright.</summary>
+    Task<SnapshotOperationResult> DeleteSnapshotAsync(EnvironmentConfig vm, AppSettings settings, string name);
+
     /// <summary>Registers an existing disk file in the list ("Add
     /// existing disk", Storage page) - also what CreateDiskWindow calls
     /// right after a successful create, so every disk made that way is

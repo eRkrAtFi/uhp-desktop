@@ -29,4 +29,13 @@ public record EngineCapabilities(
     /// and a .efi application workload - the "Firmware / UEFI" template,
     /// roadmap item 4. QEMU only: riscv-emu has no UEFI firmware of its
     /// own and no x86_64 support to run one on regardless.</summary>
-    bool SupportsUefi);
+    bool SupportsUefi,
+    /// <summary>qcow2 internal snapshots (issue #66) - QEMU only: this is
+    /// QMP's own job-based snapshot-save/-load/-delete (live) plus
+    /// qemu-img's own "snapshot" subcommand (stopped), neither of which
+    /// riscv-emu has an equivalent of at all (its own disk support is
+    /// always a flat raw image, with no internal-snapshot format). This
+    /// is engine-level only, the same as every other capability here - a
+    /// raw-backed QEMU disk is a separate, per-Environment runtime check
+    /// (Services.DiskImageService.LooksLikeQcow2), not baked in here.</summary>
+    bool SupportsSnapshots);
