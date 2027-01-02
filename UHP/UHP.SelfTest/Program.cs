@@ -3133,7 +3133,7 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
             "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
             "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
             "-serial", "chardev:consolesock", "-monitor", "none",
-            "-drive", @"file=C:\fake\disk.qcow2,format=qcow2,if=virtio",
+            "-drive", @"file=C:\fake\disk.qcow2,format=qcow2,if=virtio,node-name=uhp-disk0",
             "-cdrom", @"C:\fake\install.iso",
             "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
         }),
@@ -3162,7 +3162,7 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
             "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
             "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
             "-serial", "chardev:consolesock", "-monitor", "none",
-            "-drive", @"file=C:\fake\disk3.qcow2,format=qcow2,if=virtio",
+            "-drive", @"file=C:\fake\disk3.qcow2,format=qcow2,if=virtio,node-name=uhp-disk0",
             "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=udp:0.0.0.0:5353-:53", "-device", "e1000,netdev=net0",
         }),
         ("QEMU OS + UEFI", new EnvironmentConfig
@@ -3181,7 +3181,7 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
             "-drive", $"if=pflash,format=raw,file={GoldenNvramPath}",
             "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
             "-serial", "chardev:consolesock", "-monitor", "none",
-            "-drive", @"file=C:\fake\disk2.qcow2,format=qcow2,if=virtio",
+            "-drive", @"file=C:\fake\disk2.qcow2,format=qcow2,if=virtio,node-name=uhp-disk0",
             "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
         }),
         ("QEMU direct kernel boot", new EnvironmentConfig
@@ -3196,7 +3196,7 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
             "-qmp", $"tcp:127.0.0.1:{GoldenQmpPort},server,nowait", "-boot", "order=c", "-S", "-no-shutdown",
             "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
             "-serial", "chardev:consolesock", "-monitor", "none",
-            "-drive", @"file=C:\fake\rootfs.qcow2,format=qcow2,if=virtio",
+            "-drive", @"file=C:\fake\rootfs.qcow2,format=qcow2,if=virtio,node-name=uhp-disk0",
             "-kernel", @"C:\fake\vmlinuz", "-initrd", @"C:\fake\initrd.img", "-append", "console=ttyS0 root=/dev/vda",
             "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
         }),
@@ -3222,7 +3222,7 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
             "-M", "virt",
             "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
             "-serial", "chardev:consolesock", "-monitor", "none",
-            "-drive", @"file=C:\fake\rootfs.qcow2,format=qcow2,if=virtio",
+            "-drive", @"file=C:\fake\rootfs.qcow2,format=qcow2,if=virtio,node-name=uhp-disk0",
             "-kernel", @"C:\fake\KernelImage", "-initrd", @"C:\fake\initramfs.cpio.gz", "-append", "console=ttyS0 earlycon=sbi rdinit=/init loglevel=7",
             "-netdev", "user,id=net0", "-device", "virtio-net-device,netdev=net0",
         }),
@@ -3239,7 +3239,7 @@ Console.WriteLine("\n--- Golden-argv baseline: VmProcessManager.BuildArguments/R
             "-M", "virt",
             "-display", "none", "-chardev", $"socket,id=consolesock,host=127.0.0.1,port={GoldenConsolePort},server=on,wait=off",
             "-serial", "chardev:consolesock", "-monitor", "none",
-            "-drive", @"file=C:\fake\rootfs2.qcow2,format=qcow2,if=virtio",
+            "-drive", @"file=C:\fake\rootfs2.qcow2,format=qcow2,if=virtio,node-name=uhp-disk0",
             "-kernel", @"C:\fake\Image", "-initrd", @"C:\fake\initramfs.cpio.gz", "-append", "console=ttyAMA0",
             "-netdev", "user,id=net0", "-device", "virtio-net-device,netdev=net0",
         }),
@@ -6336,6 +6336,123 @@ Console.WriteLine("\n--- v1.0 roadmap item 3 (#67): PortForward validation, back
     {
         Skip("PortForward Power-On block (running Environment)", "qemu-system-x86_64.exe not found - cannot start a real QEMU Environment to test against.");
     }
+}
+
+Console.WriteLine("\n--- QmpClient.ExecuteJobAsync: snapshot-save/snapshot-load/snapshot-delete round trip against a real qcow2 disk (issue #66, PR 1) ---");
+if (QemuLocator.LooksLikeQemuDir(qemuDir) && QemuLocator.SystemBinaryFor(qemuDir, "x86_64") is { } snapJobQemuBinary)
+{
+    // Same bind-then-immediately-release idiom as the other
+    // locally-scoped GetFreeTcpPort above (line ~6178) - that one is
+    // scoped to its own block, not this one.
+    int GetFreeTcpPortForSnapshotJobCheck()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    // qemu-img snapshot -l's own stdout, exactly as a person would see it
+    // - asserted against by plain Contains(tag) below rather than parsed,
+    // since this check only needs "is the tag present at all," not the
+    // list's own column layout.
+    string RunQemuImgSnapshotList(string qemuDirForImg, string diskPath)
+    {
+        var imgBinary = QemuLocator.ImgBinary(qemuDirForImg);
+        if (imgBinary == null) return "(qemu-img.exe not found)";
+        var psi = new ProcessStartInfo { FileName = imgBinary, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        psi.ArgumentList.Add("snapshot");
+        psi.ArgumentList.Add("-l");
+        psi.ArgumentList.Add(diskPath);
+        using var p = Process.Start(psi);
+        if (p == null) return "(qemu-img did not start)";
+        var output = p.StandardOutput.ReadToEnd();
+        p.WaitForExit(5000);
+        return output;
+    }
+
+    var snapJobDir = Path.Combine(Path.GetTempPath(), "uhp-selftest-qmp-job-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(snapJobDir);
+    var snapJobDisk = Path.Combine(snapJobDir, "disk.qcow2");
+    Process? snapJobProcess = null;
+    try
+    {
+        Console.WriteLine(await DiskImageService.CreateQcow2Async(qemuDir, snapJobDisk, 64L * 1024 * 1024, overwrite: true));
+
+        var snapJobPort = GetFreeTcpPortForSnapshotJobCheck();
+        var snapJobPsi = new ProcessStartInfo { FileName = snapJobQemuBinary, UseShellExecute = false, CreateNoWindow = true };
+        // -S (paused at reset): no guest OS is needed for this check at
+        // all - only the block device and QMP need to be up, same as
+        // the very first "no disk attached" scenario at the top of this
+        // file. Deliberately constructed directly (not through
+        // VmProcessManager/VmService) so this one check stays scoped to
+        // QmpClient's own new primitive alone - VmProcessManager's own
+        // production -drive line (same node-name=, see its own
+        // MainDiskNodeName) is exercised by every OTHER scenario in this
+        // file that already starts a VM with a disk attached.
+        foreach (var a in new[] { "-machine", "q35", "-m", "128", "-S", "-display", "none",
+            "-qmp", $"tcp:127.0.0.1:{snapJobPort},server,nowait",
+            "-drive", $"file={snapJobDisk},format=qcow2,if=virtio,node-name={VmProcessManager.MainDiskNodeName}" })
+            snapJobPsi.ArgumentList.Add(a);
+
+        snapJobProcess = Process.Start(snapJobPsi);
+        if (snapJobProcess == null)
+        {
+            Check(false, true, "snapshot-job check: QEMU process actually started");
+        }
+        else
+        {
+            await using var snapJobQmp = new QmpClient();
+            await snapJobQmp.ConnectAsync(snapJobPort).ConfigureAwait(false);
+
+            var snapJobArgs = new Dictionary<string, object?>
+            {
+                ["tag"] = "selftest-snap",
+                ["vmstate"] = VmProcessManager.MainDiskNodeName,
+                ["devices"] = new[] { VmProcessManager.MainDiskNodeName },
+            };
+
+            await snapJobQmp.ExecuteJobAsync("snapshot-save", "selftest-save", snapJobArgs).ConfigureAwait(false);
+            var afterSave = RunQemuImgSnapshotList(qemuDir, snapJobDisk);
+            Check(afterSave.Contains("selftest-snap"), true, "snapshot-save: qemu-img snapshot -l shows the new tag", $" - actual output: {afterSave}");
+
+            await snapJobQmp.ExecuteJobAsync("snapshot-load", "selftest-load", snapJobArgs).ConfigureAwait(false);
+            Console.WriteLine("snapshot-load: concluded with no error");
+
+            await snapJobQmp.ExecuteJobAsync("snapshot-delete", "selftest-delete",
+                new Dictionary<string, object?> { ["tag"] = "selftest-snap", ["devices"] = new[] { VmProcessManager.MainDiskNodeName } }).ConfigureAwait(false);
+            var afterDelete = RunQemuImgSnapshotList(qemuDir, snapJobDisk);
+            Check(afterDelete.Contains("selftest-snap"), false, "snapshot-delete: qemu-img snapshot -l no longer shows the tag", $" - actual output: {afterDelete}");
+
+            // The failure path matters as much as the happy path here -
+            // ExecuteJobAsync's own job-dismiss-then-throw-on-error logic
+            // (QmpClient.cs) is new and has no other coverage yet.
+            var loadAfterDeleteThrew = false;
+            try
+            {
+                await snapJobQmp.ExecuteJobAsync("snapshot-load", "selftest-load-missing", snapJobArgs).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException)
+            {
+                loadAfterDeleteThrew = true;
+            }
+            Check(loadAfterDeleteThrew, true, "snapshot-load for an already-deleted tag throws (ExecuteJobAsync surfaces the job's own error, not a silent success)");
+        }
+    }
+    finally
+    {
+        if (snapJobProcess is { } p)
+        {
+            try { if (!p.HasExited) p.Kill(); } catch (Exception) { }
+            try { p.WaitForExit(5000); } catch (Exception) { }
+        }
+        try { Directory.Delete(snapJobDir, recursive: true); } catch (Exception) { }
+    }
+}
+else
+{
+    Skip("QmpClient.ExecuteJobAsync snapshot round trip", $"{qemuDir} is not a QEMU install, or has no qemu-system-x86_64.exe.");
 }
 
 Console.WriteLine("\nDone.");
